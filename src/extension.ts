@@ -164,6 +164,7 @@ import {
   readCodexHookStatuses,
   type CodexProviderSnapshot,
 } from "./providers/codex";
+import { CockpitStateReader, cockpitSendRefusal, cockpitStateFile, focusIfCockpit, mergeCockpitSessions } from "./providers/cockpit";
 import {
   countProviders,
   filterProvider,
@@ -2130,6 +2131,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   ctx.subscriptions.push(statusBar);
 
   const collector = new SessionCollector();
+  const cockpitState = new CockpitStateReader({ file: cockpitStateFile(), log: (line) => log(line, "cockpit") }); // inert without its file
   const lastSeen = new Map<string, GroupKey>();
   const stuckNotified = new Set<string>();
   let recentCache: RecentTranscript[] = [];
@@ -3506,6 +3508,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (claudeEnabled()) {
       try {
         const tabLabels = vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab).map((t) => t.label));
+        const cockpit = await clock.wait(cockpitState.read()); // the sessions the Cockpit panel holds (providers/cockpit.ts)
         claudeViews = await collector.collect({
           now,
           extraTranscripts: recentCache,
@@ -3517,8 +3520,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
           closingMarkers: c.get<boolean>("closingStatusMarkers", false),
           resumePids: resumeTerminals.livePids(),
           hasOpenTab: (labels) => labels.some((title) => tabLabels.some((label) => labelsMatchStrict(label, title))),
+          hostedSessions: new Set(cockpit.sessions.map((s) => s.sessionId)),
           onError: (sid, e) => stages.fail(`collect ${sid}`, e),
         }, clock);
+        claudeViews = mergeCockpitSessions(claudeViews, cockpit, { now, workspaceCwd: wsOnly ? workspaceCwd() : undefined });
       } catch (e) {
         claudeViews = [];
         collected = false;
@@ -4606,6 +4611,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
         const v = find();
         if (!v) return { ok: false, message: "session not found" };
         if (v.provider !== "claude") return { ok: false, message: "send is supported for Claude sessions only" };
+        const hostedRefusal = cockpitSendRefusal(v);
+        if (hostedRefusal) return { ok: false, message: hostedRefusal };
         const text = cmd.text;
         return deliverText({
           text,
@@ -5357,6 +5364,8 @@ async function showHostedSession(v: SessionView, dbg: Record<string, unknown>): 
 }
 
 async function jumpToSession(v: SessionView): Promise<void> {
+  // A session the Cockpit panel hosts has no Claude Code tab: only the panel shows it (providers/cockpit.ts).
+  if (await focusIfCockpit(v, { warn: (m) => void vscode.window.showWarningMessage(m), log: (m) => log(m, "cockpit") })) return;
   const dbg: any = {
     ts: new Date().toISOString(),
     provider: v.provider,

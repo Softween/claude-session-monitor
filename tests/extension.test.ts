@@ -575,6 +575,35 @@ describe("extension activate()", () => {
     expect(record.terminalLookup.via).toBe("match");
   });
 
+  it("openSession shows a Cockpit-hosted session through the cockpit command line only", async () => {
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    rec.executeCalls.length = 0;
+    const sid = "11111111-2222-4333-8444-555555555555";
+    await rec.commands.get("claudeSessionMonitor.openSession")!({
+      key: `claude:${sid}`,
+      provider: "claude",
+      host: "cockpit",
+      title: "Hosted in the panel",
+      sessionId: sid,
+      bucket: "attention",
+      sub: "hibernated",
+      capabilities: { focus: true, transcript: false, resume: false, kill: false, bulkInput: false },
+      tooltip: "",
+      detail: "",
+      lastActivityMs: Date.now(),
+      stale: false,
+      matchLabels: ["Hosted in the panel"],
+    });
+    // The mocked execFile fails, so the user gets the short message and nothing else runs.
+    await vi.waitFor(() => expect(rec.warningMessages.some((w) => String(w[0]).startsWith("Cockpit"))).toBe(true));
+    const focus = rec.execFiles.filter((a) => Array.isArray(a[1]) && a[1][0] === "focus");
+    expect(focus.map((a) => [a[0], a[1]])).toEqual([["cockpit", ["focus", sid]]]);
+    expect(focus[0][2]).toMatchObject({ timeout: 3000, shell: false });
+    expect(rec.executeCalls.filter((c) => /^(workbench\.action\.|claude-vscode\.)/.test(c.id))).toEqual([]);
+    expect(rec.infoMessages.some((m) => m.includes("has no open tab"))).toBe(false);
+  });
+
   it("openSession records the terminal lookup when no terminal hosts the session", async () => {
     lastCtx = mkCtx();
     ext.activate(lastCtx);

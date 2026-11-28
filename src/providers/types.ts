@@ -77,6 +77,8 @@ export interface SessionView {
   project?: string;
   /** notification_type of the hook's Notification event while that event is the session's newest signal. */
   notifType?: string;
+  /** The Cockpit panel hosts the session (providers/cockpit.ts): it is focused through that panel, never through a Claude Code tab. */
+  host?: "cockpit";
 }
 
 export interface ProviderGauge {

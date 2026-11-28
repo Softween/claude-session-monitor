@@ -1015,6 +1015,7 @@ export interface CollectOpts {
   pidAlive?: (pid?: number) => boolean | undefined; // injectable for tests
   resumePids?: Map<string, number>; // session id -> pid of the live terminal this window resumed it in
   hasOpenTab?: (labels: string[]) => boolean; // a Claude Code tab with one of these titles is open in this window
+  hostedSessions?: ReadonlySet<string>; // session ids the Cockpit panel holds (providers/cockpit.ts): shown whatever their entrypoint, never "ended" while held
   onError?: (sessionId: string, error: unknown) => void; // a candidate that throws is dropped and reported here; the others still show
 }
 
@@ -1120,8 +1121,9 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // Hold back a just-started session without a transcript (see isUnsettledStart).
       if (hook && !hasTranscript && !ownRunning && isUnsettledStart(hook, now, { alive: opts.pidAlive })) continue;
 
-      // Filter out observer / SDK-subagent sessions.
-      if (!entrypointAllowed(tx?.entrypoint, allowed)) continue;
+      // Filter out observer / SDK-subagent sessions; a session the Cockpit panel holds runs through the SDK too.
+      const hosted = opts.hostedSessions?.has(sid) === true;
+      if (!hosted && !entrypointAllowed(tx?.entrypoint, allowed)) continue;
       const cwd = hook?.cwd || tx?.cwd;
       if (cwd && dirExcluded(cwd)) continue;
 
@@ -1135,7 +1137,8 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       let view = resolve(sid, status, tx, resolveOpts);
       // A window reload ends every tab's process (SessionEnd) and Claude Code starts it again only
       // when the tab is shown: while its tab is open the session is the user's turn, not closed.
-      if (status && view.bucket === "ended" && status.state === "ended" && opts.hasOpenTab?.(view.matchLabels))
+      // The same holds while the Cockpit panel holds it (its CLI asleep or ended, the next message starts it).
+      if (status && view.bucket === "ended" && status.state === "ended" && (hosted || opts.hasOpenTab?.(view.matchLabels)))
         view = resolve(sid, { ...status, state: "idle" }, tx, resolveOpts);
       views.push(view);
     } catch (error) {

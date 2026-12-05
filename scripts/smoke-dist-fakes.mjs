@@ -143,6 +143,7 @@ function window(rec, missing) {
 export function fakeVscode({ pkg, rec, missing, workspaceDir }) {
   return track(
     {
+      version: "1.148.0",
       ExtensionMode,
       StatusBarAlignment: { Left: 1, Right: 2 },
       ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3 },

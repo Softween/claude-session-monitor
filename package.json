@@ -2,7 +2,7 @@
   "name": "claude-code-session-monitor",
   "displayName": "Agent Session Monitor: Claude + Codex",
   "description": "Monitor Claude Code and Codex sessions together: live state, attention, limits, provider-aware actions, CPU/RAM, and honest usage data.",
-  "version": "2.48.0",
+  "version": "2.49.0",
   "publisher": "softween",
   "license": "MIT",
   "icon": "icon.png",
@@ -527,6 +527,12 @@
           "scope": "application",
           "markdownDescription": "How long keyboard and mouse must have been idle before `#claudeSessionMonitor.dailyReload#` reloads the window, in minutes (macOS HID idle time). The reload stops the window's Claude Code sessions; they come back as their tabs are shown."
         },
+        "claudeSessionMonitor.crashReload": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Run **Developer: Reload Window** on its own when the renderer process that draws this window's Claude Code tabs crashes. VS Code runs all of a window's Claude Code tabs in one process; when it runs out of memory every tab turns plain grey and stays so until the window reloads (**Developer: Reload Webviews** cannot bring them back). The monitor watches VS Code's crash reports every 10 s; a renderer crash while this window has a Claude Code tab gives a notification with a **Not now** button (asks again after 10 minutes), and 20 s later, once no tab wake or resume sweep runs (at most a minute's wait), the window reloads. The reload stops the window's sessions, which kept running behind the grey tabs; their tabs come back as they are shown, and Claude Code continues an interrupted step (`claudeCode.continueAfterReload`). Within 10 minutes of an automatic reload by any window, a crash asks first instead. User settings only."
+        },
         "claudeSessionMonitor.idleRamWarnMb": {
           "type": "number",
           "default": 2000,
@@ -603,6 +609,7 @@
               "continuity",
               "restartGuard",
               "dailyReload",
+              "crashReload",
               "usagePolls",
               "accountWrites",
               "sharedFiles"
@@ -610,7 +617,7 @@
           },
           "uniqueItems": true,
           "default": [],
-          "markdownDescription": "Extension Development Host only; every other window ignores it. There the monitor runs in observer mode: it reads the sessions, usage and accounts the other windows saved and shows both panels, and every feature that acts on the shared state is off. List the ones a live test needs (read when the window starts; each feature's own setting still applies): `remoteBridge` (the remote bridge), `rotation` (`autoRotate`), `autoResume` (`autoResumeAfterReset`), `wake` (`wakeDeadTabs`), `continuity` (`continuityChannel`), `restartGuard` (the restart guard, its tab or its debug session), `dailyReload` (`dailyReload`),`usagePolls` (this window's own usage polls and what they save: usage snapshots, limits history, reset readings, account registry, token refreshes), `accountWrites` (login capture, account switches through the keychain and `~/.claude.json`, claude-switch runs, forgetting accounts, reset claims, `~/.claude/settings.json`), `sharedFiles` (the debug log, the monitor folders, the token-count cache and the stale status-file cleanup; while it is off the log goes to the **Agent Session Monitor (observer)** Output channel)."
+          "markdownDescription": "Extension Development Host only; every other window ignores it. There the monitor runs in observer mode: it reads the sessions, usage and accounts the other windows saved and shows both panels, and every feature that acts on the shared state is off. List the ones a live test needs (read when the window starts; each feature's own setting still applies): `remoteBridge` (the remote bridge), `rotation` (`autoRotate`), `autoResume` (`autoResumeAfterReset`), `wake` (`wakeDeadTabs`), `continuity` (`continuityChannel`), `restartGuard` (the restart guard, its tab or its debug session), `dailyReload` (`dailyReload`), `crashReload` (the window reload after the renderer of the Claude Code tabs crashed),`usagePolls` (this window's own usage polls and what they save: usage snapshots, limits history, reset readings, account registry, token refreshes), `accountWrites` (login capture, account switches through the keychain and `~/.claude.json`, claude-switch runs, forgetting accounts, reset claims, `~/.claude/settings.json`), `sharedFiles` (the debug log, the monitor folders, the token-count cache and the stale status-file cleanup; while it is off the log goes to the **Agent Session Monitor (observer)** Output channel)."
         }
       }
     },

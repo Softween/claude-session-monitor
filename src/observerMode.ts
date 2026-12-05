@@ -23,6 +23,7 @@ export const OBSERVER_FEATURES = [
   "continuity", // the continuity channel
   "restartGuard", // the restart guard tab or its debug session
   "dailyReload", // the daily window reload (dailyReload)
+  "crashReload", // the window reload after the renderer of the Claude Code tabs crashed (crashReload)
   "usagePolls", // this window's own usage polls and what they save: usage snapshots, limits history, reset readings, registry entries, token refreshes
   "accountWrites", // login capture into the token vault, account switches (keychain, ~/.claude.json), claude-switch runs, forgetting accounts, reset claims, ~/.claude/settings.json, registry writes
   "sharedFiles", // the debug log, the monitor folders, the token-count cache and the stale status-file cleanup

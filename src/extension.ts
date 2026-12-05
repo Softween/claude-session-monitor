@@ -59,6 +59,7 @@ import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitFo
 import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "./accountSwitch";
 import { activateRestartGuard } from "./restartGuard";
 import { activateDailyReload, inFlight } from "./dailyReload";
+import { activateCrashReload } from "./crashReload";
 import { observerMode } from "./observerMode";
 import { AutomationGate, CLAUDE_CODE_ID, readPulseStage, type Automation } from "./automationGate";
 import {
@@ -4776,6 +4777,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
       return inFlight(live, lastAllViews.filter((v) => groupOf(v) === "working").map((v) => v.sessionId), own);
     },
     busy: () => tabWaker?.isBusy() === true || resumeActive,
+  }));
+  // Reload the window when the renderer that draws its Claude Code tabs crashed and left them grey (crashReload.ts).
+  if (allowed("crashReload")) stages.safe("crash reload start", () => activateCrashReload(ctx, {
+    log,
+    busy: () => tabWaker?.isBusy() === true || resumeActive,
+    claudeTabs: () => vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.filter(isClaudePanelTab).length, 0),
   }));
   // The commands of a feature observer mode keeps off say so instead of "command not found".
   for (const { command, feature } of observer.offCommands()) {

@@ -28,6 +28,7 @@ export interface PanelAccount {
   rank?: number;
   needsLogin?: boolean;
   needsLoginReason?: string | null;
+  blocked?: string | null; // claude-switch's block reason (e.g. "billing"): its usage API refuses the organization
   excluded?: boolean; // claude-switch never switches to it (the panel's skip box); absent on older CLIs = false
 }
 export interface PanelEvent { ts: number; kind: string; text: string }
@@ -168,11 +169,12 @@ export function renderSwitchActivity(panel: SwitchPanel | null, nowMs: number): 
 export interface CardHeader {
   rank?: number;
   name: string;
-  chip: "active" | "ready" | "exhausted" | "login" | "excluded";
+  chip: "active" | "ready" | "exhausted" | "login" | "excluded" | "blocked";
   resetMs?: number; // exhausted: when the exhausting gauge(s) reset
   exhausted?: boolean; // active login that is also exhausted (the chip stays "active")
   loginNeeded?: boolean; // active login that claude-switch flags as needing a login (the chip stays "active")
   excluded?: boolean; // set only for accounts claude-switch lists (they get the skip box): true = never switched to
+  blocked?: string; // non-active account claude-switch blocks (chip "blocked"): the reason, e.g. "billing"
   gauges?: HeaderGauge[];
 }
 export interface HeaderGauge { label: string; short: string; pct: number; hot: boolean }
@@ -214,18 +216,19 @@ export function headerGauges(gauges: HGauge[]): HeaderGauge[] {
 
 /**
  * Header chip: the active login is always "active" (adding login needed and an exhausted reset); others
- * excluded > login needed > exhausted (a gauge at 100%) > ready. `excluded` (claude-switch lists the
+ * excluded > blocked > login needed > exhausted (a gauge at 100%) > ready. `excluded` (claude-switch lists the
  * account) is passed through: it ticks the skip box, and an active excluded login stays "active".
  */
 export function headerChip(
-  a: { active: boolean; loginNeeded: boolean; gauges: HGauge[]; excluded?: boolean },
-): Pick<CardHeader, "chip" | "resetMs" | "exhausted" | "loginNeeded" | "excluded"> {
+  a: { active: boolean; loginNeeded: boolean; gauges: HGauge[]; excluded?: boolean; blocked?: string },
+): Pick<CardHeader, "chip" | "resetMs" | "exhausted" | "loginNeeded" | "excluded" | "blocked"> {
   const full = a.gauges.filter((g) => typeof g.pct === "number" && g.pct >= 100);
   const resets = full.map((g) => g.resetMs).filter((r): r is number => typeof r === "number");
   const reset = resets.length ? { resetMs: Math.max(...resets) } : {};
   const ex = a.excluded === undefined ? {} : { excluded: a.excluded };
   if (a.active) return { chip: "active", ...(a.loginNeeded ? { loginNeeded: true } : {}), ...(full.length ? { exhausted: true, ...reset } : {}), ...ex };
   if (a.excluded) return { chip: "excluded", ...ex };
+  if (a.blocked) return { chip: "blocked", blocked: a.blocked, ...ex };
   if (a.loginNeeded) return { chip: "login", ...ex };
   if (full.length) return { chip: "exhausted", ...reset, ...ex };
   return { chip: "ready", ...ex };
@@ -269,6 +272,16 @@ export function excludedOf(panel: SwitchPanel | null, email: string): boolean | 
   return a ? a.excluded === true : undefined;
 }
 
+/**
+ * Login flag and block reason for a card. claude-switch's panel is the truth for the accounts it lists (its vault holds
+ * the login it switches to); the extension's own registry flag only counts for accounts the panel does not list.
+ */
+export function loginState(panel: SwitchPanel | null, email: string, registryLoginNeeded: boolean): { loginNeeded: boolean; blocked?: string } {
+  const a = panel ? findAccount(panel, email) : undefined;
+  if (!a) return { loginNeeded: registryLoginNeeded };
+  return { loginNeeded: a.needsLogin === true, ...(a.blocked ? { blocked: a.blocked } : {}) };
+}
+
 /** Emails a "Use this account" button may target: every account the panel lists except the excluded ones. */
 export function useTargets(panel: SwitchPanel | null): string[] {
   return (panel?.accounts ?? []).filter((a) => a.excluded !== true).map((a) => a.email);
@@ -281,7 +294,7 @@ export function excludedEmails(panel: SwitchPanel | null): Set<string> {
 
 /**
  * Claude cards by plan price (highest first, when `price` is given), then claude-switch priority
- * (rank, else priority order); unranked after, Codex last. Stable.
+ * (rank, else priority order); unranked after, then Codex, then the Claude logins claude-switch skips. Stable.
  */
 export function orderCards<T extends { provider: string; label: string; email?: string }>(
   cards: T[],
@@ -295,9 +308,11 @@ export function orderCards<T extends { provider: string; label: string; email?: 
     return r ?? 1e6;
   };
   const cost = (c: T): number => (c.provider === "claude" && price ? price(c) ?? -1 : -1);
+  const skipped = excludedEmails(panel);
+  const tier = (c: T): number => (c.provider !== "claude" ? 1 : skipped.has(email(c).toLowerCase()) ? 2 : 0);
   return cards
     .map((c, i) => ({ c, i }))
-    .sort((x, y) => (x.c.provider === "claude" && y.c.provider === "claude" ? cost(y.c) - cost(x.c) : 0) || key(x.c) - key(y.c) || x.i - y.i)
+    .sort((x, y) => tier(x.c) - tier(y.c) || (x.c.provider === "claude" && y.c.provider === "claude" ? cost(y.c) - cost(x.c) : 0) || key(x.c) - key(y.c) || x.i - y.i)
     .map((x) => x.c);
 }
 

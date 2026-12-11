@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountBadges, displayNames, excludedEmails, excludedOf, headerChip, headerGauges, installedPanel, mergePanelAccounts, orderCards, panelAge, panelFresh, poolSummary, quotaEngineLine, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, switchInstalled, useTargets, worstGauge, type SwitchPanel } from "../src/switchPanel";
+import { accountBadges, displayNames, excludedEmails, excludedOf, headerChip, loginState, headerGauges, installedPanel, mergePanelAccounts, orderCards, panelAge, panelFresh, poolSummary, quotaEngineLine, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, switchInstalled, useTargets, worstGauge, type SwitchPanel } from "../src/switchPanel";
 
 import { planPrice } from "../src/view";
 
@@ -222,12 +222,51 @@ describe("skip box (accounts claude-switch excludes)", () => {
     expect(excludedOf(p, "who@example.com")).toBeUndefined();
     expect(excludedOf(null, "esya@example.com")).toBeUndefined();
   });
+  it("orders skipped Claude logins to the very bottom, below Codex (stable)", () => {
+    const cards = [
+      { provider: "claude", label: "Claude · esya@example.com" },
+      { provider: "codex", label: "Codex" },
+      { provider: "claude", label: "Claude · bilal@glossgo.com" },
+      { provider: "claude", label: "Claude · bilal@softween.com" },
+    ];
+    expect(orderCards(cards, p).map((c) => c.label)).toEqual([
+      "Claude · bilal@softween.com", "Claude · bilal@glossgo.com", "Codex", "Claude · esya@example.com",
+    ]);
+    const price = (c: { label: string }) => (c.label.includes("esya") ? 200 : 125);
+    expect(orderCards(cards, p, price).map((c) => c.label).at(-1)).toBe("Claude · esya@example.com");
+  });
   it("useTargets leaves excluded accounts out; excludedEmails lists them lower-cased", () => {
     expect(useTargets(p)).toEqual(["bilal@softween.com", "bilal@glossgo.com"]);
     expect(useTargets(full({ accounts: [] }))).toEqual([]);
     expect(useTargets(null)).toEqual([]);
     expect([...excludedEmails(full({ accounts: [{ email: "Esya@Example.com", excluded: true }, { email: "b@x.com" }, { email: "c@x.com", excluded: false }] }))]).toEqual(["esya@example.com"]);
     expect(excludedEmails(null).size).toBe(0);
+  });
+});
+
+describe("loginState (claude-switch is the truth for the accounts it lists)", () => {
+  const p = full({
+    accounts: [
+      { email: "a@x.com", needsLogin: true, needsLoginReason: "login expired" },
+      { email: "b@x.com", needsLogin: false, blocked: "billing" },
+      { email: "c@x.com", needsLogin: false, blocked: null },
+    ],
+  });
+  it("a listed account takes claude-switch's login flag and block reason, not the extension's stale registry flag", () => {
+    expect(loginState(p, "a@x.com", false)).toEqual({ loginNeeded: true });
+    expect(loginState(p, "b@x.com", true)).toEqual({ loginNeeded: false, blocked: "billing" });
+    expect(loginState(p, "c@x.com", true)).toEqual({ loginNeeded: false });
+  });
+  it("an unlisted account or no panel keeps the registry flag", () => {
+    expect(loginState(p, "who@x.com", true)).toEqual({ loginNeeded: true });
+    expect(loginState(null, "a@x.com", false)).toEqual({ loginNeeded: false });
+  });
+  it("chip: a blocked account shows 'blocked' over login, exhausted and ready; excluded still wins; active keeps 'active'", () => {
+    const g = (label: string, pct: number | null, resetMs: number | null = null) => ({ label, pct, resetMs });
+    const base = { active: false, loginNeeded: false, gauges: [g("s", 100, 5000)] };
+    expect(headerChip({ ...base, blocked: "billing", loginNeeded: true, excluded: false })).toEqual({ chip: "blocked", blocked: "billing", excluded: false });
+    expect(headerChip({ ...base, blocked: "billing", excluded: true })).toEqual({ chip: "excluded", excluded: true });
+    expect(headerChip({ ...base, active: true, blocked: "billing" })).toEqual({ chip: "active", exhausted: true, resetMs: 5000 });
   });
 });
 

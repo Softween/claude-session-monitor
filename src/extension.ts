@@ -17,7 +17,7 @@ import * as vscode from "vscode";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { SWITCH_CLI, SWITCH_PANEL_FILE, SWITCH_STATE_DIR, allBadges, readQuotaEngine, displayNames, excludedEmails, excludedOf, headerChip, installedPanel, mergePanelAccounts, orderCards, panelFresh, poolSummary, readPanel, renderSwitchBlock, renderSwitchActivity, headerGauges, switchInstalled, useTargets, type CardHeader, type PoolSummary } from "./switchPanel";
+import { SWITCH_CLI, SWITCH_PANEL_FILE, SWITCH_STATE_DIR, allBadges, readQuotaEngine, displayNames, excludedEmails, excludedOf, headerChip, installedPanel, loginState, mergePanelAccounts, orderCards, panelFresh, poolSummary, readPanel, renderSwitchBlock, renderSwitchActivity, headerGauges, switchInstalled, useTargets, type CardHeader, type PoolSummary } from "./switchPanel";
 import { gaugeColumn } from "./compact";
 import { calibrate } from "./burn";
 import { BURN_WINDOWS, DEFAULT_BURN_WINDOW_MS, buildBurnPayload, burnShares, gaugeSamplesFromHistory, resolveScale, type BurnPayload } from "./burnPayload";
@@ -1373,6 +1373,7 @@ function chipHtml(h){
   if(h.chip==='excluded') return '<span class="chip">excluded</span>';
   if(h.chip==='exhausted') return '<span class="chip">exhausted'+(h.resetMs?' · '+fmtLeft(h.resetMs).replace('resets now','now'):'')+'</span>';
   if(h.chip==='login') return '<span class="chip login">login needed</span>';
+  if(h.chip==='blocked') return '<span class="chip login" title="claude-switch: its usage API refuses this organization">'+esc(h.blocked)+' blocked</span>';
   return '<span class="chip">ready</span>';
 }
 // Skip box for an account claude-switch lists (hdr.excluded is set only for those): ticked = never switched to.
@@ -3369,7 +3370,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           const hdr: CardHeader = {
             ...(b.rank !== undefined ? { rank: b.rank } : {}),
             name: p.provider === "claude" ? claudeNames[ci++] : "Codex",
-            ...headerChip({ active: p.provider === "claude" && p.active, loginNeeded: !!p.loginNeeded || !!b.loginNeeded, excluded: p.provider === "claude" ? excludedOf(panel, email) : undefined, gauges: p.official ? p.gauges : [] }),
+            ...headerChip({ active: p.provider === "claude" && p.active, ...(p.provider === "claude" ? loginState(panel, email, !!p.loginNeeded) : { loginNeeded: !!p.loginNeeded }), excluded: p.provider === "claude" ? excludedOf(panel, email) : undefined, gauges: p.official ? p.gauges : [] }),
             gauges: headerGauges(p.official ? p.gauges : []),
           };
           return { ...p, hdr };

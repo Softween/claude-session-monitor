@@ -65,6 +65,7 @@ export interface LimitInfo {
 
 export interface TxInfo {
   title?: string;
+  customTitle?: string; // the tab label set by /rename or `relay title` (custom-title record)
   lastPrompt?: string;
   entrypoint?: string;
   convTs: number; // epoch seconds of newest user/assistant line
@@ -460,6 +461,10 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
       info.title = obj.aiTitle.trim();
       continue;
     }
+    if (type === "custom-title" && typeof obj.customTitle === "string" && obj.customTitle.trim()) {
+      info.customTitle = obj.customTitle.trim();
+      continue;
+    }
     if (type === "last-prompt" && typeof obj.lastPrompt === "string" && obj.lastPrompt.trim()) {
       info.lastPrompt = obj.lastPrompt.trim();
       continue;
@@ -654,6 +659,8 @@ export function parseTranscriptTail(file: string, prev?: TxInfo, known?: fs.Stat
       if (prev?.title) info.title = prev.title;
       else if (stat.size > MAX_TAIL) info.title = readHeadTitle(file);
     }
+    // Claude Code re-appends custom-title often; carry it over a window that missed it.
+    if (!info.customTitle && prev?.customTitle) info.customTitle = prev.customTitle;
   }
   if (parsed.tail) tails.set(parsed.info, parsed.tail);
   return parsed.info;
@@ -750,7 +757,7 @@ function resolve(
   // Every cleaned candidate the title chain considered, deduped, so tab-label
   // matching (jumpToSession) isn't limited to whichever one won.
   const matchLabels = Array.from(
-    new Set([cleanTitle(tx?.title), cleanTitle(hook?.prompt), cleanTitle(tx?.lastPrompt), title].filter(
+    new Set([cleanTitle(tx?.customTitle), cleanTitle(tx?.title), cleanTitle(hook?.prompt), cleanTitle(tx?.lastPrompt), title].filter(
       (s): s is string => !!s,
     )),
   );

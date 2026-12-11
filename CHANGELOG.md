@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.50.1
+- **A renamed session's row opens its tab again.** `relay title` and `/rename` give a session a custom title, and Claude Code labels the tab with it ("GLOSSGO s1 - fundeep pro…"), while the row keeps showing Claude's own ai-title ("Glossgo UpsideTail investor preparation"). The monitor never read the transcript's `custom-title` record, so clicking such a row found no tab with a matching label. When the session's `claude` process had also ended, nothing else could reach the tab either, and the row showed "has no open tab or terminal in this window". The custom title is now the first label tried when matching tabs, and it also counts when deciding whether an ended session still has an open tab. The row's title does not change.
+
 ## 2.50.0
 - **Skipped accounts sit at the bottom of the account list.** A Claude login whose skip box is ticked (claude-switch never switches to it) now comes after every other row, Codex included, instead of keeping its price and priority place at the top.
 - **"login needed" follows claude-switch.** For an account claude-switch lists, the header now takes the login flag from claude-switch's panel, whose vault holds the login it switches to, rather than the extension's own registry flag, which could stay set for days after the account stopped needing a login. An account claude-switch blocks gets a red chip with the reason instead (for example "billing blocked" when its usage API refuses the organization for a past-due payment).

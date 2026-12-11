@@ -470,6 +470,19 @@ describe("collectSessions", () => {
     expect(v?.matchLabels).toEqual(["AI Title", "hook prompt text", "last prompt text"]);
   });
 
+  it("matches the tab by its custom title (relay title, /rename) while the row keeps the AI title", () => {
+    const p = writeTranscript("renamed.jsonl", [
+      { type: "custom-title", customTitle: "GLOSSGO s1 - fundeep profil", sessionId: "renamed" },
+      { type: "user", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "q" }] }, timestamp: iso(NOW - 8) },
+      { type: "assistant", message: { content: [{ type: "text", text: "done" }], stop_reason: "end_turn" }, timestamp: iso(NOW - 6) },
+      { type: "ai-title", aiTitle: "Glossgo UpsideTail investor preparation" },
+    ]);
+    const hooks: HookStatus[] = [{ session_id: "renamed", state: "idle", ts: NOW - 5, cwd: "/repo", transcript_path: p }];
+    const v = run(hooks, []).find((x) => x.sessionId === "renamed");
+    expect(v?.title).toBe("Glossgo UpsideTail investor preparation");
+    expect(v?.matchLabels).toEqual(["GLOSSGO s1 - fundeep profil", "Glossgo UpsideTail investor preparation"]);
+  });
+
   it("flags the title as an AI title only when it comes from the ai-title record", () => {
     const user = { type: "user", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "q" }] }, timestamp: iso(NOW - 8) };
     const withAi = writeTranscript("flag-ai.jsonl", [user, { type: "ai-title", aiTitle: "Parser refactor" }]);

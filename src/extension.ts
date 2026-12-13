@@ -17,7 +17,7 @@ import * as vscode from "vscode";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { SWITCH_CLI, SWITCH_PANEL_FILE, SWITCH_STATE_DIR, allBadges, readQuotaEngine, displayNames, excludedEmails, excludedOf, headerChip, installedPanel, loginState, mergePanelAccounts, orderCards, panelFresh, poolSummary, readPanel, renderSwitchBlock, renderSwitchActivity, headerGauges, switchInstalled, useTargets, type CardHeader, type PoolSummary } from "./switchPanel";
+import { SWITCH_CLI, SWITCH_PANEL_FILE, SWITCH_STATE_DIR, allBadges, readQuotaEngine, displayNames, excludedEmails, excludedOf, servesLine, headerChip, installedPanel, loginState, mergePanelAccounts, orderCards, panelFresh, poolSummary, readPanel, renderSwitchBlock, renderSwitchActivity, headerGauges, switchInstalled, useTargets, type CardHeader, type PoolSummary } from "./switchPanel";
 import { gaugeColumn } from "./compact";
 import { calibrate } from "./burn";
 import { BURN_WINDOWS, DEFAULT_BURN_WINDOW_MS, buildBurnPayload, burnShares, gaugeSamplesFromHistory, resolveScale, type BurnPayload } from "./burnPayload";
@@ -1108,6 +1108,7 @@ function limitsHtml(): string {
   .swline.sw-offline { color: var(--vscode-charts-yellow, #e6b800); }
   .swline.sw-error, .swline.sw-needsLogin { color: var(--vscode-descriptionForeground); }
   .swrank { color: var(--vscode-descriptionForeground); font-size:11px; }
+  .mythos { color: var(--vscode-charts-purple, #b180d7); font-size:11px; }
   .clogin { color: var(--vscode-charts-red, #f14c4c); font-size:10px; font-weight:600; }
   .swline.sw-muted { color: var(--vscode-descriptionForeground); opacity:.7; }
   .swevents { padding-top:4px; }
@@ -1421,7 +1422,7 @@ function collapsibleCard(card){
   let out = '<div class="card ccard'+(card.active?' act':'')+(h.chip==='ready'?' rdy':'')+'" data-testid="csm-account-row"><div class="chrow"><div class="chdr'+(h.excluded?' excl':'')+'" role="button" tabindex="0" data-toggle="'+esc(card.id)+'" aria-expanded="'+open+'" title="'+esc(card.label)+'">'
     + '<span class="chev">'+(open?'▾':'▸')+'</span>'
     + planTag(card)
-    + '<span class="ctitle">'+(h.rank?'<span class="swrank num">#'+h.rank+'</span> ':'')+esc(h.name)+'</span>'
+    + '<span class="ctitle">'+(h.rank?'<span class="swrank num">#'+h.rank+'</span> ':'')+esc(h.name)+(h.mythos?' <span class="mythos" title="Mythos available on this account" data-testid="csm-account-mythos">✦</span>':'')+'</span>'
     + chipHtml(h)
     + (old ? '<span class="cold num" title="time since the last successful usage read">'+fmtAge(age)+' ago</span>' : '')
     + '<span class="cgauges num" data-testid="csm-account-gauges">'+gaugeCells(h, old)+'</span>'
@@ -3371,6 +3372,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
             ...(b.rank !== undefined ? { rank: b.rank } : {}),
             name: p.provider === "claude" ? claudeNames[ci++] : "Codex",
             ...headerChip({ active: p.provider === "claude" && p.active, ...(p.provider === "claude" ? loginState(panel, email, !!p.loginNeeded) : { loginNeeded: !!p.loginNeeded }), excluded: p.provider === "claude" ? excludedOf(panel, email) : undefined, gauges: p.official ? p.gauges : [] }),
+            ...(p.provider === "claude" && servesLine(panel, email, "mythos") ? { mythos: true } : {}),
             gauges: headerGauges(p.official ? p.gauges : []),
           };
           return { ...p, hdr };

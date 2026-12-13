@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountBadges, displayNames, excludedEmails, excludedOf, headerChip, loginState, headerGauges, installedPanel, mergePanelAccounts, orderCards, panelAge, panelFresh, poolSummary, quotaEngineLine, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, switchInstalled, useTargets, worstGauge, type SwitchPanel } from "../src/switchPanel";
+import { accountBadges, displayNames, excludedEmails, excludedOf, servesLine, headerChip, loginState, headerGauges, installedPanel, mergePanelAccounts, orderCards, panelAge, panelFresh, poolSummary, quotaEngineLine, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, switchInstalled, useTargets, worstGauge, type SwitchPanel } from "../src/switchPanel";
 
 import { planPrice } from "../src/view";
 
@@ -221,6 +221,15 @@ describe("skip box (accounts claude-switch excludes)", () => {
     expect(excludedOf(p, "bilal@glossgo.com")).toBe(false);
     expect(excludedOf(p, "who@example.com")).toBeUndefined();
     expect(excludedOf(null, "esya@example.com")).toBeUndefined();
+  });
+  it("servesLine: by the account's model lines; undefined when unlisted, never read or on an older CLI", () => {
+    const q = full({ accounts: [{ email: "g@x.com", lines: ["fable", "mythos", "opus"] }, { email: "s@x.com", lines: ["fable", "opus"] }, { email: "n@x.com", lines: null }, { email: "o@x.com" }] });
+    expect(servesLine(q, "g@x.com", "mythos")).toBe(true);
+    expect(servesLine(q, "s@x.com", "mythos")).toBe(false);
+    expect(servesLine(q, "n@x.com", "mythos")).toBeUndefined();
+    expect(servesLine(q, "o@x.com", "mythos")).toBeUndefined();
+    expect(servesLine(q, "who@x.com", "mythos")).toBeUndefined();
+    expect(servesLine(null, "g@x.com", "mythos")).toBeUndefined();
   });
   it("orders skipped Claude logins to the very bottom, below Codex (stable)", () => {
     const cards = [

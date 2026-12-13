@@ -401,6 +401,21 @@ describe("Usage Limits webview", () => {
     expect(row("cold")).toContain("</span> ~40%");
   });
 
+  it("mythos mark: shown beside the name of an account whose model list serves Mythos, absent otherwise", () => {
+    const now = Date.now();
+    const ok = [gauge("session", "Session (5h)", 20)];
+    const mk = (name: string, mythos: boolean) => ({
+      id: `claude:${name}`, provider: "claude", label: `Claude · ${name}@x.com`, email: `${name}@x.com`, accountId: name, active: false, official: true, ts: now / 1000, note: null, gauges: ok,
+      hdr: { name, ...headerChip({ active: false, loginNeeded: false, excluded: false, gauges: ok }), ...(mythos ? { mythos: true } : {}), gauges: headerGauges(ok) } as CardHeader,
+    });
+    const h = mount();
+    h.send({ type: "update", ts: now / 1000, official: true, accounts: [{ id: "gl" }, { id: "sw" }], eta: null, tokens: null, models: [], switchHtml: "", switchBadges: {},
+      panelFresh: true, ui: {}, providers: [mk("gl", true), mk("sw", false)], useEmails: [] });
+    const row = (name: string) => h.root.innerHTML.split('data-testid="csm-account-row"').find((r) => r.includes(`title="Claude · ${name}@x.com"`)) ?? "";
+    expect(row("gl")).toContain('gl <span class="mythos" title="Mythos available on this account" data-testid="csm-account-mythos">✦</span></span>');
+    expect(row("sw")).not.toContain("mythos");
+  });
+
   it("skip box: ticked for excluded accounts, outside the toggle header; a change posts setExcluded, never toggles the card and holds until the panel agrees, a failure or 20 s", () => {
     const now = Date.now();
     const ok = [gauge("session", "Session (5h)", 20)];

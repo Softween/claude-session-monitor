@@ -30,6 +30,7 @@ export interface PanelAccount {
   needsLoginReason?: string | null;
   blocked?: string | null; // claude-switch's block reason (e.g. "billing"): its usage API refuses the organization
   excluded?: boolean; // claude-switch never switches to it (the panel's skip box); absent on older CLIs = false
+  lines?: string[] | null; // flagship model lines its /v1/models list served (e.g. "mythos"); null = never read
 }
 export interface PanelEvent { ts: number; kind: string; text: string }
 export interface SwitchPanel {
@@ -175,6 +176,7 @@ export interface CardHeader {
   loginNeeded?: boolean; // active login that claude-switch flags as needing a login (the chip stays "active")
   excluded?: boolean; // set only for accounts claude-switch lists (they get the skip box): true = never switched to
   blocked?: string; // non-active account claude-switch blocks (chip "blocked"): the reason, e.g. "billing"
+  mythos?: boolean; // the account's model list serves Mythos (only some organizations do)
   gauges?: HeaderGauge[];
 }
 export interface HeaderGauge { label: string; short: string; pct: number; hot: boolean }
@@ -270,6 +272,12 @@ export function poolSummary<C extends { provider: string; plan?: string | null; 
 export function excludedOf(panel: SwitchPanel | null, email: string): boolean | undefined {
   const a = panel ? findAccount(panel, email) : undefined;
   return a ? a.excluded === true : undefined;
+}
+
+/** True/false by the account's last /v1/models read of that line ("mythos"), undefined when unlisted or never read. */
+export function servesLine(panel: SwitchPanel | null, email: string, line: string): boolean | undefined {
+  const a = panel ? findAccount(panel, email) : undefined;
+  return a && Array.isArray(a.lines) ? a.lines.includes(line) : undefined;
 }
 
 /**

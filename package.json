@@ -2,7 +2,7 @@
   "name": "claude-code-session-monitor",
   "displayName": "Agent Session Monitor: Claude + Codex",
   "description": "Monitor Claude Code and Codex sessions together: live state, attention, limits, provider-aware actions, CPU/RAM, and honest usage data.",
-  "version": "2.51.0",
+  "version": "2.52.0",
   "publisher": "softween",
   "license": "MIT",
   "icon": "icon.png",
@@ -324,6 +324,12 @@
           "default": 5,
           "minimum": 3,
           "description": "How often to refresh Codex thread and account-usage metadata from the local app-server, in seconds."
+        },
+        "claudeSessionMonitor.codexExtraHomes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "More Codex logins to show in Usage Limits: each entry is a CODEX_HOME folder logged in with `CODEX_HOME=<folder> codex login` (for example `~/.codex-work`). Each gets its own card with that login's email and usage; its sessions are not listed."
         },
         "claudeSessionMonitor.notifyOnWaiting": {
           "type": "boolean",

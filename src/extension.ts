@@ -3250,7 +3250,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
   async function pollCodexExtras(now: number, executable: string): Promise<boolean> {
     if (codexExtrasInflight || now - lastCodexExtrasRefresh < 60) return false;
     const mainHome = expandHomePath(process.env.CODEX_HOME || "~/.codex");
-    const homes = [...new Set(cfg().get<string[]>("codexExtraHomes", []).filter((h) => typeof h === "string" && h.trim()).map(expandHomePath))]
+    // User value only: a workspace must not point the app-server at a CODEX_HOME (and its config.toml) of its choosing.
+    const userHomes = vscode.workspace.isTrusted ? cfg().inspect<string[]>("codexExtraHomes")?.globalValue : undefined;
+    const homes = [...new Set((Array.isArray(userHomes) ? userHomes : [])
+      .filter((h): h is string => typeof h === "string" && (h.trim().startsWith("~/") || path.isAbsolute(h.trim())))
+      .map(expandHomePath))]
       .filter((h) => h !== mainHome);
     for (const [home, x] of codexExtras) {
       if (!homes.includes(home)) {

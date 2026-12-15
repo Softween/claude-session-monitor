@@ -22,6 +22,7 @@
       "supported": "limited",
       "description": "In untrusted workspaces the auto-resume settings (resumePrompt, resumeAutoType, autoResumeAfterReset) are ignored, so a workspace cannot make the extension type text into your editor.",
       "restrictedConfigurations": [
+        "claudeSessionMonitor.codexExtraHomes",
         "claudeSessionMonitor.resumePrompt",
         "claudeSessionMonitor.resumeAutoType",
         "claudeSessionMonitor.autoResumeAfterReset",
@@ -329,7 +330,8 @@
           "type": "array",
           "items": { "type": "string" },
           "default": [],
-          "description": "More Codex logins to show in Usage Limits: each entry is a CODEX_HOME folder logged in with `CODEX_HOME=<folder> codex login` (for example `~/.codex-work`). Each gets its own card with that login's email and usage; its sessions are not listed."
+          "scope": "machine",
+          "description": "More Codex logins to show in Usage Limits: each entry is a CODEX_HOME folder logged in with `CODEX_HOME=<folder> codex login` (an absolute path or one starting with `~/`, for example `~/.codex-work`; user settings only). Each gets its own card with that login's email and usage; its sessions are not listed."
         },
         "claudeSessionMonitor.notifyOnWaiting": {
           "type": "boolean",

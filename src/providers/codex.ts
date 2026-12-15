@@ -19,6 +19,27 @@ const LEGACY_CLAUDE_MONITOR_DIR = path.join(os.homedir(), ".claude", "session-mo
 const CODEX_HOOKS_FILE = path.join(os.homedir(), ".codex", "hooks.json");
 const STALE_SECONDS = 120;
 
+/** `~/x` → absolute; other paths are resolved as given. */
+export function expandHomePath(p: string): string {
+  const t = p.trim();
+  return t === "~" || t.startsWith("~/") ? path.join(os.homedir(), t.slice(1)) : path.resolve(t);
+}
+
+/** The ChatGPT login email in a CODEX_HOME's auth.json (id_token claim), or null. Never returns tokens. */
+export function codexAccountEmail(home: string = path.join(os.homedir(), ".codex")): string | null {
+  try {
+    const auth: unknown = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
+    const idToken = isRecord(auth) && isRecord(auth.tokens) ? auth.tokens.id_token : undefined;
+    if (typeof idToken !== "string") return null;
+    const payload = idToken.split(".")[1];
+    if (!payload) return null;
+    const claims: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return isRecord(claims) && typeof claims.email === "string" ? claims.email : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface CodexThreadStatus {
   type: "notLoaded" | "idle" | "systemError" | "active";
   activeFlags?: Array<"waitingOnApproval" | "waitingOnUserInput" | string>;
@@ -569,7 +590,34 @@ export class CodexAppServerClient {
   constructor(
     private readonly executable = "codex",
     private readonly requestTimeoutMs = 10_000,
+    private readonly codexHome?: string, // another login's CODEX_HOME; undefined = the default ~/.codex
   ) {}
+
+  /** Account usage only (no threads, no hooks): for an extra login whose sessions the monitor does not list. */
+  async refreshUsage(now: number): Promise<Pick<CodexProviderSnapshot, "usage" | "health">> {
+    try {
+      const [rateLimits, accountUsage] = await Promise.allSettled([
+        this.request("account/rateLimits/read"),
+        this.request("account/usage/read"),
+      ]);
+      if (rateLimits.status === "rejected" && accountUsage.status === "rejected") throw rateLimits.reason;
+      const usage = parseCodexUsage(
+        rateLimits.status === "fulfilled" ? rateLimits.value : null,
+        accountUsage.status === "fulfilled" ? accountUsage.value : null,
+        now,
+      );
+      if (usage && (rateLimits.status === "rejected" || accountUsage.status === "rejected")) {
+        usage.note = "Some Codex account usage fields are temporarily unavailable.";
+      }
+      if (usage) this.lastGood = { sessions: [], usage, health: { provider: "codex", state: "ready", updatedAt: now } };
+      return { usage, health: { provider: "codex", state: "ready", updatedAt: now } };
+    } catch (error) {
+      return {
+        usage: this.lastGood?.usage ?? null,
+        health: { provider: "codex", state: "degraded", message: safeErrorMessage(error), updatedAt: now },
+      };
+    }
+  }
 
   async refresh(opts: CodexRefreshOptions): Promise<CodexProviderSnapshot> {
     try {
@@ -664,7 +712,7 @@ export class CodexAppServerClient {
   private async launch(): Promise<void> {
     const proc = spawn(this.executable, ["app-server", "--stdio"], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: process.env,
+      env: this.codexHome ? { ...process.env, CODEX_HOME: this.codexHome } : process.env,
     });
     this.proc = proc;
     proc.stderr.on("data", () => {

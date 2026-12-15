@@ -641,3 +641,24 @@ describe("provider registry", () => {
     expect(mergeProviderSessions([older], [newer])).toEqual([newer]);
   });
 });
+
+describe("extra Codex logins", () => {
+  it("reads only the email claim from a CODEX_HOME auth.json", async () => {
+    const { codexAccountEmail } = await import("../src/providers/codex");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "csm-codex-home-"));
+    const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const idToken = `${b64({ alg: "none" })}.${b64({ email: "user@example.com" })}.sig`;
+    fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { id_token: idToken } }));
+    expect(codexAccountEmail(home)).toBe("user@example.com");
+    fs.writeFileSync(path.join(home, "auth.json"), "{not json");
+    expect(codexAccountEmail(home)).toBeNull();
+    expect(codexAccountEmail(path.join(home, "missing"))).toBeNull();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it("expands ~ in CODEX_HOME paths", async () => {
+    const { expandHomePath } = await import("../src/providers/codex");
+    expect(expandHomePath("~/.codex-work")).toBe(path.join(os.homedir(), ".codex-work"));
+    expect(expandHomePath(" /tmp/x ")).toBe(path.resolve("/tmp/x"));
+  });
+});

@@ -162,6 +162,8 @@ import {
 import {
   CODEX_MONITOR_DIR,
   CodexAppServerClient,
+  codexAccountEmail,
+  expandHomePath,
   readCodexHookStatuses,
   type CodexProviderSnapshot,
 } from "./providers/codex";
@@ -179,6 +181,7 @@ import {
   type AgentProvider,
   type ClosingKind,
   type ProviderHealth,
+  type ProviderUsageSnapshot,
 } from "./providers/types";
 import {
   GROUPS,
@@ -825,6 +828,46 @@ async function fetchOfficialUsage(req: { url: string; headers: Record<string, st
 }
 
 /** Which account the payload should describe, plus the pills to render. */
+/** A Codex login besides ~/.codex (setting codexExtraHomes): usage only, its sessions are not listed. */
+interface CodexExtraAccount {
+  home: string;
+  email: string | null;
+  usage: ProviderUsageSnapshot | null;
+  health: ProviderHealth;
+}
+
+interface CodexAccountsCtx {
+  mainEmail: string | null; // login of ~/.codex, shown on its card once there is a second Codex card
+  extras: CodexExtraAccount[];
+}
+
+function codexUsageCard(
+  id: string,
+  label: string,
+  plan: string | null,
+  usage: ProviderUsageSnapshot | null | undefined,
+  health: ProviderHealth | null | undefined,
+  email?: string,
+): UsageProviderCard {
+  return {
+    id,
+    provider: "codex",
+    label,
+    plan,
+    active: false,
+    ts: usage?.ts ?? null,
+    official: !!usage,
+    gauges: usage?.gauges.map((g) => ({ key: g.key, label: g.label, pct: g.pct, resetMs: g.resetMs })) ?? [],
+    note:
+      usage?.note ??
+      (health?.state === "degraded" ? health.message ?? null : null) ??
+      (!usage ? "Codex account usage is not available yet." : null),
+    sevenDayTokens: usage?.sevenDayTokens ?? null,
+    lifetimeTokens: usage?.lifetimeTokens ?? null,
+    ...(email ? { email } : {}),
+  };
+}
+
 interface AccountCtx {
   accounts: AccountView[]; // [] when fewer than 2 accounts are known
   selectedId: string | null;
@@ -842,6 +885,7 @@ function buildLimitsPayload(
   enabledProviders: ReadonlyArray<AgentProvider> = ["claude"],
   planLabels: Record<string, string> = {},
   showTokenStats = false,
+  codexAccounts: CodexAccountsCtx = { mainEmail: null, extras: [] },
 ): LimitsPayload {
   const now = Date.now() / 1000;
   const gauges: Gauge[] = [];
@@ -978,28 +1022,31 @@ function buildLimitsPayload(
   }
   if (enabledProviders.includes("codex")) {
     const usage = codexSnapshot?.usage;
-    providers.push({
-      id: "codex",
-      provider: "codex",
-      label: "Codex",
-      plan: planLabels["codex"] ?? codexPlanLabel(usage?.planType) ?? null,
-      active: false,
-      ts: usage?.ts ?? null,
-      official: !!usage,
-      gauges:
-        usage?.gauges.map((g) => ({
-          key: g.key,
-          label: g.label,
-          pct: g.pct,
-          resetMs: g.resetMs,
-        })) ?? [],
-      note:
-        usage?.note ??
-        (codexSnapshot?.health.state === "degraded" ? codexSnapshot.health.message ?? null : null) ??
-        (!usage ? "Codex account usage is not available yet." : null),
-      sevenDayTokens: usage?.sevenDayTokens ?? null,
-      lifetimeTokens: usage?.lifetimeTokens ?? null,
-    });
+    const many = codexAccounts.extras.length > 0;
+    const mainEmail = many ? codexAccounts.mainEmail ?? undefined : undefined;
+    providers.push(
+      codexUsageCard(
+        "codex",
+        mainEmail ? `Codex · ${mainEmail}` : "Codex",
+        planLabels["codex"] ?? codexPlanLabel(usage?.planType) ?? null,
+        usage,
+        codexSnapshot?.health,
+        mainEmail,
+      ),
+    );
+    for (const x of codexAccounts.extras) {
+      const name = x.email ?? x.home.replace(os.homedir(), "~");
+      providers.push(
+        codexUsageCard(
+          `codex:${x.home}`,
+          `Codex · ${name}`,
+          (x.email ? planLabels[x.email] : undefined) ?? codexPlanLabel(x.usage?.planType) ?? null,
+          x.usage,
+          x.health,
+          x.email ?? undefined,
+        ),
+      );
+    }
   }
 
   return {
@@ -2170,6 +2217,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     usage: null,
     health: { provider: "codex", state: "loading", message: "Connecting to Codex app-server…" },
   };
+  // Extra Codex logins (setting codexExtraHomes): one app-server per CODEX_HOME, usage only, polled at most once a minute.
+  const codexExtras = new Map<string, { client: CodexAppServerClient; account: CodexExtraAccount }>();
+  let codexExtrasInflight = false;
+  let lastCodexExtrasRefresh = 0;
 
   // Boot from the shared snapshots so gauges render immediately (with an honest
   // "updated Xs ago" age) even before the first live fetch succeeds.
@@ -3184,6 +3235,63 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return codexClient;
   }
 
+  function disposeCodexExtras(): void {
+    for (const x of codexExtras.values()) x.client.dispose();
+    codexExtras.clear();
+    lastCodexExtrasRefresh = 0;
+  }
+
+  function codexAccountsCtx(): CodexAccountsCtx {
+    const extras = [...codexExtras.values()].map((x) => x.account);
+    return { mainEmail: extras.length ? codexAccountEmail() : null, extras };
+  }
+
+  /** Usage of the logins in codexExtraHomes; returns true when a card changed. */
+  async function pollCodexExtras(now: number, executable: string): Promise<boolean> {
+    if (codexExtrasInflight || now - lastCodexExtrasRefresh < 60) return false;
+    const mainHome = expandHomePath(process.env.CODEX_HOME || "~/.codex");
+    // User value only: a workspace must not point the app-server at a CODEX_HOME (and its config.toml) of its choosing.
+    const userHomes = vscode.workspace.isTrusted ? cfg().inspect<string[]>("codexExtraHomes")?.globalValue : undefined;
+    const homes = [...new Set((Array.isArray(userHomes) ? userHomes : [])
+      .filter((h): h is string => typeof h === "string" && (h.trim().startsWith("~/") || path.isAbsolute(h.trim())))
+      .map(expandHomePath))]
+      .filter((h) => h !== mainHome);
+    for (const [home, x] of codexExtras) {
+      if (!homes.includes(home)) {
+        x.client.dispose();
+        codexExtras.delete(home);
+      }
+    }
+    if (!homes.length) return false;
+    codexExtrasInflight = true;
+    lastCodexExtrasRefresh = now;
+    let changed = false;
+    try {
+      await Promise.all(
+        homes.map(async (home) => {
+          let entry = codexExtras.get(home);
+          if (!entry) {
+            entry = {
+              client: new CodexAppServerClient(executable, 10_000, home),
+              account: { home, email: null, usage: null, health: { provider: "codex", state: "loading", message: "Connecting to Codex app-server…" } },
+            };
+            codexExtras.set(home, entry);
+          }
+          const r = await entry.client.refreshUsage(now);
+          if (codexExtras.get(home) !== entry) return; // removed or replaced while in flight
+          const account: CodexExtraAccount = { home, email: codexAccountEmail(home), usage: r.usage, health: r.health };
+          const before = JSON.stringify({ ...entry.account, usage: entry.account.usage?.gauges, health: entry.account.health.state });
+          const after = JSON.stringify({ ...account, usage: account.usage?.gauges, health: account.health.state });
+          entry.account = account;
+          if (before !== after) changed = true;
+        }),
+      );
+    } finally {
+      codexExtrasInflight = false;
+    }
+    return changed;
+  }
+
   async function pollCodex(force: boolean): Promise<void> {
     if (disposed) return;
     if (!codexEnabled()) {
@@ -3192,6 +3300,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       codexExecutable = "";
       codexFailureCount = 0;
       codexRetryAfter = 0;
+      disposeCodexExtras();
       return;
     }
     const now = Date.now() / 1000;
@@ -3233,6 +3342,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           codexRetryAfter = 0;
         }
       }
+      if (await pollCodexExtras(now, codexExecutable)) changed = true;
     } finally {
       codexRefreshInflight = false;
     }
@@ -3353,6 +3463,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           enabledProviders(),
           planLabels(),
           showTokenStats(),
+          codexEnabled() ? codexAccountsCtx() : undefined,
       );
       const installed = switchInstalled(); // without claude-switch: no block, no badges, the generic cards
       const panel = installed ? readPanel() : null;
@@ -4337,6 +4448,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         disposed = true;
         codexClient?.dispose();
         codexClient = undefined;
+        disposeCodexExtras();
       },
     },
   );
@@ -4394,13 +4506,15 @@ export function activate(ctx: vscode.ExtensionContext): void {
         e.affectsConfiguration("claudeSessionMonitor.enableClaude") ||
         e.affectsConfiguration("claudeSessionMonitor.enableCodex") ||
         e.affectsConfiguration("claudeSessionMonitor.codexExecutable") ||
-        e.affectsConfiguration("claudeSessionMonitor.codexPollSeconds")
+        e.affectsConfiguration("claudeSessionMonitor.codexPollSeconds") ||
+        e.affectsConfiguration("claudeSessionMonitor.codexExtraHomes")
       ) {
         if (e.affectsConfiguration("claudeSessionMonitor.enableClaude") && !claudeEnabled()) {
           clearAutoResume();
           stopResume();
         }
         lastCodexRefresh = 0;
+        lastCodexExtrasRefresh = 0;
         if (
           e.affectsConfiguration("claudeSessionMonitor.enableCodex") ||
           e.affectsConfiguration("claudeSessionMonitor.codexExecutable")
@@ -4408,6 +4522,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           codexClient?.dispose();
           codexClient = undefined;
           codexExecutable = "";
+          disposeCodexExtras();
           codexFailureCount = 0;
           codexRetryAfter = 0;
           codexSnapshot = {

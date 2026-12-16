@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.53.0
+- **A session that went on as a new one is no longer listed as late.** An in-place relay ends a session with `/clear` and the same tab and process go on under a new session id. The tab still carried the old session's title, so the ended session came back as a Your turn row (titled "session <id>") with its ⏳ line, and was flagged late once its finish time passed. A session that ended with `/clear` now stays ended.
+- **Late rows the continuity daemon follows read "watched".** With `claudeSessionMonitor.continuityChannel` on, a late ⏳ row that the daemon's `~/.claude/state/continuity/status.json` (`watch`, at most 120 s old) lists as followed shows a quiet `watched · next HH:MM` instead of the red `late · HH:MM`; one it gave up on reads `late · gave up`, and one it handed over is not flagged late. Without the file nothing changes.
+- **One notification when a ⏳ session finishes.** The new setting `claudeSessionMonitor.notifyOnClosed` (off by default, needs `closingStatusMarkers`) sends one native notification when a session last seen with a ⏳ closing line ends a later turn with ✅ ("<title>: finished") or 🟡 ("<title>: waits for you"). Rows already closed when VS Code starts send nothing.
+
 ## 2.52.0
 - **More than one Codex login in Usage Limits.** The new setting `claudeSessionMonitor.codexExtraHomes` takes CODEX_HOME folders logged in with `CODEX_HOME=<folder> codex login` (for example `~/.codex-work`). Each gets its own Codex card with that login's email, plan and 5-hour and weekly usage, read through its own `codex app-server` at most once a minute; once there is a second card the `~/.codex` card shows its email too. Only usage is read for these logins: their sessions are not listed. The setting is read from user settings only and only in a trusted workspace, and takes absolute or `~/` paths, so a workspace cannot start the app-server on a CODEX_HOME of its choosing.
 

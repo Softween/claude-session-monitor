@@ -1145,7 +1145,8 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // A window reload ends every tab's process (SessionEnd) and Claude Code starts it again only
       // when the tab is shown: while its tab is open the session is the user's turn, not closed.
       // The same holds while the Cockpit panel holds it (its CLI asleep or ended, the next message starts it).
-      if (status && view.bucket === "ended" && status.state === "ended" && (hosted || opts.hasOpenTab?.(view.matchLabels)))
+      // A /clear end (reason "clear") is over: the same tab and process go on as a new session id.
+      if (status && view.bucket === "ended" && status.state === "ended" && status.reason !== "clear" && (hosted || opts.hasOpenTab?.(view.matchLabels)))
         view = resolve(sid, { ...status, state: "idle" }, tx, resolveOpts);
       views.push(view);
     } catch (error) {

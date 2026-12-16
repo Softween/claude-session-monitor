@@ -6,9 +6,11 @@ import {
   fmtClock,
   isBackground,
   parseDueClock,
+  parseWatch,
   pendingTiming,
   resolveDueSec,
   timingNote,
+  watchedLate,
 } from "../src/closingBuckets";
 import { groupOf } from "../src/view";
 import type { SessionView } from "../src/providers/types";
@@ -120,5 +122,38 @@ describe("backgroundByDue", () => {
     const yourTurn = (key: string) => view({ key });
     const out = backgroundByDue([bg("b-late", 3000), yourTurn("y1"), bg("b-none", null), bg("b-soon", 1000), yourTurn("y2")]);
     expect(out.map((v) => v.key)).toEqual(["y1", "y2", "b-soon", "b-late", "b-none"]);
+  });
+});
+
+describe("parseWatch / watchedLate (continuity status.json)", () => {
+  const NOW = 1_800_000_000;
+  const doc = (o: unknown) => JSON.stringify(o);
+
+  it("reads a fresh watch map and tolerates malformed entries", () => {
+    const w = parseWatch(doc({ ts: NOW - 30, watch: { a: { state: "nudged", next: NOW + 60, sends: 1 }, b: { state: "gave_up", next: null }, c: "x", d: { next: 5 } } }), NOW);
+    expect(w).toEqual(new Map([["a", { state: "nudged", next: NOW + 60 }], ["b", { state: "gave_up", next: null }]]));
+  });
+
+  it("null for a missing, malformed, stale or watch-less file", () => {
+    expect(parseWatch(undefined, NOW)).toBeNull();
+    expect(parseWatch("{not json", NOW)).toBeNull();
+    expect(parseWatch("null", NOW)).toBeNull();
+    expect(parseWatch(doc({ ts: NOW - 121, watch: {} }), NOW)).toBeNull();
+    expect(parseWatch(doc({ ts: NOW, counts: {} }), NOW)).toBeNull();
+    expect(parseWatch(doc({ ts: "now", watch: {} }), NOW)).toBeNull();
+    expect(parseWatch(doc({ ts: NOW, watch: [] }), NOW)).toBeNull();
+  });
+
+  it("watched replaces late quietly, gave up keeps it, skipped clears it, on-time rows are untouched", () => {
+    const late = "past its finish time (~00:53); may be stuck";
+    for (const state of ["planned", "queued", "acting", "nudged"]) {
+      expect(watchedLate(late, { state, next: NOW + 600 })).toEqual({ late: "", watch: `watched · next ${fmtClock((NOW + 600) * 1000)}` });
+    }
+    expect(watchedLate(late, { state: "queued", next: null })).toEqual({ late: "", watch: "watched" });
+    expect(watchedLate(late, { state: "gave_up", next: null })).toEqual({ late, watch: "gave up" });
+    expect(watchedLate(late, { state: "skipped", next: null })).toEqual({ late: "", watch: "" });
+    expect(watchedLate(late, { state: "something-new", next: null })).toEqual({ late, watch: "" });
+    expect(watchedLate(late, undefined)).toEqual({ late, watch: "" });
+    expect(watchedLate("", { state: "nudged", next: NOW })).toEqual({ late: "", watch: "" });
   });
 });

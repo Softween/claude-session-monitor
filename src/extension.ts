@@ -27,7 +27,7 @@ import { TYPED_REASON, deliverText, registerRemoteBridge, remoteCwdRoots, remote
 import { runTool } from "./remote";
 import { sanitizeRemoteLine } from "./remoteInput";
 import { TIMED_OUT, canStart, nodeForwardDeps } from "./remoteForward";
-import { backgroundByDue, fmtClock, timingNote } from "./closingBuckets";
+import { backgroundByDue, fmtClock, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { stageGuard } from "./safeStage";
 import { DebugLog } from "./debugLog";
@@ -321,6 +321,7 @@ interface SessionRow {
   closingText: string; // text after the closing emoji ("" when none)
   due: string; // ⏳ finish clock, e.g. "06:15" ("" when none)
   late: string; // ⏳ past its finish time: the warning ("" when on time)
+  watch: string; // continuity watch label of a late ⏳ row: "watched · next HH:MM" (quiet, late is "") or "gave up" (with late); "" when none
   ended: boolean;
   canTranscript: boolean;
   canKill: boolean;
@@ -484,8 +485,8 @@ function projectStrip(p){
 function metaLine(r){
   const bits = [];
   const due = r.due ? 'bitiş '+r.due : '';
-  if(r.late) bits.push('<span class="hot">'+esc(due ? 'late · '+due : 'late')+'</span>');
-  const extra = [r.late ? '' : due, r.sub, r.reset ? ('reset '+r.reset) : ''].filter(Boolean).join(' · ');
+  if(r.late) bits.push('<span class="hot">'+esc(r.watch ? 'late · '+r.watch : due ? 'late · '+due : 'late')+'</span>');
+  const extra = [r.late ? '' : r.watch || due, r.sub, r.reset ? ('reset '+r.reset) : ''].filter(Boolean).join(' · ');
   if(extra) bits.push('<span class="sub">'+esc(extra)+'</span>');
   if(r.model) bits.push(esc(r.model)+(r.effort?' · '+esc(r.effort):''));
   else bits.push(esc(r.providerLabel));
@@ -1758,6 +1759,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     savedProviderFilter === "claude" || savedProviderFilter === "codex" ? savedProviderFilter : "all";
   let projectFilter = ctx.globalState.get<string>("projectFilter", "all");
   let projectStrip: ProjectStrip | null = null; // set by refreshOnce, read by pushSessions
+  let continuityWatch: Map<string, WatchEntry> | null = null; // continuity's status.json watch map, read once per refresh while the channel is on
   const stages = stageGuard(log); // a refresh stage or feature start that throws is logged and skipped (safeStage.ts)
   // An Extension Development Host only reads and shows both panels; dev.enableFeatures lists what it may do besides (observerMode.ts).
   const observer = observerMode({
@@ -2183,6 +2185,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const collector = new SessionCollector();
   const cockpitState = new CockpitStateReader({ file: cockpitStateFile(), log: (line) => log(line, "cockpit") }); // inert without its file
   const lastSeen = new Map<string, GroupKey>();
+  const lastClosing = new Map<string, NonNullable<SessionView["closing"]>>(); // each session's newest observed closing line (notifyOnClosed)
   const stuckNotified = new Set<string>();
   let recentCache: RecentTranscript[] = [];
   let lastViews: SessionView[] = [];
@@ -3389,6 +3392,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
               : "No recent Claude or Codex sessions. Start one and it will appear here.",
         burnShareBySession,
         projectStrip,
+        continuityWatch,
       ),
     );
     let badge = 0;
@@ -3685,6 +3689,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (settled) void ctx.globalState.update(OVERRIDES_KEY, settled);
 
     let views = filterProvider(allViews, providerFilter);
+    continuityWatch =
+      allowed("continuity") && claudeEnabled() && c.get<boolean>("continuityChannel", false) === true
+        ? parseWatch(readText(path.join(continuityDir(), "status.json")), now)
+        : null;
     projectStrip = null;
     if (projectRules.length) {
       const counts: Record<string, number> = {};
@@ -3741,6 +3749,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     // provider whose first asynchronous snapshot arrives after first paint.
     stages.safe("stuck check", () => checkStuck(allViews, stuckNotified, c, resourceCache, lastSeen));
     stages.safe("transitions", () => detectTransitions(allViews, lastSeen, firstPaintDone, c));
+    stages.safe("transitions", () => detectClosed(allViews, lastClosing, firstPaintDone, c));
     firstPaintDone = true;
 
     if (now - lastResourceSample > Math.max(1000, c.get<number>("resourceSampleMs", 3000)) / 1000) {
@@ -5108,6 +5117,7 @@ function buildSessionsPayload(
   emptyMessage: string,
   burnShare: ReadonlyMap<string, number> | null = null,
   projects: ProjectStrip | null = null,
+  watch: ReadonlyMap<string, WatchEntry> | null = null,
 ): SessionsPayload {
   const nowSec = Date.now() / 1000;
   const grouped = new Map<GroupKey, SessionRow[]>();
@@ -5164,7 +5174,7 @@ function buildSessionsPayload(
       closing: (g === "done" || g === "background") && v.closing ? v.closing.kind : "",
       closingText: (g === "done" || g === "background") && v.closing ? v.closing.text : "",
       due: v.closingTiming?.dueMs != null ? fmtClock(v.closingTiming.dueMs) : "",
-      late: v.closingTiming?.overdue ? timingNote(v.closingTiming) : "",
+      ...watchedLate(v.closingTiming?.overdue ? timingNote(v.closingTiming) : "", v.provider === "claude" && v.closingTiming ? watch?.get(v.sessionId) : undefined),
       ended: g === "ended",
       canTranscript: v.capabilities.transcript,
       canKill: v.capabilities.kill,
@@ -5241,6 +5251,32 @@ function detectTransitions(
     }
   }
   for (const id of [...lastSeen.keys()]) if (!present.has(id)) lastSeen.delete(id);
+}
+
+/**
+ * notifyOnClosed: one native notification when a session whose newest observed
+ * closing line was ⏳ is now seen with ✅ (finished) or 🟡 (waits for you). Only
+ * transitions observed while the extension runs count; a working turn in between
+ * keeps the ⏳ it was last seen with.
+ */
+function detectClosed(
+  views: SessionView[],
+  lastClosing: Map<string, NonNullable<SessionView["closing"]>>,
+  firstPaintDone: boolean,
+  c: vscode.WorkspaceConfiguration,
+): void {
+  const notify = c.get<boolean>("notifyOnClosed", false);
+  const present = new Set<string>();
+  for (const v of views) {
+    present.add(v.key);
+    if (!v.closing) continue;
+    const prev = lastClosing.get(v.key);
+    lastClosing.set(v.key, v.closing);
+    if (!notify || !firstPaintDone || prev?.kind !== "pending") continue;
+    if (v.closing.kind === "done") nativeNotify(c, `✅ ${truncate(v.title, 48)}: finished`, v.closing.text);
+    else if (v.closing.kind === "blocked") nativeNotify(c, `🟡 ${truncate(v.title, 48)}: waits for you`, v.closing.text);
+  }
+  for (const id of [...lastClosing.keys()]) if (!present.has(id)) lastClosing.delete(id);
 }
 
 function checkStuck(

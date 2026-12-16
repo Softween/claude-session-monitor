@@ -301,6 +301,7 @@ import * as ext from "../src/extension";
 import { keeperWaiting } from "../src/cliVault";
 import { ContinuityServer, storageKey } from "../src/continuity";
 import { TabWaker } from "../src/wakeTabs";
+import { fmtClock } from "../src/closingBuckets";
 import { SessionCollector } from "../src/sessionCollector";
 
 beforeEach(() => {
@@ -2452,6 +2453,112 @@ describe("closingStatusMarkers setting", () => {
     const row = p.groups[0].rows.find((r: { id: string }) => r.id === "claude:s-off");
     expect(row).toMatchObject({ closing: "", closingText: "", due: "", late: "" });
     expect(row.tip).not.toContain("finish:");
+  });
+
+  // continuity's status.json with `ts` set `ageSec` ago and the given watch entries.
+  function writeWatch(watch: Record<string, unknown>, ageSec = 5): void {
+    const dir = `${HOME}/.claude/state/continuity`;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(`${dir}/status.json`, JSON.stringify({ ts: Date.now() / 1000 - ageSec, watch }));
+  }
+  const rowOf = (p: any, id: string) => p.groups.flatMap((g: any) => g.rows).find((r: { id: string }) => r.id === `claude:${id}`);
+
+  it("continuity channel on: late ⏳ rows the daemon follows read watched, gave up stays late, handed over is not late", async () => {
+    rec.config.set("closingStatusMarkers", true);
+    rec.config.set("continuityChannel", true);
+    const now = Date.now() / 1000;
+    const due = seedPending("s-watched", 7200, now - 3600);
+    for (const id of ["s-plain", "s-gaveup", "s-skipped"]) seedPending(id, 7200, now - 3600);
+    const next = now + 600;
+    writeWatch({
+      "s-watched": { state: "nudged", reason: "promise lapsed", next, sends: 1 },
+      "s-gaveup": { state: "gave_up", reason: "no reply", next: null, sends: 3 },
+      "s-skipped": { state: "skipped", reason: "relayed", next: null, sends: 0 },
+    });
+    const p = await sessionsPayload();
+    const late = `past its finish time (~${due}); may be stuck`;
+    expect(rowOf(p, "s-watched")).toMatchObject({ closing: "pending", due, late: "", watch: `watched · next ${fmtClock(next * 1000)}` });
+    expect(rowOf(p, "s-gaveup")).toMatchObject({ late, watch: "gave up" });
+    expect(rowOf(p, "s-skipped")).toMatchObject({ late: "", watch: "" });
+    expect(rowOf(p, "s-plain")).toMatchObject({ late, watch: "" });
+  });
+
+  it("continuity watch: a stale file, or the channel off, leaves late rows as they are", async () => {
+    rec.config.set("closingStatusMarkers", true);
+    const now = Date.now() / 1000;
+    const due = seedPending("s-watched", 7200, now - 3600);
+    const late = `past its finish time (~${due}); may be stuck`;
+    writeWatch({ "s-watched": { state: "planned", reason: "", next: null, sends: 0 } });
+    expect(rowOf(await sessionsPayload(), "s-watched")).toMatchObject({ late, watch: "" }); // channel off
+    disposeCtx(lastCtx);
+    rec.config.set("continuityChannel", true);
+    writeWatch({ "s-watched": { state: "planned", reason: "", next: null, sends: 0 } }, 600);
+    expect(rowOf(await sessionsPayload(), "s-watched")).toMatchObject({ late, watch: "" }); // stale
+  });
+
+  it("continuity watch: a fresh entry without a next step reads just watched", async () => {
+    rec.config.set("closingStatusMarkers", true);
+    rec.config.set("continuityChannel", true);
+    seedPending("s-watched", 7200, Date.now() / 1000 - 3600);
+    writeWatch({ "s-watched": { state: "planned", reason: "", next: null, sends: 0 } });
+    expect(rowOf(await sessionsPayload(), "s-watched")).toMatchObject({ late: "", watch: "watched" });
+  });
+
+  describe("notifyOnClosed", () => {
+    let restorePlatform: () => void = () => {};
+    beforeEach(() => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { ...platform, value: "darwin" }); // native notifications are macOS only
+      restorePlatform = () => Object.defineProperty(process, "platform", platform);
+    });
+    afterEach(() => restorePlatform());
+
+    const notes = (): string[] => rec.execFiles.filter((a) => a[0] === "osascript").map((a) => String(a[1]?.[1] ?? ""));
+    // Ends a further turn of session `id` with `closing` (its final line).
+    function finishTurn(id: string, closing: string): void {
+      const now = Date.now() / 1000;
+      const iso = (s: number) => new Date(s * 1000).toISOString();
+      const tx = `${HOME}/.claude/projects/-repo/${id}.jsonl`;
+      const lines = [
+        { type: "user", message: { content: [{ type: "text", text: "go on" }] }, timestamp: iso(now - 3) },
+        { type: "assistant", message: { id: `m2-${id}`, content: [{ type: "text", text: `Deployed.\n\n${closing}` }], stop_reason: "end_turn" }, timestamp: iso(now - 2) },
+      ];
+      fs.appendFileSync(tx, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+      fs.writeFileSync(`${HOME}/.claude/session-monitor/${id}.json`, JSON.stringify({ session_id: id, provider: "claude", state: "idle", ts: now - 1, cwd: "/repo", transcript_path: tx }));
+    }
+
+    it("one notification when an observed ⏳ session ends with ✅ or 🟡, none again for the same line", async () => {
+      rec.config.set("closingStatusMarkers", true);
+      rec.config.set("notifyOnClosed", true);
+      const now = Date.now() / 1000;
+      seedPending("s-done", 30, now + 3600);
+      seedPending("s-blocked", 30, now + 3600);
+      await sessionsPayload();
+      expect(notes()).toEqual([]);
+      finishTurn("s-done", "✅ Bu sohbetteki işler tamamlandı, kapatabilirsin.");
+      finishTurn("s-blocked", "🟡 Senden bekliyor: deploy onayı");
+      await rec.commands.get("claudeSessionMonitor.refresh")!();
+      await rec.commands.get("claudeSessionMonitor.refresh")!();
+      const sent = notes();
+      expect(sent).toHaveLength(2);
+      expect(sent).toContain('display notification "Bu sohbetteki işler tamamlandı, kapatabilirsin." with title "✅ session s-done: finished" sound name "Glass"');
+      expect(sent).toContain('display notification "Senden bekliyor: deploy onayı" with title "🟡 session s-blocke: waits for you" sound name "Glass"');
+    });
+
+    it("nothing on startup for rows already closed, and nothing while the setting is off", async () => {
+      rec.config.set("closingStatusMarkers", true);
+      const now = Date.now() / 1000;
+      seedPending("s-old", 30, now + 3600);
+      finishTurn("s-old", "✅ Bu sohbetteki işler tamamlandı, kapatabilirsin.");
+      rec.config.set("notifyOnClosed", true);
+      await sessionsPayload(); // first seen already ✅: history, no notification
+      seedPending("s-off", 30, now + 3600);
+      rec.config.set("notifyOnClosed", false);
+      await rec.commands.get("claudeSessionMonitor.refresh")!();
+      finishTurn("s-off", "✅ Bu sohbetteki işler tamamlandı, kapatabilirsin.");
+      await rec.commands.get("claudeSessionMonitor.refresh")!();
+      expect(notes()).toEqual([]);
+    });
   });
 });
 

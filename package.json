@@ -2,7 +2,7 @@
   "name": "claude-code-session-monitor",
   "displayName": "Agent Session Monitor: Claude + Codex",
   "description": "Monitor Claude Code and Codex sessions together: live state, attention, limits, provider-aware actions, CPU/RAM, and honest usage data.",
-  "version": "2.52.0",
+  "version": "2.53.0",
   "publisher": "softween",
   "license": "MIT",
   "icon": "icon.png",
@@ -347,6 +347,11 @@
           "type": "boolean",
           "default": false,
           "description": "Notify when a session finishes its turn (your turn)."
+        },
+        "claudeSessionMonitor.notifyOnClosed": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "With `closingStatusMarkers` on: one native notification when a session last seen with a ⏳ closing line ends a later turn with ✅ (\"finished\") or 🟡 (\"waits for you\"). Only changes seen while VS Code runs count."
         },
         "claudeSessionMonitor.closingStatusMarkers": {
           "type": "boolean",

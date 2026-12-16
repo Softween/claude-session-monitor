@@ -1023,6 +1023,21 @@ describe("resolve / collectSessions branch coverage", () => {
     expect(v).toMatchObject({ bucket: "attention", sub: "your turn", title: "GetFund v8 ana sayfa" });
     expect(v?.pid).toBeUndefined(); // no process until the tab is shown
   });
+
+  it("a session ended by /clear stays ended while its tab is open (the tab runs a new session id)", () => {
+    const p = writeTranscript("rc.jsonl", [
+      { type: "custom-title", customTitle: "LAUNCHSPACE s13 - tek girdi", timestamp: iso(NOW - 90) },
+      { type: "assistant", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "body\n⏳ Kapatma: deploy · bitiş ~00:53" }], stop_reason: "end_turn" }, timestamp: iso(NOW - 80) },
+    ]);
+    const ended: HookStatus = { session_id: "rc", state: "ended", event: "SessionEnd", reason: "clear", ts: NOW - 60, cwd: "/repo", transcript_path: p };
+    const tabOpen = (labels: string[]) => labels.includes("LAUNCHSPACE s13 - tek girdi");
+    expect(collect([ended], { hasOpenTab: tabOpen, closingMarkers: true }).find((x) => x.sessionId === "rc")).toBeUndefined();
+    const shown = collect([ended], { hasOpenTab: tabOpen, closingMarkers: true, showEnded: true }).find((x) => x.sessionId === "rc");
+    expect(shown).toMatchObject({ bucket: "ended" });
+    expect(shown?.closingTiming).toBeUndefined();
+    // Any other end reason (a window reload) is still the user's turn while the tab is open.
+    expect(collect([{ ...ended, reason: "other" }], { hasOpenTab: tabOpen }).find((x) => x.sessionId === "rc")).toMatchObject({ bucket: "attention" });
+  });
 });
 
 describe("parseClosingStatus", () => {

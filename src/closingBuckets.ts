@@ -57,6 +57,49 @@ export function timingNote(t: ClosingTiming): string {
   return due ? `finish: ~${due}` : "";
 }
 
+/** A ⏳ session the continuity daemon follows (its status.json `watch` entry). */
+export interface WatchEntry {
+  state: string; // planned | queued | acting | nudged | gave_up | skipped
+  next: number | null; // epoch sec of its next step
+}
+
+export const WATCH_FRESH_SEC = 120;
+const WATCHING = ["planned", "queued", "acting", "nudged"];
+
+/** The `watch` map of continuity's status.json text, or null when it is malformed, stale (`ts` over 120 s old) or has none. */
+export function parseWatch(text: string | undefined, nowSec: number): Map<string, WatchEntry> | null {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text ?? "");
+  } catch {
+    return null;
+  }
+  const d = doc as { ts?: unknown; watch?: unknown } | null;
+  if (!d || typeof d !== "object" || typeof d.ts !== "number" || Math.abs(nowSec - d.ts) > WATCH_FRESH_SEC) return null;
+  if (!d.watch || typeof d.watch !== "object" || Array.isArray(d.watch)) return null;
+  const out = new Map<string, WatchEntry>();
+  for (const [sid, e] of Object.entries(d.watch as Record<string, unknown>)) {
+    const w = e as { state?: unknown; next?: unknown } | null;
+    if (!w || typeof w !== "object" || typeof w.state !== "string") continue;
+    out.set(sid, { state: w.state, next: typeof w.next === "number" && Number.isFinite(w.next) ? w.next : null });
+  }
+  return out;
+}
+
+/**
+ * The late flag and meta label of a ⏳ row under its continuity watch entry:
+ * handed over (skipped) is not late; a late row the daemon follows is quietly
+ * "watched"; one it gave up on keeps the late flag as "gave up".
+ */
+export function watchedLate(late: string, w: WatchEntry | undefined): { late: string; watch: string } {
+  if (!w) return { late, watch: "" };
+  if (w.state === "skipped") return { late: "", watch: "" };
+  if (!late) return { late, watch: "" };
+  if (WATCHING.includes(w.state)) return { late: "", watch: w.next !== null ? `watched · next ${fmtClock(w.next * 1000)}` : "watched" };
+  if (w.state === "gave_up") return { late, watch: "gave up" };
+  return { late, watch: "" };
+}
+
 /** In background rows by finish time (none last) after the other rows, which keep their order. */
 export function backgroundByDue(views: SessionView[]): SessionView[] {
   const due = (v: SessionView): number => v.closingTiming?.dueMs ?? Number.MAX_SAFE_INTEGER;

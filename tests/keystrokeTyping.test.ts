@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   CHUNK_CHARS,
+  FOCUS_POLL_MS,
   PROMPT_INPUT,
+  PROMPT_WAIT_MS,
+  TREE_WAIT_MS,
   chunkText,
+  focusSkip,
   isPromptInput,
   nothingTyped,
   typeIntoPrompt,
@@ -17,17 +21,35 @@ const PROMPT: FocusedElement = { app: VS, role: "AXTextArea", description: "Mess
 const TERMINAL: FocusedElement = { app: VS, role: "AXTextArea", description: "Terminal 1, zsh" };
 const EDITOR: FocusedElement = { app: VS, role: "AXTextArea", description: "Editor content" };
 const OTHER_APP: FocusedElement = { app: "com.apple.Terminal", role: "", description: "" };
+/** VS Code in front without its accessibility tree: the focus read names no element. */
+const NO_ELEMENT: FocusedElement = { app: VS, role: "", description: "" };
 
-/** Fake osascript runs: `focus(n)` answers the n-th focus read (1-based); every call is logged in order. */
-function fake(focus: (n: number) => FocusedElement | FocusRead): { deps: KeystrokeDeps; calls: string[] } {
+/**
+ * Fake osascript runs: `focus(n, ms)` answers the n-th focus read (1-based) at `ms` on the fake clock, which only
+ * `sleep` and `readMs` (the time one focus read takes) move; every call is logged in order. `tree: false`: VS Code
+ * cannot be asked for its accessibility tree.
+ */
+function fake(
+  focus: (n: number, ms: number) => FocusedElement | FocusRead,
+  opts: { tree?: boolean; readMs?: number } = {},
+): { deps: KeystrokeDeps; calls: string[] } {
   const calls: string[] = [];
   let reads = 0;
+  let clock = 0;
   const deps: KeystrokeDeps = {
     readFocus: async () => {
       reads++;
       calls.push("focus");
-      const f = focus(reads);
+      clock += opts.readMs ?? 0;
+      const f = focus(reads, clock);
       return "ok" in f ? f : { ok: true, focus: f };
+    },
+    requestTree: async () => {
+      calls.push("request tree");
+      if (opts.tree === false) return undefined;
+      return async () => {
+        calls.push("withdraw tree");
+      };
     },
     keystroke: async (text) => {
       calls.push(`type ${text}`);
@@ -39,10 +61,15 @@ function fake(focus: (n: number) => FocusedElement | FocusRead): { deps: Keystro
     },
     sleep: async (ms) => {
       calls.push(`sleep ${ms}`);
+      clock += ms;
     },
+    now: () => clock,
   };
   return { deps, calls };
 }
+
+const count = (calls: string[], call: string): number => calls.filter((c) => c === call).length;
+const typedNothing = (calls: string[]): boolean => !calls.some((c) => c.startsWith("type ") || c === "return");
 
 const target = (over: Partial<TypeTarget> = {}): TypeTarget => ({
   submitDelayMs: 150,
@@ -189,6 +216,13 @@ describe("nothingTyped", () => {
   });
 });
 
+describe("focusSkip", () => {
+  it("is true only when nothing was typed because the keyboard focus was elsewhere", () => {
+    for (const reason of ["not-prompt", "not-frontmost", "tab-mismatch"] as const) expect(focusSkip(reason)).toBe(true);
+    for (const reason of ["aborted", "accessibility", "keystroke", "interrupted"] as const) expect(focusSkip(reason)).toBe(false);
+  });
+});
+
 describe("the refocus step", () => {
   /** A target whose refocus step is logged into `calls` and answers with `refused` (undefined: it ran). */
   const refocusing = (calls: string[], refused?: string) =>
@@ -221,11 +255,26 @@ describe("the refocus step", () => {
     expect(calls).toEqual(["focus", "refocus"]);
   });
 
-  it("when the focus is still elsewhere after it, nothing is typed", async () => {
+  it("when the focus is still elsewhere PROMPT_WAIT_MS after it, nothing is typed", async () => {
     const { deps, calls } = fake(() => TERMINAL);
     const r = await typeIntoPrompt("resume", refocusing(calls), deps);
     expect(r).toMatchObject({ ok: false, reason: "not-prompt", refocused: true });
-    expect(calls).toEqual(["focus", "refocus", "focus"]);
+    expect(calls.slice(0, 5)).toEqual(["focus", "refocus", "focus", `sleep ${FOCUS_POLL_MS}`, "focus"]);
+    expect(count(calls, "refocus")).toBe(1);
+    expect(count(calls, `sleep ${FOCUS_POLL_MS}`) * FOCUS_POLL_MS).toBe(PROMPT_WAIT_MS);
+    expect(typedNothing(calls)).toBe(true);
+    expect(calls).not.toContain("request tree"); // the read named an element: the tree is there
+  });
+
+  it("the prompt input getting the focus a while after it is typed into", async () => {
+    let refocusedAt: number | undefined;
+    const { deps, calls } = fake((_n, ms) => {
+      if (calls.includes("refocus")) refocusedAt ??= ms;
+      return refocusedAt !== undefined && ms - refocusedAt >= 1_500 ? PROMPT : EDITOR;
+    });
+    expect(await typeIntoPrompt("resume", refocusing(calls), deps)).toEqual({ ok: true, refocused: true });
+    expect(count(calls, "refocus")).toBe(1);
+    expect(calls.slice(-4)).toEqual(["type resume", "sleep 150", "focus", "return"]);
   });
 
   it("only the first check may run it: a click elsewhere later stops typing as before", async () => {
@@ -233,5 +282,91 @@ describe("the refocus step", () => {
     const r = await typeIntoPrompt("x".repeat(250), refocusing(calls), deps);
     expect(r).toMatchObject({ ok: false, reason: "interrupted" });
     expect(calls).toEqual(["focus", `type ${"x".repeat(200)}`, "focus"]);
+  });
+});
+
+describe("the wait for VS Code's accessibility tree", () => {
+  const refocusing = (calls: string[]) =>
+    target({
+      refocus: async () => {
+        calls.push("refocus");
+        return undefined;
+      },
+    });
+
+  it("a focus read that names no element asks for the tree; the prompt input showing as focused only seconds later is typed into", async () => {
+    const { deps, calls } = fake((_n, ms) => (ms < 3_000 ? NO_ELEMENT : PROMPT));
+    expect(await typeIntoPrompt("resume", refocusing(calls), deps)).toEqual({ ok: true, treeRequested: true });
+    expect(calls.slice(0, 4)).toEqual(["focus", "request tree", "focus", `sleep ${FOCUS_POLL_MS}`]);
+    expect(count(calls, "request tree")).toBe(1);
+    expect(calls).not.toContain("refocus");
+    expect(calls.slice(-5)).toEqual(["type resume", "sleep 150", "focus", "return", "withdraw tree"]);
+  });
+
+  it("a focus that never arrives is given up after TREE_WAIT_MS, the refocus step and PROMPT_WAIT_MS, with nothing typed and the request withdrawn", async () => {
+    const { deps, calls } = fake(() => NO_ELEMENT);
+    const r = await typeIntoPrompt("resume", refocusing(calls), deps);
+    expect(r).toMatchObject({ ok: false, reason: "not-prompt", treeRequested: true, refocused: true });
+    expect(r.ok ? "" : r.detail).toContain("no element");
+    expect(typedNothing(calls)).toBe(true);
+    const refocusAt = calls.indexOf("refocus");
+    expect(count(calls.slice(0, refocusAt), `sleep ${FOCUS_POLL_MS}`) * FOCUS_POLL_MS).toBe(TREE_WAIT_MS);
+    expect(count(calls.slice(refocusAt), `sleep ${FOCUS_POLL_MS}`) * FOCUS_POLL_MS).toBe(PROMPT_WAIT_MS);
+    expect(count(calls, "request tree")).toBe(1);
+    expect(calls[calls.length - 1]).toBe("withdraw tree");
+  });
+
+  it("the waits are bounded by the clock, not by a number of reads: slow focus reads end them after fewer reads", async () => {
+    const { deps, calls } = fake(() => NO_ELEMENT, { readMs: 2_000 });
+    expect(await typeIntoPrompt("resume", refocusing(calls), deps)).toMatchObject({ ok: false, reason: "not-prompt" });
+    expect(count(calls, "focus")).toBeLessThanOrEqual(8);
+  });
+
+  it("the tree showing another element as focused ends that wait: the refocus step runs and typing follows once the prompt input has the focus", async () => {
+    const { deps, calls } = fake((_n, ms) => (ms < 2_500 ? NO_ELEMENT : calls.includes("refocus") ? PROMPT : EDITOR));
+    expect(await typeIntoPrompt("resume", refocusing(calls), deps)).toEqual({ ok: true, treeRequested: true, refocused: true });
+    expect(count(calls.slice(0, calls.indexOf("refocus")), `sleep ${FOCUS_POLL_MS}`) * FOCUS_POLL_MS).toBeLessThan(TREE_WAIT_MS);
+    expect(calls.slice(-5)).toEqual(["type resume", "sleep 150", "focus", "return", "withdraw tree"]);
+  });
+
+  it("another app in front, another tab or a stop ends the wait at once with nothing typed", async () => {
+    const other = fake((n) => (n < 4 ? NO_ELEMENT : OTHER_APP));
+    expect(await typeIntoPrompt("resume", refocusing(other.calls), other.deps)).toMatchObject({ ok: false, reason: "not-frontmost", treeRequested: true });
+    expect(count(other.calls, "focus")).toBe(4);
+    expect(typedNothing(other.calls)).toBe(true);
+    expect(other.calls).not.toContain("refocus");
+    expect(other.calls[other.calls.length - 1]).toBe("withdraw tree");
+
+    let tabChecks = 0;
+    const tab = fake(() => NO_ELEMENT);
+    const moved = await typeIntoPrompt("resume", { ...refocusing(tab.calls), tabActive: () => ++tabChecks < 3 }, tab.deps);
+    expect(moved).toMatchObject({ ok: false, reason: "tab-mismatch" });
+    expect(count(tab.calls, "focus")).toBe(3);
+    expect(typedNothing(tab.calls)).toBe(true);
+
+    const stopped = fake(() => NO_ELEMENT);
+    const alive = (): boolean => count(stopped.calls, "focus") < 3;
+    expect(await typeIntoPrompt("resume", { ...refocusing(stopped.calls), alive }, stopped.deps)).toMatchObject({ ok: false, reason: "aborted" });
+    expect(typedNothing(stopped.calls)).toBe(true);
+    expect(stopped.calls[stopped.calls.length - 1]).toBe("withdraw tree");
+  });
+
+  it("when VS Code cannot be asked, the wait for the tree is skipped and nothing is withdrawn", async () => {
+    const { deps, calls } = fake(() => NO_ELEMENT, { tree: false });
+    const r = await typeIntoPrompt("resume", refocusing(calls), deps);
+    expect(r).toMatchObject({ ok: false, reason: "not-prompt", refocused: true });
+    expect(r.treeRequested).toBeUndefined();
+    expect(calls.slice(0, 4)).toEqual(["focus", "request tree", "refocus", "focus"]);
+    expect(calls).not.toContain("withdraw tree");
+  });
+
+  it("is not asked for while a focus read names an element, and only the first check waits", async () => {
+    const elsewhere = fake(() => EDITOR);
+    expect(await typeIntoPrompt("resume", target(), elsewhere.deps)).toMatchObject({ ok: false, reason: "not-prompt" });
+    expect(elsewhere.calls).toEqual(["focus"]);
+
+    const later = fake((n) => (n === 1 ? PROMPT : NO_ELEMENT));
+    expect(await typeIntoPrompt("x".repeat(250), refocusing(later.calls), later.deps)).toMatchObject({ ok: false, reason: "interrupted" });
+    expect(later.calls).toEqual(["focus", `type ${"x".repeat(200)}`, "focus"]);
   });
 });

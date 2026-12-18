@@ -112,7 +112,12 @@ window.
 
 Claude auto-resume and bulk-input actions need a one-time macOS Accessibility
 permission for VS Code. The Codex app-server integration itself does not need that
-permission.
+permission. They type only while macOS reports the Claude Code prompt input as the
+focused element. VS Code builds the accessibility tree that answer comes from only
+when asked, so when the focus read names no element they ask for it (Electron's
+`AXManualAccessibility` on the VS Code process), read the focus again for up to
+8 s and withdraw the request once the typing is over. A session skipped in a sweep
+because the focus was elsewhere gets one more try after the rest of the queue.
 
 ## How it works
 

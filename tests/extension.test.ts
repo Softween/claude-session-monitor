@@ -2196,8 +2196,12 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     expect(modals).toHaveLength(1);
   });
 
-  /** Answers osascript like a frontmost VS Code, the Claude prompt focused while `prompt()`, and names each run: activate, focus check, type, return. */
-  function recordOsascript(prompt: () => boolean = () => true): string[] {
+  /**
+   * Answers osascript like a frontmost VS Code, the Claude prompt focused while `prompt()` and else an element of role
+   * `other` ("": no element, VS Code's accessibility tree is off), and names each run: activate, focus check, type,
+   * return, tree on (the request for the accessibility tree, answered with VS Code's pid), tree off.
+   */
+  function recordOsascript(prompt: () => boolean = () => true, other = "AXGroup"): string[] {
     const steps: string[] = [];
     rec.execFileImpl = (args) => {
       if (args[0] !== "osascript") return false;
@@ -2206,10 +2210,12 @@ describe("a session's tab: shown by its index, typed into only when it is the on
       const enter = lines.some((line) => line.includes("key code 36"));
       const focusRead = lines.some((line) => line.includes("AXFocusedUIElement"));
       const activate = lines.some((line) => line.includes("to activate"));
-      const step = type ? "type" : enter ? "return" : focusRead ? "focus check" : activate ? "activate" : undefined;
+      const tree = lines.find((line) => line.includes("AXManualAccessibility"));
+      const treeStep = tree?.endsWith("to true") ? "tree on" : tree?.endsWith("to false") ? "tree off" : undefined;
+      const step = type ? "type" : enter ? "return" : focusRead ? "focus check" : activate ? "activate" : treeStep;
       if (step) steps.push(step);
-      const focused = prompt() ? "com.microsoft.VSCode\nAXTextArea\nMessage input" : "com.microsoft.VSCode\nAXGroup\n";
-      args[args.length - 1](null, type || enter ? "typed" : focusRead ? focused : "", "");
+      const focused = prompt() ? "com.microsoft.VSCode\nAXTextArea\nMessage input" : `com.microsoft.VSCode\n${other}\n`;
+      args[args.length - 1](null, type || enter ? "typed" : focusRead ? focused : treeStep === "tree on" ? "4242" : "", "");
       return true;
     };
     return steps;
@@ -2241,8 +2247,8 @@ describe("a session's tab: shown by its index, typed into only when it is the on
   const focusCommands = (): number =>
     vi.mocked(vscodeApi.commands.executeCommand).mock.calls.filter((c: any[]) => c[0] === "claude-vscode.focus").length;
 
-  /** One session whose Claude panel is the active tab of the only group, typed into by Resume All. */
-  async function sweepOneClaudeTab(prompt: () => boolean) {
+  /** One session whose Claude panel is the active tab of the only group, typed into by Resume All; `prompt` gets the osascript runs so far. */
+  async function sweepOneClaudeTab(prompt: (steps: string[]) => boolean, other?: string) {
     vi.useFakeTimers();
     rec.config.set("resumeStaggerSeconds", 5);
     seedSession("notes", NOTES);
@@ -2251,9 +2257,9 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     await vi.advanceTimersByTimeAsync(2_000);
     const e = fakeEditor([{ viewColumn: 1, labels: [NOTES_TAB, "notes.md"] }], [NOTES_TAB]);
     const ui = recordMessages();
-    const steps = recordOsascript(prompt);
+    const steps: string[] = recordOsascript(() => prompt(steps), other);
     rec.commands.get("claudeSessionMonitor.resumeAll")!();
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(45_000); // two tries with every wait used up fit
     return { e, ui, steps };
   }
 
@@ -2272,7 +2278,7 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     try {
       const { ui, steps } = await sweepOneClaudeTab(() => false);
       expect(focusCommands()).toBe(0);
-      expect(steps).toEqual(["activate", "focus check"]);
+      expect(steps).toEqual(["activate", "focus check", "activate", "focus check"]); // its two tries
       expect(ui.infos).toContain("Claude Sessions: resume done · typed 0, skipped 1.");
       expect(debugLog()).toContain("typing resume claude:notes: skipped (not-prompt: ");
       expect(debugLog()).toContain("claude-vscode.focus not run: a text editor is active)");
@@ -2281,12 +2287,76 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     }
   });
 
-  it("the prompt still not focused after the focus command: nothing is typed, the session is skipped", async () => {
-    const { ui, steps } = await sweepOneClaudeTab(() => false);
-    expect(focusCommands()).toBe(1);
-    expect(steps).toEqual(["activate", "focus check", "focus check"]);
+  it("the prompt still not focused 4 s after the focus command: nothing is typed, the session gets one more try and is then skipped", async () => {
+    const { e, ui, steps } = await sweepOneClaudeTab(() => false);
+    expect(focusCommands()).toBe(2); // once per try
+    expect(e.shown).toEqual([NOTES_TAB, NOTES_TAB]);
+    expect(steps.filter((s) => s !== "focus check")).toEqual(["activate", "activate"]);
+    expect(steps.filter((s) => s === "focus check")).toHaveLength(2 * (2 + 4_000 / 250)); // per try: the first check, then every 250 ms for 4 s after the command
     expect(ui.infos).toContain("Claude Sessions: resume done · typed 0, skipped 1.");
     expect(debugLog()).toContain("typing resume claude:notes: skipped after claude-vscode.focus (not-prompt: ");
+    expect(debugLog()).toContain("typing resume claude:notes (second try): skipped after claude-vscode.focus (not-prompt: ");
+  });
+
+  it("no element focused because VS Code's accessibility tree is off: the sweep asks for it, types once the prompt input shows as focused and withdraws the request", async () => {
+    let askedAt: number | undefined;
+    const { ui, steps } = await sweepOneClaudeTab((ran) => {
+      if (ran.includes("tree on")) askedAt ??= Date.now();
+      return askedAt !== undefined && Date.now() - askedAt >= 3_000; // the tree is there 3 s after the request
+    }, "");
+    expect(focusCommands()).toBe(0);
+    expect(steps.slice(0, 4)).toEqual(["activate", "focus check", "tree on", "focus check"]);
+    expect(steps.filter((s) => s !== "focus check")).toEqual(["activate", "tree on", "type", "return", "tree off"]);
+    expect(steps.indexOf("type") - steps.indexOf("tree on")).toBeGreaterThan(3_000 / 250);
+    expect(ui.infos).toContain("Claude Sessions: resume done · typed 1, skipped 0.");
+    expect(debugLog()).toContain("typing resume claude:notes: prompt focused after asking VS Code for its accessibility tree");
+  });
+
+  /**
+   * Two sessions' Claude panels swept by Resume All. The panel the sweep shows first has its prompt input focused only
+   * while `focused(n)`, n counting how often it was shown; the other one's always is.
+   */
+  async function sweepTwoClaudeTabs(focused: (shown: number) => boolean) {
+    vi.useFakeTimers();
+    rec.config.set("resumeStaggerSeconds", 5);
+    seedSession("notes", NOTES);
+    seedSession("auth", AUTH);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const e = fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }], [NOTES_TAB, AUTH_TAB]);
+    const ui = recordMessages();
+    recordOsascript(() => e.activeLabel() !== e.shown[0] || focused(e.shown.filter((label) => label === e.shown[0]).length));
+    const answer = rec.execFileImpl!;
+    const typedInto: Array<string | undefined> = [];
+    rec.execFileImpl = (args) => {
+      if (args[0] === "osascript" && (args[1] as string[]).some((line) => line.startsWith("keystroke "))) typedInto.push(e.activeLabel());
+      return answer(args);
+    };
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(45_000);
+    const key = `claude:${e.shown[0] === NOTES_TAB ? "notes" : "auth"}`;
+    return { e, ui, typedInto, key };
+  }
+
+  it("a session whose prompt input never gets the focus is tried once more after the rest of the queue, then counted as skipped", async () => {
+    const { e, ui, typedInto, key } = await sweepTwoClaudeTabs(() => false);
+    const [first, second] = e.shown;
+    expect(new Set([first, second])).toEqual(new Set([NOTES_TAB, AUTH_TAB]));
+    expect(e.shown).toEqual([first, second, first]);
+    expect(typedInto).toEqual([second]);
+    expect(ui.infos).toContain("Claude Sessions: resume done · typed 1, skipped 1.");
+    expect(debugLog()).toContain(`typing resume ${key}: skipped after claude-vscode.focus (not-prompt: `);
+    expect(debugLog()).toContain(`typing resume ${key} (second try): skipped after claude-vscode.focus (not-prompt: `);
+  });
+
+  it("a session skipped for the focus whose prompt input has it on the second try is typed into and counted as typed", async () => {
+    const { e, ui, typedInto, key } = await sweepTwoClaudeTabs((shown) => shown > 1);
+    const [first, second] = e.shown;
+    expect(e.shown).toEqual([first, second, first]);
+    expect(typedInto).toEqual([second, first]);
+    expect(ui.infos).toContain("Claude Sessions: resume done · typed 2, skipped 0.");
+    expect(debugLog()).toContain(`typing resume ${key} (second try): prompt already focused`);
   });
 
   it("with tabAutomation off, Resume All shows no tab and types nothing", async () => {

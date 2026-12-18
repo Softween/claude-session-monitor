@@ -3,10 +3,13 @@
  * the typing sweep or remote typing types into it (keystrokeTyping.ts).
  *
  * The tab is shown by its index (tabFocus.ts); typing waits up to 1 s until it is
- * the active tab of the active group, then reads the focused element. When the
- * focus is not on the prompt input, Claude Code's focus command runs once, and
- * only while the active editor is that Claude panel, no text editor is active and
- * no other Claude panel is visible. Each attempt logs which way it went.
+ * the active tab of the active group, then reads the focused element. A read that
+ * names no element means VS Code has not built its accessibility tree: typing
+ * asks for it and reads again until an element shows (keystrokeTyping.ts). When
+ * the focus is then not on the prompt input, Claude Code's focus command runs
+ * once, and only while the active editor is that Claude panel, no text editor is
+ * active and no other Claude panel is visible; the focus is read again for a few
+ * seconds after it. Each attempt logs which way it went.
  *
  * What the command does (Claude Code 2.1.327, extension.js): it turns the active
  * text editor's selection into an @-mention ("" without one) and hands it to every
@@ -59,7 +62,8 @@ export async function waitForActive(active: () => boolean, sleep = realSleep, no
 
 /** The log line of one typing attempt: how the prompt input got the keyboard focus, or why typing stopped. */
 export function typingLine(label: string, r: TypeResult): string {
-  const after = r.refocused ? ` after ${FOCUS_COMMAND}` : "";
-  if (r.ok) return `typing ${label}: ${r.refocused ? `prompt focused${after}` : "prompt already focused"}`;
+  const steps = [r.treeRequested ? "asking VS Code for its accessibility tree" : "", r.refocused ? FOCUS_COMMAND : ""].filter(Boolean);
+  const after = steps.length ? ` after ${steps.join(" and ")}` : "";
+  if (r.ok) return `typing ${label}: ${after ? `prompt focused${after}` : "prompt already focused"}`;
   return `typing ${label}: ${nothingTyped(r.reason) ? "skipped" : "stopped"}${after} (${r.reason}: ${r.detail})`;
 }

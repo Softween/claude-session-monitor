@@ -117,6 +117,7 @@ import {
   withoutNeedsLogin,
   type PendingCapture,
 } from "./capture";
+import { ACTIVE_429_CAP_SEC, OTHER_429_CAP_SEC, after429, afterRejected, backoffHolds } from "./usageBackoff";
 import {
   CAPTURE_HOLDS,
   SEED_HOLDS,
@@ -202,7 +203,6 @@ import {
   shortEffort,
   fmtTokensCompact,
   sortByTokens,
-  nextUsageBackoffSec,
   accountPillLabels,
   claudePlanLabel,
   planPrice,
@@ -2477,11 +2477,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
         checkUsageWarn(r.usage);
         maybeAutoRotate();
       } else if (r.status === 429) {
-        const b = nextUsageBackoffSec(r.retryAfterSec);
-        writeOfficialSnapshot({ ...cur, attemptTs: nowSec, backoffUntil: nowSec + b, backoffSec: b });
+        const next = after429(cur, nowSec, r.retryAfterSec, ACTIVE_429_CAP_SEC);
+        writeOfficialSnapshot(next);
         usageNote = RATE_LIMITED_NOTE;
-        if (activeId) usageFail.set(activeId, { kind: "rate_limited", httpStatus: 429, until: nowSec + b });
-        log(`usage backoff ${b}s`);
+        if (activeId) usageFail.set(activeId, { kind: "rate_limited", httpStatus: 429, until: next.backoffUntil });
+        log(`usage backoff ${next.backoffSec}s (429 #${next.streak429}, retry-after ${r.retryAfterSec ?? "-"})`);
       } else if (force) {
         // Manual refresh with no token / network / gauges: say so honestly.
         usageNote =
@@ -2611,18 +2611,22 @@ export function activate(ctx: vscode.ExtensionContext): void {
         }
         const freshEnough = !force && !!snap && nowSec - snap.ts < cadence;
         const attempted = !force && !!snap?.attemptTs && nowSec - snap.attemptTs < Math.min(60, cadence);
-        const inBackoff = !force && !!snap?.backoffUntil && nowSec < snap.backoffUntil;
+        let token: string | undefined = cliToken;
+        const readToken = async (): Promise<string | undefined> => {
+          try {
+            return token ?? (await ctx.secrets.get(`csm.token.${a.id}`));
+          } catch {
+            return undefined;
+          }
+        };
+        if (snap?.rejectedFp && !freshEnough && !attempted) token = await readToken(); // a new token for a rejected account is tried at once
+        const inBackoff = !force && backoffHolds(snap, nowSec, tokenFingerprint(token));
         if (inBackoff && !liveUsageFail(usageFail.get(a.id), nowSec * 1000)) {
           usageFail.set(a.id, snap?.tokenStale ? { kind: "auth" } : { kind: "rate_limited", httpStatus: 429, until: snap?.backoffUntil }); // this or another window's poll failed
           changed = true;
         }
         if (freshEnough || attempted || inBackoff) continue;
-        let token: string | undefined = cliToken;
-        try {
-          if (!token) token = await ctx.secrets.get(`csm.token.${a.id}`);
-        } catch {
-          token = undefined;
-        }
+        token = await readToken();
         if (!token) {
           const cur = usageByAccount.get(a.id);
           if (cur && !cur.stale) {
@@ -2632,11 +2636,15 @@ export function activate(ctx: vscode.ExtensionContext): void {
           continue;
         }
         writeOfficialSnapshot({ ...(snap ?? { gauges: [], ts: 0 }), attemptTs: nowSec }, file);
+        let used = token;
         let r = await fetchOfficialUsage(usageReq(token));
         if (!r.ok && (r.status === 401 || r.status === 403) && !keeperOwns) {
           const v2 = await readVaultOauth(a.id);
           const t2 = v2 ? await refreshStoredAccount(a.id, v2, true) : undefined;
-          if (t2) r = await fetchOfficialUsage(usageReq(t2));
+          if (t2) {
+            used = t2;
+            r = await fetchOfficialUsage(usageReq(t2));
+          }
         }
         const now2 = Date.now() / 1000;
         const cur2 = readOfficialSnapshot(file) ?? { gauges: [], ts: 0 };
@@ -2648,22 +2656,21 @@ export function activate(ctx: vscode.ExtensionContext): void {
           changed = true;
           log(`usage ok (acct ${a.id.slice(0, 8)}): ${r.usage.gauges.map((g) => `${g.key}=${Math.round(g.pct)}`).join(" ")}`);
         } else if (r.status === 401 || r.status === 403) {
-          // Token revoked/expired server-side: keep last-known data, mark stale,
-          // and retry no sooner than 30 minutes (a re-login refreshes instantly).
-          writeOfficialSnapshot(
-            { ...cur2, attemptTs: now2, backoffUntil: now2 + 1800, backoffSec: 1800, tokenStale: true },
-            file,
-          );
+          // Token revoked/expired server-side: keep last-known data, mark stale, and retry
+          // after 30 min doubling per rejection up to 4 h; another token is tried at once.
+          const next = afterRejected(cur2, now2, tokenFingerprint(used));
+          writeOfficialSnapshot(next, file);
           const cur = usageByAccount.get(a.id);
           usageByAccount.set(a.id, { usage: cur?.usage ?? null, stale: true });
           usageFail.set(a.id, { kind: "auth", httpStatus: r.status });
           changed = true;
-          log(`usage acct ${a.id.slice(0, 8)}: token rejected (${r.status})`);
+          log(`usage acct ${a.id.slice(0, 8)}: token rejected (${r.status}), #${next.rejectStreak}, next try in ${Math.round(next.backoffSec / 60)} min`);
         } else if (r.status === 429) {
-          const b = nextUsageBackoffSec(r.retryAfterSec);
-          writeOfficialSnapshot({ ...cur2, attemptTs: now2, backoffUntil: now2 + b, backoffSec: b }, file);
-          usageFail.set(a.id, { kind: "rate_limited", httpStatus: 429, until: now2 + b });
+          const next = after429(cur2, now2, r.retryAfterSec, OTHER_429_CAP_SEC);
+          writeOfficialSnapshot(next, file);
+          usageFail.set(a.id, { kind: "rate_limited", httpStatus: 429, until: next.backoffUntil });
           changed = true;
+          log(`usage backoff (acct ${a.id.slice(0, 8)}) ${next.backoffSec}s (429 #${next.streak429}, retry-after ${r.retryAfterSec ?? "-"})`);
         }
       }
     } catch (e) {

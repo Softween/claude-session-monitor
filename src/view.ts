@@ -432,11 +432,6 @@ export function shortModelName(id: string): string {
   return `${family} ${rest.join(sep)}`;
 }
 
-/** 429 backoff: honor Retry-After, else 60s, clamp [60, 900]. No growth: the throttle is short and per-token. */
-export function nextUsageBackoffSec(retryAfterSec: number | undefined): number {
-  return Math.max(60, Math.min(900, retryAfterSec ?? 60));
-}
-
 export interface PsRow {
   pid: number;
   ppid?: number; // present only when the 4-column form was parsed

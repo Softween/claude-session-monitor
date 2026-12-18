@@ -51,5 +51,11 @@ describe("the typing log line", () => {
       `typing remote claude:a: skipped after ${FOCUS_COMMAND} (not-prompt: x)`,
     );
     expect(typingLine("resume claude:a", { ok: false, reason: "interrupted", detail: "y" })).toBe("typing resume claude:a: stopped (interrupted: y)");
+    expect(typingLine("resume claude:a", { ok: true, treeRequested: true })).toBe(
+      "typing resume claude:a: prompt focused after asking VS Code for its accessibility tree",
+    );
+    expect(typingLine("resume claude:a (second try)", { ok: false, reason: "not-prompt", detail: "x", treeRequested: true, refocused: true })).toBe(
+      `typing resume claude:a (second try): skipped after asking VS Code for its accessibility tree and ${FOCUS_COMMAND} (not-prompt: x)`,
+    );
   });
 });

@@ -54,7 +54,7 @@ import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocu
 import { OTHER_PROJECT, projectOf, readProjectRules } from "./projects";
 import { OVERRIDES_KEY, limitedToResume, readOverrides, rowAutoResume, settledOverrides, sweepQueue, withOverride } from "./autoResume";
 import { submitAnswer } from "./answers";
-import { nothingTyped, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
+import { focusSkip, nothingTyped, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
 import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitForActive } from "./promptFocus";
 import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "./accountSwitch";
 import { activateRestartGuard } from "./restartGuard";
@@ -3783,8 +3783,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
    * (keystrokeTyping.ts): before every chunk and before Enter this window must be
    * focused, the session's tab active, VS Code frontmost and the Claude prompt
    * input focused, else typing stops without Enter. When the first check finds the
-   * focus elsewhere, Claude Code's focus command runs once if that is safe
-   * (refocusPrompt). `alive` aborts between steps. Each attempt logs its path
+   * focus elsewhere it waits for the prompt input for a bounded time: VS Code is
+   * asked for its accessibility tree when no element is named, and Claude Code's
+   * focus command runs once if that is safe (refocusPrompt). `alive` aborts
+   * between steps. Each attempt logs its path
    * (promptFocus.ts). Shared by the typing sweep (activates VS Code, panel label
    * match) and the remote keystroke path (no activation, strict match).
    */
@@ -4003,7 +4005,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
    * unattended typing unless nobody is at the keyboard (then every step waits
    * for idle input instead), accessibility-error handling, a frontmost + active-tab
    * re-verification right before each keystroke, and self-chained scheduling
-   * (never overlaps, never double-types).
+   * (never overlaps, never double-types). A session skipped because the keyboard
+   * focus was not where typing needs it (focusSkip) gets one more try after the
+   * rest of the queue.
    */
   /** The resume sweep over `queue`: resumePrompt typed into each session, staggered (resumeAll, auto-resume). */
   function startResumeSweep(queue: SessionView[], feature: Automation = "typingSweep"): void {
@@ -4045,6 +4049,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     let i = 0;
     let typed = 0;
     let skipped = 0;
+    const again: SessionView[] = []; // skipped for the keyboard focus: one more try each after the rest of the queue
+    let secondTry = false; // the queue now holds those sessions
     resumeActive = true;
     // Turning tab automation or the sweep's own setting off stops it at once (automationGate.ts).
     const signal = automationGate.signal(feature);
@@ -4062,6 +4068,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
     // a slow step (jump + osascript) can never overlap another and type twice.
     const runOne = async () => {
       if (!resumeActive) return;
+      if (i >= queue.length && again.length) {
+        queue = again.splice(0);
+        i = 0;
+        secondTry = true;
+      }
       if (i >= queue.length) {
         stopResume(
           auto
@@ -4110,10 +4121,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
           const t = await typeIntoFocusedSession(text, opts.submitDelayMs, () => resumeActive, {
             activate: true,
             tabActive: () => findSessionTab(v, rivals)?.active === true,
-            label: `${opts.doneLabel} ${v.key}`,
+            label: `${opts.doneLabel} ${v.key}${secondTry ? " (second try)" : ""}`,
           });
           if (!t.ok && t.reason === "aborted") return;
-          if (!t.ok && (t.reason === "not-frontmost" || t.reason === "tab-mismatch")) {
+          if (!t.ok && !secondTry && focusSkip(t.reason)) {
+            again.push(v); // counted after its second try
+          } else if (!t.ok && (t.reason === "not-frontmost" || t.reason === "tab-mismatch")) {
             skipped++; // logged by typeIntoFocusedSession
           } else {
             if (!t.ok) {

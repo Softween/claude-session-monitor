@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.54.0
+- **A resume sweep no longer waits for a click when nobody is at the Mac.** The auto-resume after a limit reset, `resumeAll` from the phone and **Resume All** used to stop on the modal "about to type..." confirmation, so a sweep that fired while you were away waited until you came back. When the keyboard and mouse have been idle for 20 s (the rule tab waking and continuity already use) the sweep now starts without it and says so in a notification with a Stop button. Such a sweep types only while the input stays idle: once someone uses the keyboard or mouse it waits until they stop for 20 s. With recent input, or when the idle time cannot be read, the confirmation is asked as before, and every keystroke still checks that the Claude Code prompt input has the focus.
+
 ## 2.53.0
 - **A session that went on as a new one is no longer listed as late.** An in-place relay ends a session with `/clear` and the same tab and process go on under a new session id. The tab still carried the old session's title, so the ended session came back as a Your turn row (titled "session <id>") with its ⏳ line, and was flagged late once its finish time passed. A session that ended with `/clear` now stays ended.
 - **Late rows the continuity daemon follows read "watched".** With `claudeSessionMonitor.continuityChannel` on, a late ⏳ row that the daemon's `~/.claude/state/continuity/status.json` (`watch`, at most 120 s old) lists as followed shows a quiet `watched · next HH:MM` instead of the red `late · HH:MM`; one it gave up on reads `late · gave up`, and one it handed over is not flagged late. Without the file nothing changes.

@@ -281,7 +281,7 @@ Answering a question from the phone needs `scripts/answer_hook.py` copied to `~/
 
 With several VS Code windows open, every window polls the relay and a command reaches whichever window asks first. A `send`, `resume` or `kill` needs the session's Claude Code tab or the terminal a window started or resumed it in, so a window that gets one for a session another open window holds hands it to that window (through a private inbox under `~/.claude/session-monitor/remote/`) and reports that window's result; that window checks the command against its own settings and confirmed devices first, and never asks about a device itself. When no other open window holds the session, or that window has not taken the command within 3 s, the command runs where it landed. A command id runs once: the same id again, in any window, is answered `already run`. A window runs one command at a time. A command has 60 s: then it is answered `timed out` and starts nothing more, and typing or an inbox message does not start with less than 10 s left.
 
-`resumeAll` still asks for confirmation on this machine before it types anything. Network errors back off from 2 s to 60 s. **Agent Sessions: Remote bridge status** shows the last push, the last poll and the last error. Clearing the URL or the token stops the bridge.
+`resumeAll` asks for confirmation on this machine before it types anything, unless nobody has used its keyboard or mouse for 20 s: then the sweep starts at once and types only while the input stays idle. Network errors back off from 2 s to 60 s. **Agent Sessions: Remote bridge status** shows the last push, the last poll and the last error. Clearing the URL or the token stops the bridge.
 
 ## Platform support
 

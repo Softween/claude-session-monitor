@@ -2084,6 +2084,70 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     expect(ui.infos).toContain("Claude Sessions: resume done · typed 1, skipped 1.");
   });
 
+  /** Answers ioreg with an HIDIdleTime of `idleMs()` milliseconds, on top of the answers already set (recordTyping). */
+  function answerIdle(idleMs: () => number): void {
+    const inner = rec.execFileImpl;
+    rec.execFileImpl = (args) => {
+      if (args[0] !== "ioreg") return inner?.(args) ?? false;
+      args[args.length - 1](null, `"HIDIdleTime" = ${Math.round(idleMs() * 1e6)}`, "");
+      return true;
+    };
+  }
+
+  /** Two sessions with open tabs, the sweep's messages and typing recorded, input idle for `idleMs()`. */
+  async function idleSweepSetup(idleMs: () => number) {
+    vi.useFakeTimers();
+    rec.config.set("resumeStaggerSeconds", 5);
+    seedSession("notes", NOTES);
+    seedSession("auth", AUTH);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const e = fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]);
+    const ui = recordMessages();
+    const typedInto = recordTyping(e);
+    answerIdle(idleMs);
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" }); // the idle time is read on macOS only
+    restorers.push(() => Object.defineProperty(process, "platform", platform));
+    return { ui, typedInto };
+  }
+
+  it("with nobody at the keyboard for 20 s the typing sweep starts without the confirmation", async () => {
+    const { ui, typedInto } = await idleSweepSetup(() => 60_000);
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(ui.sweeps).toEqual([]);
+    expect(ui.infos).toContainEqual(expect.stringContaining("you were away, so resume started without asking"));
+    expect([...typedInto].sort()).toEqual([AUTH_TAB, NOTES_TAB]);
+    expect(ui.infos).toContain("Claude Sessions: resume done · typed 2, skipped 0.");
+  });
+
+  it("with the keyboard used in the last 20 s the typing sweep still asks first", async () => {
+    const { ui, typedInto } = await idleSweepSetup(() => 5_000);
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(ui.sweeps).toEqual([expect.stringContaining("for 2 session(s)")]);
+    expect(ui.infos.filter((m) => m.includes("you were away"))).toEqual([]);
+    expect(typedInto).toHaveLength(2);
+  });
+
+  it("a sweep started with nobody at the keyboard waits while it is used and goes on once it is idle again", async () => {
+    let idle = 60_000;
+    const { ui, typedInto } = await idleSweepSetup(() => idle);
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(typedInto).toHaveLength(1);
+    idle = 1_000; // someone is back at the keyboard
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(typedInto).toHaveLength(1);
+    idle = 60_000;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(typedInto).toHaveLength(2);
+    expect(ui.sweeps).toEqual([]);
+    expect(ui.infos).toContain("Claude Sessions: resume done · typed 2, skipped 0.");
+  });
+
   it("auto-resume after a limit reset stays silent in a window without the sessions' tabs and sweeps only this window's", async () => {
     vi.useFakeTimers();
     seedSession("notes", NOTES);

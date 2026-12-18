@@ -48,7 +48,7 @@ import { allowedCwds, mergeSeen, withoutPaths } from "./remoteCwds";
 import { startNewSession } from "./remoteNewSession";
 import { startNewTab, type NewTabDeps } from "./remoteNewTab";
 import { buildSeedBlob, decidePassiveSource, keeperWaiting, readCliVault, shouldSeed, writeCliVault } from "./cliVault";
-import { OPEN_COMMAND, TabWaker, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
+import { IDLE_MIN_MS, OPEN_COMMAND, TabWaker, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
 import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
 import { OTHER_PROJECT, projectOf, readProjectRules } from "./projects";
@@ -3977,13 +3977,20 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
   }
 
+  /** No keyboard or mouse input for IDLE_MIN_MS, the rule wake and continuity use for "nobody is at it"; unreadable counts as someone there. */
+  const inputIdle = async (): Promise<boolean> => {
+    const ms = await probes.idleMs();
+    return ms !== undefined && ms >= IDLE_MIN_MS;
+  };
+
   /**
    * Generic OS-keystroke sweep: focuses each queued session and types `text`
    * + Enter into it, one every `opts.staggerSec`. Shared by "Resume All" and
    * the "Set Model/Effort for All Sessions" commands so they all get the same
    * safety rails: the resumeActive/stopResume guard (so "Stop Resume Sweep"
    * always works), the modal "about to type..." confirmation before any
-   * unattended typing, accessibility-error handling, a frontmost + active-tab
+   * unattended typing unless nobody is at the keyboard (then every step waits
+   * for idle input instead), accessibility-error handling, a frontmost + active-tab
    * re-verification right before each keystroke, and self-chained scheduling
    * (never overlaps, never double-types).
    */
@@ -4032,7 +4039,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const signal = automationGate.signal(feature);
     const onAbort = (): void => stopResume(`Claude Sessions: ${opts.doneLabel} stopped: ${String(signal.reason)}.`);
     signal.addEventListener("abort", onAbort, { once: true });
-    endSweep = () => signal.removeEventListener("abort", onAbort);
+    const detach = (): void => signal.removeEventListener("abort", onAbort);
+    endSweep = detach;
+    // Still the running sweep: stopResume clears endSweep and a newer sweep replaces it.
+    const current = (): boolean => resumeActive && endSweep === detach;
+    // Started without the confirmation because nobody was at the keyboard: then each step waits for idle input.
+    let unattended = false;
+    let waitLogged = false;
 
     // Self-chaining: each step is fully awaited before the next is scheduled, so
     // a slow step (jump + osascript) can never overlap another and type twice.
@@ -4045,6 +4058,17 @@ export function activate(ctx: vscode.ExtensionContext): void {
             : `Claude Sessions: ${opts.doneLabel} done (${queue.length}).`,
         );
         return;
+      }
+      if (unattended) {
+        const idle = await inputIdle();
+        if (!current()) return;
+        if (!idle) {
+          if (!waitLogged) log(`${opts.doneLabel} waits: keyboard or mouse used in the last ${IDLE_MIN_MS / 1000} s`);
+          waitLogged = true;
+          resumeTimer = setTimeout(runOne, IDLE_MIN_MS);
+          return;
+        }
+        waitLogged = false;
       }
       const v = queue[i++];
       const rivals = rivalLabels(v);
@@ -4112,23 +4136,44 @@ export function activate(ctx: vscode.ExtensionContext): void {
     };
 
     if (auto) {
-      // Defense in depth: keystrokes land in whatever has OS keyboard focus,
-      // and the tab-active check cannot guarantee focus is the Claude input
-      // (it may be a terminal, search box, etc.). Require one explicit
-      // confirmation before any unattended typing begins this sweep.
-      vscode.window
-        .showWarningMessage(
-          `Claude Sessions: about to type "${text}" + Enter into the focused editor for ${queue.length} session(s), one every ${stagger}s. Put your cursor in the Claude input and keep VS Code frontmost.`,
-          { modal: true },
-          "Start typing",
-        )
-        .then((choice) => {
-          if (choice !== "Start typing") {
-            stopResume();
-            return;
-          }
+      void (async () => {
+        const away = await inputIdle();
+        if (!current()) return;
+        if (away) {
+          // Nobody at the keyboard can answer a confirmation, and nobody types into the
+          // prompt the sweep focuses: start now. typeIntoPrompt still
+          // checks before every keystroke that the Claude Code prompt input has the focus.
+          unattended = true;
+          log(`${opts.doneLabel}: no keyboard or mouse input for ${IDLE_MIN_MS / 1000} s, started without the confirmation`);
+          vscode.window
+            .showInformationMessage(
+              `Claude Sessions: you were away, so ${opts.doneLabel} started without asking: typing "${text}" + Enter into ${queue.length} session(s), one every ${stagger}s, only while the keyboard and mouse are idle.`,
+              "Stop",
+            )
+            .then((x) => {
+              if (x === "Stop" && current()) stopResume(`Claude Sessions: ${opts.doneLabel} stopped.`);
+            });
           void runOne();
-        });
+          return;
+        }
+        // Defense in depth: keystrokes land in whatever has OS keyboard focus,
+        // and the tab-active check cannot guarantee focus is the Claude input
+        // (it may be a terminal, search box, etc.). Someone is at the keyboard:
+        // require one explicit confirmation before any unattended typing begins this sweep.
+        vscode.window
+          .showWarningMessage(
+            `Claude Sessions: about to type "${text}" + Enter into the focused editor for ${queue.length} session(s), one every ${stagger}s. Put your cursor in the Claude input and keep VS Code frontmost.`,
+            { modal: true },
+            "Start typing",
+          )
+          .then((choice) => {
+            if (choice !== "Start typing") {
+              stopResume();
+              return;
+            }
+            void runOne();
+          });
+      })();
     } else {
       vscode.window.showInformationMessage(
         `Claude Sessions: resuming ${queue.length} sessions, one every ${stagger}s. Press Enter in each.`,
@@ -4694,7 +4739,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         return {
           ok: true,
           message: cfg().get<boolean>("resumeAutoType", true)
-            ? "resume sweep requested; it starts after the confirmation on this machine"
+            ? "resume sweep requested; it starts at once if nobody has used this machine's keyboard or mouse for 20 s, else after the confirmation on it"
             : "resume sweep started",
         };
       case "switchAccount":

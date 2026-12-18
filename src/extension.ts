@@ -2283,7 +2283,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let endSweep: (() => void) | undefined; // detaches the running sweep from its automation gate signal
   let autoResumeTimer: ReturnType<typeof setTimeout> | undefined;
   let autoResumeAt = 0;
-  // fireAt of the reset whose sweep started or found nothing to resume: that reset is not scheduled again.
+  // fireAt of the reset whose sweep started: that reset is not scheduled again.
   let autoResumeDoneAt = 0;
   let lastIdleRamWarn = 0;
   let focusCursor = "";
@@ -2341,8 +2341,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
         return;
       }
       const queue = inThisWindow(sweepQueue(lastAllViews, autoResumeOverrides(), autoResumeAll()));
-      autoResumeDoneAt = fireAt; // started or nothing to resume: later refreshes must not re-arm it every 5 s
-      if (!queue.length) return; // every window sweeps its own sessions; one without any stays silent
+      if (!queue.length) return; // every window sweeps its own sessions; one without any stays silent (and retries)
+      autoResumeDoneAt = fireAt; // started: later refreshes must not re-arm this reset every 5 s
       vscode.window.showInformationMessage("Claude Sessions: limit reset — starting auto resume sweep.");
       startResumeSweep(queue, "autoResume");
     }, delay);

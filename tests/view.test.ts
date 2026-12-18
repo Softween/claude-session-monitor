@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { groupOf, normPct, normResetMs, fmtMb, normLabel, labelsMatch, labelsMatchStrict, truncatedLabel, TAB_TITLE_MAX, parsePsOutput, subtreeTotals, clampPct, parseOfficialGauges, computeBurnEta, estimateCostUsd, shortModelName, shortEffort, isRedundantSub, fmtTokensCompact, nextUsageBackoffSec, accountPillLabels, filterHistoryForAccount, topSessionRows, sortByTokens, claudePlanLabel, claudePlanTier, codexPlanLabel, planPrice } from "../src/view";
+import { groupOf, normPct, normResetMs, fmtMb, normLabel, labelsMatch, labelsMatchStrict, truncatedLabel, TAB_TITLE_MAX, parsePsOutput, subtreeTotals, clampPct, parseOfficialGauges, computeBurnEta, estimateCostUsd, shortModelName, shortEffort, isRedundantSub, fmtTokensCompact, accountPillLabels, filterHistoryForAccount, topSessionRows, sortByTokens, claudePlanLabel, claudePlanTier, codexPlanLabel, planPrice } from "../src/view";
 import type { SessionView } from "../src/core";
 
 const v = (bucket: SessionView["bucket"], sub: string): SessionView =>
@@ -345,18 +345,6 @@ describe("fmtTokensCompact", () => {
     expect(fmtTokensCompact(1500)).toBe("1.5K");
     expect(fmtTokensCompact(250_000)).toBe("250K");
     expect(fmtTokensCompact(13_450_000)).toBe("13.45M");
-  });
-});
-
-describe("nextUsageBackoffSec", () => {
-  it("stays at 60s on repeated 429s without Retry-After (no growth)", () => {
-    const repeated = [1, 2, 3, 4, 5].map(() => nextUsageBackoffSec(undefined));
-    expect(repeated).toEqual([60, 60, 60, 60, 60]);
-  });
-  it("honors Retry-After, clamped to [60s, 15m]", () => {
-    expect(nextUsageBackoffSec(300)).toBe(300);
-    expect(nextUsageBackoffSec(5)).toBe(60);
-    expect(nextUsageBackoffSec(1000)).toBe(900);
   });
 });
 

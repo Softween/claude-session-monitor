@@ -1375,8 +1375,11 @@ export interface OfficialSnapshot {
   ts: number; // epoch sec of last SUCCESSFUL fetch (0 = never)
   attemptTs?: number; // epoch sec of last attempt by any window (single-flight)
   backoffUntil?: number; // epoch sec all windows wait until after a 429
-  backoffSec?: number; // last backoff length (Retry-After or 60s), shared with other windows
+  backoffSec?: number; // last backoff length (usageBackoff.ts), shared with other windows
+  streak429?: number; // 429s in a row since the last success (the backoff doubles per repeat)
   tokenStale?: boolean; // stored token rejected/expired — gauges are last-known only
+  rejectStreak?: number; // token rejections (401/403) in a row since the last success
+  rejectedFp?: string; // tokenFingerprint of the rejected token: another token is tried at once
   acct?: string; // account UUID the gauges were fetched for (absent in files written before 2.21.0)
 }
 

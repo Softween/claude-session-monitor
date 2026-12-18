@@ -2107,6 +2107,9 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     const ui = recordMessages();
     const typedInto = recordTyping(e);
     answerIdle(idleMs);
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" }); // the idle time is read on macOS only
+    restorers.push(() => Object.defineProperty(process, "platform", platform));
     return { ui, typedInto };
   }
 

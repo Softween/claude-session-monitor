@@ -2171,6 +2171,31 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     expect(typedInto).toEqual([NOTES_TAB]);
   });
 
+  it("auto-resume runs once per reset: a sweep still waiting for its confirmation is not re-armed every refresh", async () => {
+    vi.useFakeTimers();
+    seedSession("notes", NOTES);
+    const gauge = { key: "session", label: "Session", pct: 99, resetMs: Date.now() + 10_000 };
+    fs.writeFileSync(`${HOME}/.claude/session-monitor/official-usage.json`, JSON.stringify({ gauges: [gauge], ts: Date.now() / 1000 }));
+    rec.config.set("autoResumeAfterReset", true);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB] }]);
+    const vscode = vscodeApi;
+    const modals: string[] = [];
+    const warn = vi.spyOn(vscode.window, "showWarningMessage").mockImplementation((msg: any) => {
+      if (String(msg).includes("about to type")) modals.push(String(msg));
+      return new Promise(() => {}); // nobody answers it
+    });
+    restorers.push(() => warn.mockRestore());
+    await vi.advanceTimersByTimeAsync(110_000); // the sweep is due 90 s after the reset
+    expect(modals).toHaveLength(1);
+    const scheduled = () => fs.readFileSync(`${HOME}/.claude/session-monitor/csm-debug.log`, "utf8").split("auto-resume scheduled").length - 1;
+    const afterFire = scheduled();
+    await vi.advanceTimersByTimeAsync(120_000); // two minutes of 5 s refreshes
+    expect(scheduled()).toBe(afterFire);
+    expect(modals).toHaveLength(1);
+  });
+
   /** Answers osascript like a frontmost VS Code, the Claude prompt focused while `prompt()`, and names each run: activate, focus check, type, return. */
   function recordOsascript(prompt: () => boolean = () => true): string[] {
     const steps: string[] = [];

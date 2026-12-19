@@ -28,6 +28,7 @@ import {
   type SessionView,
 } from "./providers/types";
 import { pendingTiming, timingNote } from "./closingBuckets";
+import { planNames } from "./works";
 
 export type { AgentProvider, ClosingKind, ClosingStatus, SessionView } from "./providers/types";
 
@@ -81,6 +82,7 @@ export interface TxInfo {
   closing?: ClosingStatus; // closing status line of the newest end_turn text
   askPending?: boolean; // the newest tool_use is AskUserQuestion and no tool_result answered it yet
   toolRefs?: string[]; // paths and commands of the newest tool calls, oldest first (projectOf)
+  planRefs?: string[]; // plan folder names the tool calls named, oldest first (works.ts)
 }
 
 export const BUCKET_ORDER: Record<Bucket, number> = {
@@ -410,6 +412,7 @@ function classifyConvLine(obj: any): {
 
 const MAX_TOOL_REFS = 40;
 const MAX_REF_CHARS = 300;
+const MAX_PLAN_REFS = 40; // plan names kept apart from toolRefs, so a session that has not touched its plan lately keeps it
 
 /** The paths and the command a tool call names, for project tagging ("" when it names none). */
 function toolRef(input: unknown): string {
@@ -451,6 +454,8 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
         lastUse = { id: b.id, name: b.name, answered: false };
         const ref = toolRef(b.input);
         if (ref) info.toolRefs = [...(info.toolRefs ?? []), ref].slice(-MAX_TOOL_REFS);
+        const plans = planNames(b.input);
+        if (plans.length) info.planRefs = [...(info.planRefs ?? []), ...plans].slice(-MAX_PLAN_REFS);
       }
     } else if (type === "user" && lastUse && !lastUse.answered) {
       const id = lastUse.id;
@@ -894,6 +899,7 @@ function resolve(
     model,
     effort,
     toolRefs: tx?.toolRefs,
+    planRefs: tx?.planRefs,
     lastPrompt: cleanTitle(hook?.prompt) || cleanTitle(tx?.lastPrompt),
     matchLabels,
     ...(aiTitle ? { aiTitle: true } : {}),

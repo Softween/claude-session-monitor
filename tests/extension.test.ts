@@ -940,6 +940,7 @@ describe("a failing refresh stage or feature start does not stop the others", ()
     ext.activate(ctx);
     const sessions: any[] = [];
     const limits: any[] = [];
+    const works: any[] = []; // the Works tab's side channel, kept apart like the Burn tab's
     const broken = { sessions: false, limits: false };
     const resolve = (id: string, post: (m: any) => void) => {
       const view = webviewView({ options: {}, html: "", onDidReceiveMessage: () => ({ dispose() {} }), postMessage: post });
@@ -953,6 +954,7 @@ describe("a failing refresh stage or feature start does not stop the others", ()
       }),
       limits: resolve("claudeSessionMonitor.limits", (m) => {
         if (m?.type === "burn") return;
+        if (m?.type === "works") return void works.push(m);
         if (broken.limits) throw new Error("limits view gone");
         limits.push(m);
       }),
@@ -964,7 +966,7 @@ describe("a failing refresh stage or feature start does not stop the others", ()
       fs.writeFileSync(`${MON}/${SID}.json`, JSON.stringify({ ...hook, prompt: `prompt ${changes}` })); // the session row's title
     };
     await rec.commands.get("claudeSessionMonitor.refresh")!(); // the first refresh, started by activate(), reaches both views
-    return { sessions, limits, broken, webviews, change };
+    return { sessions, limits, works, broken, webviews, change };
   }
 
   it("a throwing continuity stage still lets the sessions payload, the tab waker and the sampler run, and is logged once", async () => {
@@ -1017,9 +1019,11 @@ describe("a failing refresh stage or feature start does not stop the others", ()
 
   it("a view is sent a payload only when it changed and nothing while hidden; shown again, it gets the latest at once", async () => {
     vi.useFakeTimers(); // a still clock: the row ages do not move between refreshes
-    const { sessions, limits, webviews, change } = await activateWithViews();
+    const { sessions, limits, works, webviews, change } = await activateWithViews();
     const posts = () => [sessions.length, limits.length];
     expect(posts()).toEqual([1, 1]); // resolving a view posts what the first refresh built
+    expect(works).toHaveLength(1); // the Works tab's plans go out beside the update, built by the first refresh
+    expect(works[0]).toMatchObject({ type: "works", rows: [] }); // no session of this test names a plan
     await refresh();
     await refresh();
     expect(posts()).toEqual([1, 1]);
@@ -1213,7 +1217,7 @@ describe("active login and Use this account", () => {
     const burnPosted: any[] = []; // Burn tab rankings, kept apart so posted[posted.length - 1] stays the limits payload
     let onMessage: (m: any) => void = () => undefined;
     rec.webviews.find((w) => w.id === "claudeSessionMonitor.limits")!.p.resolveWebviewView(
-      webviewView({ options: {}, html: "", onDidReceiveMessage: (fn: (m: any) => void) => { onMessage = fn; }, postMessage: (m: any) => { (m?.type === "burn" ? burnPosted : posted).push(m); } }),
+      webviewView({ options: {}, html: "", onDidReceiveMessage: (fn: (m: any) => void) => { onMessage = fn; }, postMessage: (m: any) => { if (m?.type !== "works") (m?.type === "burn" ? burnPosted : posted).push(m); } }),
     );
     return { posted, burnPosted, send: (m) => onMessage(m) };
   }
@@ -2896,7 +2900,7 @@ describe("observer mode in an Extension Development Host", () => {
     const posted: any[] = [];
     let onMessage: (m: any) => void = () => undefined;
     rec.webviews.find((w) => w.id === "claudeSessionMonitor.limits")!.p.resolveWebviewView(
-      webviewView({ options: {}, html: "", onDidReceiveMessage: (fn: (m: any) => void) => { onMessage = fn; }, postMessage: (m: any) => { if (m?.type !== "burn") posted.push(m); } }),
+      webviewView({ options: {}, html: "", onDidReceiveMessage: (fn: (m: any) => void) => { onMessage = fn; }, postMessage: (m: any) => { if (m?.type !== "burn" && m?.type !== "works") posted.push(m); } }),
     );
     return { posted, send: (m) => onMessage(m) };
   }

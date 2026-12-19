@@ -39,11 +39,12 @@ status: done
 
 describe("parsePlan", () => {
   it("counts done stories over the ones that count, skips fenced code and takes the frontmatter title", () => {
-    expect(parsePlan(PLAN, "demo-plan")).toEqual({ title: "Demo Plan v1", done: 1, total: 3, next: { id: "E1.3", title: "Payout API" } });
+    expect(parsePlan(PLAN, "demo-plan")).toEqual({ title: "Demo Plan v1", done: 2, total: 3, next: { id: "E1.3", title: "Payout API" } });
   });
 
-  it("a status after a blank line belongs to no story; no frontmatter falls back to the folder name", () => {
-    expect(parsePlan("### E1.1 - A\n\nstatus: done\n", "folder")).toEqual({ title: "folder", done: 0, total: 1, next: { id: "E1.1", title: "A" } });
+  it("blank lines between the heading and its metadata are skipped (plan-sync), a body line ends it; no frontmatter falls back to the folder name", () => {
+    expect(parsePlan("### E1.1 - A\n\nstatus: done\n", "folder")).toEqual({ title: "folder", done: 1, total: 1 });
+    expect(parsePlan("### E1.1 - A\nBody.\nstatus: done\n", "folder")).toEqual({ title: "folder", done: 0, total: 1, next: { id: "E1.1", title: "A" } });
   });
 
   it("every story done leaves no next story", () => {

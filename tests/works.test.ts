@@ -133,10 +133,9 @@ describe("WorksReader", () => {
       NOW,
     );
     expect(out.on).toBe(true);
-    expect(out.headline).toBe("2 works · 3 sessions · 2 agents");
-    expect(out.rows.map((r) => [r.id, r.title, r.count, r.pct, r.progress, r.meta, r.next])).toEqual([
-      ["saas", "SaaS", "2/4", 50, "50% done · 50% left", "2 sessions · 1 working · 2 agents", "next: E1.2 B"],
-      ["bali", "bali", "1/2", 50, "50% done · 50% left", "1 session · 1 working · 0 agents", "next: E1.2 Graph"],
+    expect(out.rows.map((r) => [r.id, r.title, r.done, r.total, r.pct, r.progress, r.meta, r.next])).toEqual([
+      ["saas", "SaaS", 2, 4, 50, "50% done · 50% left", "2 sessions · 1 working · 2 agents", "next: E1.2 B"],
+      ["bali", "bali", 1, 2, 50, "50% done · 50% left", "1 session · 1 working · 0 agents", "next: E1.2 Graph"],
     ]);
     expect(out.rows[0].sessions.map((s) => [s.key, s.title, s.working, s.agents])).toEqual([
       ["claude:1", "TROUPE s9", true, 2],
@@ -147,7 +146,7 @@ describe("WorksReader", () => {
   it("an empty list with the hint while no live session names a plan", () => {
     plan("saas", "### E1.1 - A\n");
     const out = new WorksReader().build([session({ planRefs: [] })], [root], NOW);
-    expect(out).toMatchObject({ on: true, headline: "", rows: [] });
+    expect(out).toMatchObject({ on: true, rows: [] });
     expect(out.empty).toContain("docs/workspace/plans/<plan>/");
   });
 
@@ -155,9 +154,9 @@ describe("WorksReader", () => {
     plan("saas", "### E1.1 - A\n");
     const reader = new WorksReader();
     const s = [session({ planRefs: ["saas"] })];
-    expect(reader.build(s, [], NOW).rows[0].count).toBe("0/1");
+    expect(reader.build(s, [], NOW).rows[0]).toMatchObject({ done: 0, total: 1 });
     plan("saas", "### E1.1 - A\nstatus: done\n### E1.2 - B\n");
-    expect(reader.build(s, [], NOW).rows[0].count).toBe("1/2");
+    expect(reader.build(s, [], NOW).rows[0]).toMatchObject({ done: 1, total: 2 });
   });
 });
 

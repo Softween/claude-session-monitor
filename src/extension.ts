@@ -1217,14 +1217,15 @@ function limitsHtml(): string {
   .bmore { padding:3px 0; font-size:11px; color: var(--vscode-descriptionForeground); }
   .bnote { padding:8px 0 10px; font-size:10px; line-height:1.4; color: var(--vscode-descriptionForeground); }
   .bempty { padding:14px 0; color: var(--vscode-descriptionForeground); line-height:1.5; }
-  /* Works tab: per plan the title and stories done, the bar with done and left, sessions and agents, the session chips (a click opens one) and the next story. */
-  .wrow { margin:0 -12px; padding:6px 12px 7px; border-top:1px solid color-mix(in srgb, var(--vscode-editorWidget-border, rgba(127,127,127,.25)) 55%, transparent); }
-  .wl1, .wl2 { display:flex; align-items:center; gap:6px; min-width:0; }
-  .wl1 .btitle { flex:1; min-width:0; font-weight:600; }
-  .wcount { flex:none; color: var(--vscode-descriptionForeground); }
-  .wl2 { margin:4px 0 3px; }
-  .wbar { flex:1 1 auto; min-width:40px; height:4px; border-radius:2px; overflow:hidden; background: color-mix(in srgb, var(--vscode-foreground) 12%, transparent); }
-  .wpct { flex:none; white-space:nowrap; }
+  /* Works tab: account-style table rows (chevron, plan, sessions, agents, a mini done bar), details on open, an "all" row last. */
+  .wc { width:22px; flex:none; text-align:right; color: var(--vscode-descriptionForeground); }
+  .wc.on { color: var(--vscode-foreground); }
+  .wc.live { color: var(--vscode-charts-green, #89d185); }
+  .hg.wdone.full { color: var(--vscode-charts-green, #89d185); }
+  .hg.wdone, .lhc.wdone { width:62px; } /* one gauge column only: its 24 px bar stays when a narrow view hides the account bars */
+  .hg.wdone .hgb { display:block; width:24px; }
+  .wbody { padding:1px 0 6px 16px; font-size:11px; line-height:16px; color: var(--vscode-descriptionForeground); }
+  .wline { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .wsess { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0 2px; }
   .wchip { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-width:0; padding:0 6px; border-radius:9px; font-size:11px; line-height:18px; cursor:pointer; background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent); }
   .wchip.working::before { content:''; flex:none; width:6px; height:6px; border-radius:50%; background: var(--vscode-charts-green, #89d185); }
@@ -1367,7 +1368,8 @@ function etaLine(eta){
 }
 const savedState = vscodeApi.getState() || {};
 let collapsed = savedState.collapsed || { models:true };
-function saveState(){ vscodeApi.setState({ collapsed }); }
+let worksOpen = savedState.worksOpen || {}; // Works tab rows opened by hand, by plan id
+function saveState(){ vscodeApi.setState({ collapsed, worksOpen }); }
 function secHeader(id, title, hint){
   return '<button type="button" class="sech" data-sec="'+id+'" aria-expanded="'+(!collapsed[id])+'"><span class="chev">'+(collapsed[id]?'▸':'▾')+'</span>'
     + '<span>'+title+'</span>'
@@ -1608,23 +1610,48 @@ function worksChip(s){
   return '<span class="wchip'+(s.working?' working':'')+'" data-open="'+esc(s.key)+'" tabindex="0" role="button" title="'+esc(s.tip)+'" data-testid="csm-works-session">'
     + '<span class="wct">'+esc(s.title)+'</span>'+(s.agents?'<span class="wn" aria-label="'+esc(s.agents)+' agents">'+esc(s.agents)+'</span>':'')+'</span>';
 }
-function worksRow(r){
-  const ss = Array.isArray(r.sessions) ? r.sessions : [];
-  return '<div class="wrow" title="'+esc(r.tip)+'" data-testid="csm-works-row">'
-    + '<div class="wl1"><span class="btitle">'+esc(r.title)+'</span><span class="num wcount">'+esc(r.count)+'</span></div>'
-    + '<div class="wl2"><span class="wbar"><span class="bfill" style="width:'+burnPct(r.pct)+'%"></span></span><span class="num wpct">'+esc(r.progress)+'</span></div>'
-    + '<div class="bmeta">'+esc(r.meta)+'</div>'
-    + (ss.length ? '<div class="wsess">'+ss.map(worksChip).join('')+'</div>' : '')
-    + (r.next ? '<div class="bmeta">'+esc(r.next)+'</div>' : '')
-    + '</div>';
+// The done cell: the accounts' 34 px mini bar and the percent of stories done.
+function worksDone(done, total){
+  const pct = total ? Math.round(done / total * 100) : 0;
+  return '<span class="hg wdone'+(total && done >= total ? ' full' : '')+'"><span class="hgb"><b style="width:'+pct+'%"></b></span>'+(total ? pct+'%' : '–')+'</span>';
 }
-// Works tab: the headline, one entry per plan a live session works on (a session chip opens that session), and the note.
+function worksCells(ses, working, agents, done, total){
+  return '<span class="cgauges num"><span class="wc'+(working ? ' live' : ses ? ' on' : '')+'">'+ses+'</span><span class="wc'+(agents ? ' on' : '')+'">'+agents+'</span>'+worksDone(done, total)+'</span>';
+}
+// One table row per plan like a collapsed account card; open: stories, done and left, sessions and agents, the chips, the next story.
+function worksRow(r){
+  const ss = Array.isArray(r.sessions) ? r.sessions : [], open = !!worksOpen[r.id], working = ss.filter(x=>x.working).length;
+  let out = '<div class="card ccard" data-testid="csm-works-row"><div class="chrow"><div class="chdr" role="button" tabindex="0" data-wtoggle="'+esc(r.id)+'" aria-expanded="'+open+'" title="'+esc(r.tip)+'">'
+    + '<span class="chev">'+(open?'▾':'▸')+'</span><span class="ctitle">'+esc(r.title)+'</span>'
+    + worksCells(ss.length, working, Number(r.agents) || 0, Number(r.done) || 0, Number(r.total) || 0) + '</div></div>';
+  if(open) out += '<div class="wbody" data-testid="csm-works-details">'
+    + '<div class="wline num">'+esc(r.done+'/'+r.total+' stories · '+r.progress)+'</div>'
+    + '<div class="wline">'+esc(r.meta)+'</div>'
+    + (ss.length ? '<div class="wsess">'+ss.map(worksChip).join('')+'</div>' : '')
+    + (r.next ? '<div class="wline">'+esc(r.next)+'</div>' : '') + '</div>';
+  return out + '</div>';
+}
+function toggleWork(id){
+  worksOpen = Object.assign({}, worksOpen);
+  worksOpen[id] = !worksOpen[id];
+  saveState();
+  render();
+}
+// Works tab: a column header (its tooltip says how the numbers are made), one row per plan a live session works on, and the "all" row.
 function worksTab(){
   const p = works, rows = Array.isArray(p.rows) ? p.rows : [];
-  let h = p.headline ? '<div class="bhead">'+esc(p.headline)+'</div>' : '';
-  h += rows.length ? rows.map(worksRow).join('') : '<div class="bempty">'+esc(p.empty)+'</div>';
-  if(p.note) h += '<div class="bnote">'+esc(p.note)+'</div>';
-  return '<div data-testid="csm-works">'+h+'</div>';
+  if(!rows.length) return '<div data-testid="csm-works"><div class="bempty">'+esc(p.empty)+'</div></div>';
+  let ses = 0, working = 0, agents = 0, done = 0, total = 0;
+  for(const r of rows){
+    const ss = Array.isArray(r.sessions) ? r.sessions : [];
+    ses += ss.length; working += ss.filter(x=>x.working).length; agents += Number(r.agents) || 0; done += Number(r.done) || 0; total += Number(r.total) || 0;
+  }
+  const tip = ses+' sessions ('+working+' working) · '+agents+' agents · '+done+' of '+total+' stories done';
+  return '<div data-testid="csm-works"><div class="lhead" title="'+esc(p.note)+'"><span class="chev"></span><span class="lhn">work</span>'
+    + '<span class="lhg"><span class="wc">ses</span><span class="wc">agt</span><span class="lhc wdone">done</span></span></div>'
+    + rows.map(worksRow).join('')
+    + '<div class="card ccard pool" data-testid="csm-works-total"><div class="chrow"><div class="chdr" title="'+esc(tip)+'"><span class="chev"></span>'
+    + '<span class="ctitle">all '+rows.length+'</span>'+worksCells(ses, working, agents, done, total)+'</div></div></div></div>';
 }
 // Section tabs pinned to the bottom of the view: Accounts, Burn while Claude is on, Resets and Activity from claude-switch, Works with a plans folder.
 function tabList(){
@@ -1704,6 +1731,7 @@ document.getElementById('root').addEventListener('keydown', (ev) => {
   if(!d) return;
   if(d.switch){ vscodeApi.postMessage({ type:'switchAccount', id: d.switch }); ev.preventDefault(); }
   else if(d.toggle){ toggleAccount(d.toggle); ev.preventDefault(); }
+  else if(d.wtoggle){ toggleWork(d.wtoggle); ev.preventDefault(); }
   else if(d.open){ vscodeApi.postMessage({ type:'openSession', id: d.open }); ev.preventDefault(); }
 });
 document.getElementById('root').addEventListener('click', (ev) => {
@@ -1728,6 +1756,7 @@ document.getElementById('root').addEventListener('click', (ev) => {
       return;
     }
     if(el.dataset && el.dataset.toggle){ toggleAccount(el.dataset.toggle); return; }
+    if(el.dataset && el.dataset.wtoggle){ toggleWork(el.dataset.wtoggle); return; }
     if(el.dataset && el.dataset.tab){ setUi('tab', el.dataset.tab); return; }
     if(el.dataset && el.dataset.ms){ const ms = Number(el.dataset.ms); if(ms > 0) vscodeApi.postMessage({ type:'burnWindow', ms: ms }); return; }
     if(el.dataset && el.dataset.open){ vscodeApi.postMessage({ type:'openSession', id: el.dataset.open }); return; }

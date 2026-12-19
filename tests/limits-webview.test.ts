@@ -858,7 +858,7 @@ describe("Usage Limits webview: Works tab", () => {
     h.send(limits());
     h.send(works());
     const html = h.root.innerHTML;
-    expect(html).toContain('<div class="lhead" title="Progress: stories marked status: done."><span class="chev"></span><span class="lhn">work</span><span class="lhg"><span class="wc">ses</span><span class="wc">agt</span><span class="lhc">done</span></span></div>');
+    expect(html).toContain('<div class="lhead" title="Progress: stories marked status: done."><span class="chev"></span><span class="lhn">work</span><span class="lhg"><span class="wc">ses</span><span class="wc">agt</span><span class="lhc wdone">done</span></span></div>');
     const [first, second] = rowsOf(html);
     expect(rowsOf(html)).toHaveLength(2);
     expect(first).toContain('data-wtoggle="saas" aria-expanded="false"');

@@ -1222,6 +1222,8 @@ function limitsHtml(): string {
   .wc.on { color: var(--vscode-foreground); }
   .wc.live { color: var(--vscode-charts-green, #89d185); }
   .hg.wdone.full { color: var(--vscode-charts-green, #89d185); }
+  .hg.wdone, .lhc.wdone { width:62px; } /* one gauge column only: its 24 px bar stays when a narrow view hides the account bars */
+  .hg.wdone .hgb { display:block; width:24px; }
   .wbody { padding:1px 0 6px 16px; font-size:11px; line-height:16px; color: var(--vscode-descriptionForeground); }
   .wline { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .wsess { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0 2px; }
@@ -1646,7 +1648,7 @@ function worksTab(){
   }
   const tip = ses+' sessions ('+working+' working) · '+agents+' agents · '+done+' of '+total+' stories done';
   return '<div data-testid="csm-works"><div class="lhead" title="'+esc(p.note)+'"><span class="chev"></span><span class="lhn">work</span>'
-    + '<span class="lhg"><span class="wc">ses</span><span class="wc">agt</span><span class="lhc">done</span></span></div>'
+    + '<span class="lhg"><span class="wc">ses</span><span class="wc">agt</span><span class="lhc wdone">done</span></span></div>'
     + rows.map(worksRow).join('')
     + '<div class="card ccard pool" data-testid="csm-works-total"><div class="chrow"><div class="chdr" title="'+esc(tip)+'"><span class="chev"></span>'
     + '<span class="ctitle">all '+rows.length+'</span>'+worksCells(ses, working, agents, done, total)+'</div></div></div></div>';

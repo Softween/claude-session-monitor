@@ -132,7 +132,8 @@ export interface WorkRow {
   id: string;
   title: string;
   pct: number; // stories done, 0-100
-  count: string; // "19/22"
+  done: number; // stories done
+  total: number; // stories that count
   progress: string; // "86% done · 14% left"
   meta: string; // "2 sessions · 1 working · 3 agents"
   next: string; // "next: E3.2 Paddle checkout", "" when every story is done
@@ -143,7 +144,6 @@ export interface WorkRow {
 
 export interface WorksPayload {
   on: boolean; // a plans folder was found: the tab shows
-  headline: string;
   rows: WorkRow[];
   empty: string;
   note: string;
@@ -241,7 +241,7 @@ export class WorksReader {
     const note =
       "Progress: stories marked status: done in each plan's epics-and-stories.md. A session joins the plan its tool calls named most often; agents are its unfinished subagents active in the last 30 min.";
     const empty = "No live session is working on a plan. A session joins a plan when its tool calls touch docs/workspace/plans/<plan>/.";
-    if (!roots.length) return { on: false, headline: "", rows: [], empty, note };
+    if (!roots.length) return { on: false, rows: [], empty, note };
     const folderOf = (name: string): string | undefined => roots.map((r) => path.join(r, name)).find(isDir);
     const groups = new Map<string, { folder: string; sessions: WorkSession[] }>();
     for (const s of sessions) {
@@ -261,10 +261,7 @@ export class WorksReader {
       if (counts) rows.push(workRow(id, counts, g.sessions));
     }
     rows.sort((a, b) => b.sessions.length - a.sessions.length || b.agents - a.agents || a.title.localeCompare(b.title));
-    const nSessions = rows.reduce((t, r) => t + r.sessions.length, 0);
-    const nAgents = rows.reduce((t, r) => t + r.agents, 0);
-    const headline = rows.length ? `${plural(rows.length, "work")} · ${plural(nSessions, "session")} · ${plural(nAgents, "agent")}` : "";
-    return { on: true, headline, rows, empty, note };
+    return { on: true, rows, empty, note };
   }
 }
 
@@ -278,7 +275,8 @@ function workRow(id: string, counts: PlanCounts, sessions: readonly WorkSession[
     id,
     title: counts.title,
     pct,
-    count: `${counts.done}/${counts.total}`,
+    done: counts.done,
+    total: counts.total,
     progress: counts.total ? `${pct}% done · ${100 - pct}% left` : "no stories yet",
     meta: `${plural(ordered.length, "session")} · ${working} working · ${plural(agents, "agent")}`,
     next,

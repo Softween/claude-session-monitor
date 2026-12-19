@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.56.1
+- **Works rows are as compact as the account table.** Each plan is one 19 px row like a collapsed account card: chevron, plan title, sessions on it (green while one works), running agents and a 34 px bar with the percent done; a click or Enter opens the row for its stories, percent done and left, sessions and agents, the session chips and the next open story, and the open rows are remembered. An "all" row sums the plans. The headline and the note paragraph are gone; the note is the column header's tooltip.
+
 ## 2.56.0
 - **A Works tab shows the big jobs the live sessions are on.** The Usage limits view's bottom tab bar gets **Works** when a workspace or session folder lies inside a tree with a `docs/workspace/plans` folder (the feature-plan layout). It lists one entry per plan that a live session works on: the plan title, stories done over the stories that count (`19/22`), a bar with the percent done and left, how many sessions are on it and how many of them are working, how many of their subagents run, a chip per session (a click opens that session) and the next open story. A session works on the plan its tool calls named most often; the plan names are kept apart from the 40 newest tool calls, so a lead session that has not opened its plan lately keeps it, and a tool call naming more than three plans counts as a survey and names none. Agents are unfinished subagents whose log changed in the last 30 minutes. Plans are re-read only when their file changes; the tab is rebuilt every 10 s.
 

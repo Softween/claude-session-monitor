@@ -825,18 +825,20 @@ describe("Usage Limits webview: Works tab", () => {
     providers: [{ id: "claude", provider: "claude", label: "Claude", active: true, official: true, ts: now / 1000, note: null, gauges: [gauge("session", "Session (5h)", 20)] }],
     ...over,
   });
+  const saas = {
+    id: "saas", title: "Troupe SaaS", pct: 39, done: 21, total: 54, progress: "39% done · 61% left", meta: "2 sessions · 1 working · 3 agents",
+    next: "next: E3.2 Paddle checkout", tip: "Troupe SaaS", agents: 3,
+    sessions: [
+      { key: "claude:1", title: "TROUPE s9 - saas", working: true, agents: 3, tip: "TROUPE s9" },
+      { key: "claude:2", title: "TROUPE s36", working: false, agents: 0, tip: "TROUPE s36" },
+    ],
+  };
+  const bali = { id: "bali", title: "Bali sources", pct: 100, done: 4, total: 4, progress: "100% done · 0% left", meta: "1 session · 0 working · 0 agents", next: "", tip: "Bali", agents: 0,
+    sessions: [{ key: "claude:3", title: "ASKDALAM s1", working: false, agents: 0, tip: "ASKDALAM s1" }] };
   const works = (over: Record<string, unknown> = {}) => ({
-    type: "works", on: true, headline: "1 work · 2 sessions · 3 agents", note: "Progress: stories marked status: done.", empty: "No live session is working on a plan.",
-    rows: [{
-      id: "saas", title: "Troupe SaaS", pct: 39, count: "21/54", progress: "39% done · 61% left", meta: "2 sessions · 1 working · 3 agents",
-      next: "next: E3.2 Paddle checkout", tip: "Troupe SaaS", agents: 3,
-      sessions: [
-        { key: "claude:1", title: "TROUPE s9 - saas", working: true, agents: 3, tip: "TROUPE s9" },
-        { key: "claude:2", title: "TROUPE s36", working: false, agents: 0, tip: "TROUPE s36" },
-      ],
-    }],
-    ...over,
+    type: "works", on: true, note: "Progress: stories marked status: done.", empty: "No live session is working on a plan.", rows: [saas, bali], ...over,
   });
+  const rowsOf = (html: string) => html.split('data-testid="csm-works-row"').slice(1);
 
   it("a Works tab last in the bar with its plan count once the host reports a plans folder; none without one", () => {
     const h = mount();
@@ -845,36 +847,57 @@ describe("Usage Limits webview: Works tab", () => {
     h.send(works({ on: false, rows: [] }));
     expect(h.root.innerHTML).not.toContain('data-tab="works"');
     h.send(works());
-    expect(h.root.innerHTML).toContain('<button type="button" role="tab" class="ltab" aria-selected="false" data-tab="works" data-testid="csm-tab-works"><span class="tl">Works</span><span class="tn">1</span></button></div>');
+    expect(h.root.innerHTML).toContain('<button type="button" role="tab" class="ltab" aria-selected="false" data-tab="works" data-testid="csm-tab-works"><span class="tl">Works</span><span class="tn">2</span></button></div>');
     h.click("tab", "works");
     expect(h.posted).toEqual([{ type: "setUi", key: "tab", value: "works" }]);
     expect(h.root.innerHTML).toContain('data-testid="csm-works"');
   });
 
-  it("renders per plan the title, stories, bar, done and left, sessions and agents, the chips and the next story; a chip opens its session", () => {
+  it("one collapsed table row per plan like an account card: chevron, title, sessions, agents and a mini done bar, then the all row", () => {
     const h = mount();
     h.send(limits());
     h.send(works());
     const html = h.root.innerHTML;
-    expect(html).toContain('<div class="bhead">1 work · 2 sessions · 3 agents</div>');
-    expect(html).toContain('<span class="btitle">Troupe SaaS</span><span class="num wcount">21/54</span>');
-    expect(html).toContain('style="width:39%"');
-    expect(html).toContain('<span class="num wpct">39% done · 61% left</span>');
-    expect(html).toContain('<div class="bmeta">2 sessions · 1 working · 3 agents</div>');
+    expect(html).toContain('<div class="lhead" title="Progress: stories marked status: done."><span class="chev"></span><span class="lhn">work</span><span class="lhg"><span class="wc">ses</span><span class="wc">agt</span><span class="lhc">done</span></span></div>');
+    const [first, second] = rowsOf(html);
+    expect(rowsOf(html)).toHaveLength(2);
+    expect(first).toContain('data-wtoggle="saas" aria-expanded="false"');
+    expect(first).toContain('<span class="chev">▸</span><span class="ctitle">Troupe SaaS</span>');
+    expect(first).toContain('<span class="cgauges num"><span class="wc live">2</span><span class="wc on">3</span><span class="hg wdone"><span class="hgb"><b style="width:39%"></b></span>39%</span></span>');
+    expect(second).toContain('<span class="wc on">1</span><span class="wc">0</span><span class="hg wdone full"><span class="hgb"><b style="width:100%"></b></span>100%</span>');
+    expect(html).not.toContain('csm-works-details');
+    expect(html).toContain('data-testid="csm-works-total"');
+    expect(html).toContain('title="3 sessions (1 working) · 3 agents · 25 of 58 stories done"');
+    expect(html).toContain('<span class="ctitle">all 2</span><span class="cgauges num"><span class="wc live">3</span><span class="wc on">3</span><span class="hg wdone"><span class="hgb"><b style="width:43%"></b></span>43%</span></span>');
+  });
+
+  it("a click or Enter on a row opens its details (stories, done and left, sessions and agents, chips, next story), again closes it; a chip opens its session", () => {
+    const h = mount();
+    h.send(limits());
+    h.send(works());
+    h.click("wtoggle", "saas");
+    let html = h.root.innerHTML;
+    expect(html).toContain('data-wtoggle="saas" aria-expanded="true"');
+    expect(html).toContain('<span class="chev">▾</span><span class="ctitle">Troupe SaaS</span>');
+    expect(html).toContain('<div class="wline num">21/54 stories · 39% done · 61% left</div><div class="wline">2 sessions · 1 working · 3 agents</div>');
     expect(html).toContain('<span class="wchip working" data-open="claude:1"');
     expect(html).toContain('<span class="wct">TROUPE s9 - saas</span><span class="wn" aria-label="3 agents">3</span>');
-    expect(html).toContain('<span class="wchip" data-open="claude:2"');
-    expect(html).toContain('<div class="bmeta">next: E3.2 Paddle checkout</div>');
-    expect(html).toContain('<div class="bnote">Progress: stories marked status: done.</div>');
+    expect(html).toContain('<div class="wline">next: E3.2 Paddle checkout</div>');
+    expect(html.split('data-testid="csm-works-details"')).toHaveLength(2); // only the opened row
     h.click("open", "claude:2");
     expect(h.posted).toEqual([{ type: "openSession", id: "claude:2" }]);
+    h.key("wtoggle", "saas", "Enter");
+    html = h.root.innerHTML;
+    expect(html).toContain('data-wtoggle="saas" aria-expanded="false"');
+    expect(html).not.toContain('csm-works-details');
   });
 
   it("shows the empty hint and a 0 count while no live session works on a plan", () => {
     const h = mount();
     h.send(limits());
-    h.send(works({ headline: "", rows: [] }));
+    h.send(works({ rows: [] }));
     expect(h.root.innerHTML).toContain('<div class="bempty">No live session is working on a plan.</div>');
+    expect(h.root.innerHTML).not.toContain('csm-works-total');
     expect(h.root.innerHTML).toContain('<span class="tl">Works</span><span class="tn">0</span>');
   });
 });

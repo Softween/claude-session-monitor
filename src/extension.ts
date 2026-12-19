@@ -23,6 +23,7 @@ import { calibrate } from "./burn";
 import { BURN_WINDOWS, DEFAULT_BURN_WINDOW_MS, buildBurnPayload, burnShares, gaugeSamplesFromHistory, resolveScale, type BurnPayload } from "./burnPayload";
 import { BurnTracker } from "./burnTracker";
 import { ViewPoster } from "./viewPost";
+import { WorksReader, type WorkSessionInput, type WorksPayload } from "./works";
 import { TYPED_REASON, deliverText, registerRemoteBridge, remoteCwdRoots, remoteFlag, type CommandOutcome, type FleetCommand, type PathAttempt, type RemoteBridge } from "./remoteBridge";
 import { runTool } from "./remote";
 import { sanitizeRemoteLine } from "./remoteInput";
@@ -678,8 +679,8 @@ interface LimitsPayload {
   burnOn?: boolean; // Burn tab (Claude enabled): there before its first ranking arrives
 }
 
-/** The Usage Limits view's bottom tabs; Burn needs Claude, Resets and Activity need claude-switch. */
-const LIMITS_TABS = ["accounts", "burn", "resets", "activity"] as const;
+/** The Usage Limits view's bottom tabs; Burn needs Claude, Resets and Activity need claude-switch, Works a plans folder (works.ts). */
+const LIMITS_TABS = ["accounts", "burn", "resets", "activity", "works"] as const;
 type LimitsTab = (typeof LIMITS_TABS)[number];
 const isLimitsTab = (v: unknown): v is LimitsTab => (LIMITS_TABS as readonly unknown[]).includes(v);
 
@@ -1109,6 +1110,11 @@ class LimitsView implements vscode.WebviewViewProvider {
   updateBurn(payload: BurnPayload): void {
     this.poster.post({ ...payload, type: "burn" });
   }
+
+  /** The Works tab's plans, every few seconds; posted as type "works" beside the limits "update". */
+  updateWorks(payload: WorksPayload): void {
+    this.poster.post({ ...payload, type: "works" });
+  }
 }
 
 function nonceStr(): string {
@@ -1211,6 +1217,21 @@ function limitsHtml(): string {
   .bmore { padding:3px 0; font-size:11px; color: var(--vscode-descriptionForeground); }
   .bnote { padding:8px 0 10px; font-size:10px; line-height:1.4; color: var(--vscode-descriptionForeground); }
   .bempty { padding:14px 0; color: var(--vscode-descriptionForeground); line-height:1.5; }
+  /* Works tab: per plan the title and stories done, the bar with done and left, sessions and agents, the session chips (a click opens one) and the next story. */
+  .wrow { margin:0 -12px; padding:6px 12px 7px; border-top:1px solid color-mix(in srgb, var(--vscode-editorWidget-border, rgba(127,127,127,.25)) 55%, transparent); }
+  .wl1, .wl2 { display:flex; align-items:center; gap:6px; min-width:0; }
+  .wl1 .btitle { flex:1; min-width:0; font-weight:600; }
+  .wcount { flex:none; color: var(--vscode-descriptionForeground); }
+  .wl2 { margin:4px 0 3px; }
+  .wbar { flex:1 1 auto; min-width:40px; height:4px; border-radius:2px; overflow:hidden; background: color-mix(in srgb, var(--vscode-foreground) 12%, transparent); }
+  .wpct { flex:none; white-space:nowrap; }
+  .wsess { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0 2px; }
+  .wchip { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-width:0; padding:0 6px; border-radius:9px; font-size:11px; line-height:18px; cursor:pointer; background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent); }
+  .wchip.working::before { content:''; flex:none; width:6px; height:6px; border-radius:50%; background: var(--vscode-charts-green, #89d185); }
+  .wchip:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,.2)); }
+  .wchip:focus-visible { outline:1px solid var(--vscode-focusBorder, #007fd4); outline-offset:1px; }
+  .wct { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .wn { flex:none; min-width:16px; padding:0 4px; border-radius:8px; font-size:10px; line-height:14px; text-align:center; background: var(--vscode-badge-background, rgba(127,127,127,.3)); color: var(--vscode-badge-foreground, inherit); }
   /* Collapsed card = one table row: 16px line + 1px padding top and bottom + 1px hairline = 19px, so 25-30 logins fit. */
   .card.ccard { padding:1px 0; border-top:1px solid color-mix(in srgb, var(--vscode-editorWidget-border, rgba(127,127,127,.25)) 55%, transparent); }
   .card.ccard:first-child, .lhead + .card.ccard { border-top:0; }
@@ -1582,12 +1603,36 @@ function burnTab(){
   if(p.note) h += '<div class="bnote">'+esc(p.note)+'</div>';
   return h;
 }
-// Section tabs pinned to the bottom of the view: Accounts, Burn while Claude is on, Resets and Activity from claude-switch.
+let works = null; // the Works tab's plans from the host (every 10 s)
+function worksChip(s){
+  return '<span class="wchip'+(s.working?' working':'')+'" data-open="'+esc(s.key)+'" tabindex="0" role="button" title="'+esc(s.tip)+'" data-testid="csm-works-session">'
+    + '<span class="wct">'+esc(s.title)+'</span>'+(s.agents?'<span class="wn" aria-label="'+esc(s.agents)+' agents">'+esc(s.agents)+'</span>':'')+'</span>';
+}
+function worksRow(r){
+  const ss = Array.isArray(r.sessions) ? r.sessions : [];
+  return '<div class="wrow" title="'+esc(r.tip)+'" data-testid="csm-works-row">'
+    + '<div class="wl1"><span class="btitle">'+esc(r.title)+'</span><span class="num wcount">'+esc(r.count)+'</span></div>'
+    + '<div class="wl2"><span class="wbar"><span class="bfill" style="width:'+burnPct(r.pct)+'%"></span></span><span class="num wpct">'+esc(r.progress)+'</span></div>'
+    + '<div class="bmeta">'+esc(r.meta)+'</div>'
+    + (ss.length ? '<div class="wsess">'+ss.map(worksChip).join('')+'</div>' : '')
+    + (r.next ? '<div class="bmeta">'+esc(r.next)+'</div>' : '')
+    + '</div>';
+}
+// Works tab: the headline, one entry per plan a live session works on (a session chip opens that session), and the note.
+function worksTab(){
+  const p = works, rows = Array.isArray(p.rows) ? p.rows : [];
+  let h = p.headline ? '<div class="bhead">'+esc(p.headline)+'</div>' : '';
+  h += rows.length ? rows.map(worksRow).join('') : '<div class="bempty">'+esc(p.empty)+'</div>';
+  if(p.note) h += '<div class="bnote">'+esc(p.note)+'</div>';
+  return '<div data-testid="csm-works">'+h+'</div>';
+}
+// Section tabs pinned to the bottom of the view: Accounts, Burn while Claude is on, Resets and Activity from claude-switch, Works with a plans folder.
 function tabList(){
   const t = [{ id:'accounts', label:'Accounts', n:null }];
   if(last.burnOn) t.push({ id:'burn', label:'Burn', n:null });
   if(last.resets) t.push({ id:'resets', label:'Resets', n:last.resets.total });
   if(last.switchActivity) t.push({ id:'activity', label:'Activity', n:last.switchActivity.count });
+  if(works && works.on) t.push({ id:'works', label:'Works', n:(works.rows||[]).length });
   return t;
 }
 function tabBar(tabs, cur){
@@ -1612,6 +1657,7 @@ function render(){
   if(tab==='resets') h += resetsList();
   else if(tab==='burn') h += burnTab();
   else if(tab==='activity') h += last.switchActivity.html;
+  else if(tab==='works') h += worksTab();
   else h += accountsHtml();
   if(tabs.length > 1) h += tabBar(tabs, tab);
   root.innerHTML = h;
@@ -1719,6 +1765,7 @@ window.addEventListener('message', e => {
     render();
   }
   else if(e.data && e.data.type==='burn'){ burn = e.data; render(); }
+  else if(e.data && e.data.type==='works'){ works = e.data; render(); }
 });
 setInterval(render, 1000); // keep countdowns live
 </script>
@@ -2163,6 +2210,20 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let burnShareBySession: Map<string, number> | null = null; // null until the first transcript scan finished
   let burnHogId: string | null = null;
   let lastBurnTick = 0;
+  // Works tab: the plans live sessions work on, rebuilt every WORKS_EVERY_SEC from the session rows (works.ts).
+  const WORKS_EVERY_SEC = 10;
+  const worksReader = new WorksReader();
+  let lastWorksTick = 0;
+  const workInputs = (views: readonly SessionView[]): WorkSessionInput[] =>
+    views.map((v) => ({
+      key: v.key,
+      title: v.title,
+      live: groupOf(v) !== "ended",
+      working: groupOf(v) === "working",
+      cwd: v.cwd,
+      transcriptPath: v.transcriptPath,
+      planRefs: v.planRefs,
+    }));
   /** A Burn tab click: one of BURN_WINDOWS, or a session row to open. */
   function onBurnAction(action: "open" | "window", value: string): void {
     if (action === "window") {
@@ -3720,6 +3781,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
 
     stages.safe("sessions", () => pushSessions(views, allViews));
+    if (now - lastWorksTick >= WORKS_EVERY_SEC) {
+      lastWorksTick = now;
+      const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+      stages.safe("works", () => limitsView.updateWorks(worksReader.build(workInputs(allViews), folders, Date.now())));
+    }
     pushUsagePayload(); // reports its own errors (stage "limits")
     stages.safe("remote bridge", () => remoteBridge?.onRows(allViews));
 

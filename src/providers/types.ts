@@ -79,6 +79,8 @@ export interface SessionView {
   notifType?: string;
   /** The Cockpit panel hosts the session (providers/cockpit.ts): it is focused through that panel, never through a Claude Code tab. */
   host?: "cockpit";
+  /** Plan folder names (docs/workspace/plans/<name>/) its tool calls named, oldest first (works.ts). */
+  planRefs?: string[];
 }
 
 export interface ProviderGauge {

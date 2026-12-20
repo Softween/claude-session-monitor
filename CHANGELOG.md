@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.56.2
+- **A login whose weekly is full no longer shows or counts its session.** When the all-models weekly gauge reaches 100% the 5-hour session of that login cannot be used, so its row leaves the Session cell empty and the "all" row averages Session only over the logins that can still work. Before, an exhausted login such as one at 14% session and 100% weekly pulled the pooled Session figure down.
+
 ## 2.56.1
 - **Works rows are as compact as the account table.** Each plan is one 19 px row like a collapsed account card: chevron, plan title, sessions on it (green while one works), running agents and a 34 px bar with the percent done; a click or Enter opens the row for its stories, percent done and left, sessions and agents, the session chips and the next open story, and the open rows are remembered. An "all" row sums the plans. The headline and the note paragraph are gone; the note is the column header's tooltip.
 

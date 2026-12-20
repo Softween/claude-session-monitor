@@ -200,9 +200,13 @@ export function worstGauge(gauges: HGauge[]): { label: string; pct: number } | u
   return w ? { label: w.label.replace(/\s*\((5h|7d)\)/, ""), pct: w.pct as number } : undefined;
 }
 
-/** All gauges with a percentage for the header line: session, weekly (all models), then scoped weeklies in arrival order. */
+/**
+ * All gauges with a percentage for the header line: session, weekly (all models), then scoped weeklies in arrival order.
+ * A full all-models weekly drops the session: that session cannot be used, so the row hides it and the pool row skips it.
+ */
 export function headerGauges(gauges: HGauge[]): HeaderGauge[] {
   const rank = (l: string): number => (/^Session/i.test(l) ? 0 : /^Weekly(?!\s*·)/i.test(l) ? 1 : 2);
+  const weeklyFull = gauges.some((g) => rank(g.label) === 1 && typeof g.pct === "number" && g.pct >= 100);
   const named = (g: HGauge): HeaderGauge => {
     const scoped = g.label.match(/^Weekly\s*·\s*(.+)$/i);
     const label = scoped ? scoped[1].trim() : g.label.replace(/\s*\((5h|7d)\)/, "");
@@ -210,7 +214,7 @@ export function headerGauges(gauges: HGauge[]): HeaderGauge[] {
     return { label, short: label.charAt(0).toUpperCase(), pct, hot: pct >= 90 };
   };
   return gauges
-    .filter((g) => typeof g.pct === "number")
+    .filter((g) => typeof g.pct === "number" && !(weeklyFull && rank(g.label) === 0))
     .map((g, i) => ({ g, i, r: rank(g.label) }))
     .sort((x, y) => x.r - y.r || x.i - y.i)
     .map((x) => named(x.g));

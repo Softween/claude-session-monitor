@@ -152,6 +152,15 @@ describe("card helpers", () => {
     expect(headerGauges([g("Session (5h)", 90), g("Weekly · Fable", 5)]).map((x) => [x.label, x.hot])).toEqual([["Session", true], ["Fable", false]]);
     expect(headerGauges([])).toEqual([]);
   });
+  it("header gauges drop the session once the all-models weekly is full (that session cannot be used)", () => {
+    expect(headerGauges([g("Session (5h)", 14), g("Weekly (7d)", 100), g("Weekly · Fable", 29)]).map((x) => x.label)).toEqual(["Weekly", "Fable"]);
+    expect(headerGauges([g("Session (5h)", 14), g("Weekly (7d)", 99), g("Weekly · Fable", 100)]).map((x) => x.label)).toEqual(["Session", "Weekly", "Fable"]);
+  });
+  it("pool row: a login whose weekly is full stays out of the session column", () => {
+    const card = (gs: ReturnType<typeof g>[]) => ({ provider: "claude", plan: "$125 Team Premium", hdr: { name: "x", ...headerChip({ active: false, loginNeeded: false, gauges: gs }), gauges: headerGauges(gs) } });
+    const pool = poolSummary([card([g("Session (5h)", 14), g("Weekly (7d)", 100)]), card([g("Session (5h)", 0), g("Weekly (7d)", 99)]), card([g("Session (5h)", 100), g("Weekly (7d)", 50)])], planPrice);
+    expect(pool?.gauges.find((x) => x.label === "Session")?.pct).toBe(50); // (0 + 100) / 2, the 14% of the weekly-full login left out
+  });
   it("header gauges handle Codex session and weekly", () => {
     expect(headerGauges([g("Weekly (7d)", 12), g("Session (5h)", 3)]).map((x) => x.label)).toEqual(["Session", "Weekly"]);
   });

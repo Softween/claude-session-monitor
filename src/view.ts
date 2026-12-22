@@ -195,6 +195,7 @@ export function codexPlanLabel(plan: string | null | undefined): string | null {
   const p = (plan ?? "").toLowerCase().replace(/[^a-z]/g, "");
   if (!p) return null;
   if (p === "prolite") return "$100 Pro Lite";
+  if (p === "selfservebusinessprolite") return "Business Premium"; // a Standard seat reports "team"
   if (p === "pro") return "$200 Pro";
   if (p === "plus") return "$20 Plus";
   if (p === "free") return "Free";

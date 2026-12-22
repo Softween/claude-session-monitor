@@ -1042,7 +1042,7 @@ function buildLimitsPayload(
         codexUsageCard(
           `codex:${x.home}`,
           `Codex · ${name}`,
-          (x.email ? planLabels[x.email] : undefined) ?? codexPlanLabel(x.usage?.planType) ?? null,
+          codexPlanLabel(x.usage?.planType) ?? null, // planLabels emails name Claude plans, never a Codex seat
           x.usage,
           x.health,
           x.email ?? undefined,

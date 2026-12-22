@@ -441,6 +441,7 @@ describe("plan labels", () => {
     expect(codexPlanLabel("pro")).toBe("$200 Pro");
     expect(codexPlanLabel("plus")).toBe("$20 Plus");
     expect(codexPlanLabel("business")).toBe("Business");
+    expect(codexPlanLabel("self_serve_business_prolite")).toBe("Business Premium");
     expect(codexPlanLabel("")).toBeNull();
   });
 });

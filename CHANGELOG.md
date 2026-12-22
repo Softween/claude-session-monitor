@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.56.3
+- **A Codex Business Premium seat is named on its card.** Codex reports it as `self_serve_business_prolite`, which the Usage limits view printed as one raw word; the card now says "Business Premium" (a Standard seat still says "Team").
+- **A Codex card no longer borrows a Claude plan label.** The cards of additional Codex accounts looked their label up in `planLabels` by email. Those emails name Claude accounts, so a login used for both showed the Claude plan on its Codex card. The card now shows the plan Codex itself reports.
+
 ## 2.56.2
 - **A login whose weekly is full no longer shows or counts its session.** When the all-models weekly gauge reaches 100% the 5-hour session of that login cannot be used, so its row leaves the Session cell empty and the "all" row averages Session only over the logins that can still work. Before, an exhausted login such as one at 14% session and 100% weekly pulled the pooled Session figure down.
 

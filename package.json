@@ -2,7 +2,7 @@
   "name": "claude-code-session-monitor",
   "displayName": "Agent Session Monitor: Claude + Codex",
   "description": "Monitor Claude Code and Codex sessions together: live state, attention, limits, provider-aware actions, CPU/RAM, and honest usage data.",
-  "version": "2.57.0",
+  "version": "2.57.1",
   "publisher": "softween",
   "license": "MIT",
   "icon": "icon.png",
@@ -556,7 +556,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "markdownDescription": "Run **Developer: Reload Window** on its own when the renderer process that draws this window's Claude Code tabs crashes. VS Code runs all of a window's Claude Code tabs in one process; when it runs out of memory every tab turns plain grey and stays so until the window reloads (**Developer: Reload Webviews** cannot bring them back). The monitor watches VS Code's crash reports every 10 s; a renderer crash while this window has a Claude Code tab gives a notification with a **Not now** button (asks again after 10 minutes), and 20 s later, once no tab wake or resume sweep runs (at most a minute's wait), the window reloads. The reload stops the window's sessions, which kept running behind the grey tabs; their tabs come back as they are shown, and Claude Code continues an interrupted step (`claudeCode.continueAfterReload`). Within 10 minutes of an automatic reload by any window, a crash asks first instead. User settings only."
+          "markdownDescription": "Run **Developer: Reload Window** on its own when the renderer process that draws this window's Claude Code tabs crashes. VS Code runs the Claude Code tabs of all its windows in one process; when it runs out of memory every tab turns plain grey and stays so until its window reloads (**Developer: Reload Webviews** cannot bring them back). The monitor watches VS Code's crash reports every 10 s, in a remote window those of the computer that shows it (macOS); a renderer crash while this window has a Claude Code tab gives a notification with a **Not now** button (asks again after 10 minutes), and 20 s later, once no tab wake or resume sweep runs (at most a minute's wait), the window reloads. The reload stops the window's sessions, which kept running behind the grey tabs; their tabs come back as they are shown, and Claude Code continues an interrupted step (`claudeCode.continueAfterReload`). Within 10 minutes of an automatic reload by any window, a crash asks first instead. User settings only."
         },
         "claudeSessionMonitor.idleRamWarnMb": {
           "type": "number",

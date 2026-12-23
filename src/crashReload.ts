@@ -2,12 +2,14 @@
  * crashReload.ts - reload the window when the renderer that draws its Claude
  * Code tabs dies (claudeSessionMonitor.crashReload, on by default).
  *
- * VS Code gives every Claude Code tab the same webview origin, so all of a
- * window's Claude Code tabs run in one renderer process, and each keeps its
- * page while hidden. With twenty-odd long sessions that process fills V8's
- * 4 GB pointer-compression cage and aborts (v8-oom CALL_AND_RETRY_LAST: four
- * crash reports 2026-12-03..05, 75-79 pages in one heap). Chromium then paints
- * every one of those tabs plain grey, and nothing brings them back: Developer:
+ * VS Code gives every Claude Code tab the same webview origin, so the Claude
+ * Code tabs of all its windows, remote ones included, run in one renderer
+ * process, and each keeps its page while hidden. With enough tabs that process
+ * fills the 256 MB V8 reserves for compiled code and aborts (v8-oom
+ * CALL_AND_RETRY_LAST, v8-oom-code-cage-free-size 0B, over 1 GB of the 4 GB
+ * heap cage still free: three crash reports 2026-12-23, 51-93 pages in one
+ * heap, one with the scripts of a local and of a Remote-SSH window). Chromium
+ * then paints every one of those tabs plain grey, and nothing brings them back: Developer:
  * Reload Webviews only posts new content into the dead frame. The sessions
  * keep running in the extension host; a window reload recreates the tabs, and
  * Claude Code continues an interrupted step (claudeCode.continueAfterReload).
@@ -19,6 +21,10 @@
  * reload, once no tab automation runs (at most a minute's wait). Within 10
  * minutes of an automatic reload by any window it asks instead, so a tab that
  * crashes as it loads cannot make the window reload in a loop.
+ *
+ * The renderer runs on the computer that shows the window. In a remote window
+ * this extension runs on the other one, so there it reads the reports through
+ * VS Code (vscode-local: the disk of the computer that shows the window).
  */
 import { promises as fs } from "fs";
 import * as path from "path";
@@ -107,6 +113,56 @@ export function crashpadDirs(globalStorage: string): string[] {
   return [path.join(root, "completed"), path.join(root, "pending")];
 }
 
+/** Where the crash reports are read: on this computer, or through VS Code on the one that shows a remote window. */
+export interface ReportDisk {
+  dirs(): Promise<readonly string[]>; // the Crashpad folders; [] when there are none to read
+  list(dir: string): Promise<string[]>; // [] when the folder is missing
+  read(file: string): Promise<Uint8Array>;
+}
+
+/** The part of vscode.workspace.fs a remote window reads the reports with, by path on the computer that shows it. */
+export interface LocalFs {
+  stat(path: string): Thenable<{ mtime: number }>;
+  readDirectory(path: string): Thenable<[string, unknown][]>;
+  readFile(path: string): Thenable<Uint8Array>;
+}
+
+/**
+ * The disk of the computer that shows a remote window. Nothing tells the
+ * extension the home folder there, so it takes each /Users/<name> whose
+ * Crashpad folder it may read (macOS; other homes are closed to it). A folder
+ * is listed again only once it changed: it holds thousands of reports, and the
+ * poll crosses the network.
+ */
+export function shownOnDisk(fs: LocalFs, appName: string): ReportDisk {
+  const listed = new Map<string, { mtime: number; names: string[] }>();
+  const names = async (dir: string): Promise<string[]> => (await fs.readDirectory(dir)).map(([name]) => name);
+  const userData = appName.replace(/^Visual Studio /, ""); // "Code", "Code - Insiders"
+  return {
+    async dirs() {
+      const found: string[] = [];
+      for (const user of await names("/Users").catch((): string[] => [])) {
+        const root = `/Users/${user}/Library/Application Support/${userData}/Crashpad`;
+        if (await fs.readDirectory(root).then(() => true, () => false)) found.push(`${root}/completed`, `${root}/pending`);
+      }
+      return found;
+    },
+    async list(dir) {
+      try {
+        const { mtime } = await fs.stat(dir);
+        const last = listed.get(dir);
+        if (last?.mtime === mtime) return last.names;
+        const now = await names(dir);
+        listed.set(dir, { mtime, names: now });
+        return now;
+      } catch {
+        return [];
+      }
+    },
+    read: async (file) => fs.readFile(file),
+  };
+}
+
 /** What the crash reload needs from extension.ts. */
 export interface CrashReloadDeps {
   log(msg: string): void;
@@ -115,14 +171,11 @@ export interface CrashReloadDeps {
 }
 
 /** CrashReloadDeps plus the files, the editor and the clocks; activateCrashReload fills them in. */
-export interface CrashReloaderDeps extends CrashReloadDeps {
-  dirs: readonly string[];
+export interface CrashReloaderDeps extends CrashReloadDeps, ReportDisk {
   version: string; // of the running VS Code
   enabled(): boolean;
   now(): number;
   sleep(ms: number): Promise<void>;
-  list(dir: string): Promise<string[]>; // [] when the folder is missing
-  read(file: string): Promise<Uint8Array>;
   lastAutoReload(): number; // epoch ms of the last automatic reload by any window; 0: none
   markAutoReload(ms: number): Thenable<void>;
   warn(text: string, button: string): Thenable<string | undefined>;
@@ -132,6 +185,7 @@ export interface CrashReloaderDeps extends CrashReloadDeps {
 /** The poll, the countdown and the reload. */
 export class CrashReloader {
   private readonly seen = new Set<string>();
+  private dirs: readonly string[] = [];
   private pending: string | undefined; // the crash report a reload is owed for
   private snoozedUntil = 0;
   private running = false;
@@ -142,9 +196,11 @@ export class CrashReloader {
 
   /** Takes in the reports already there (a crash before this window started is not this window's to mend), then polls. */
   async start(): Promise<void> {
-    for (const dir of this.deps.dirs) for (const name of await this.deps.list(dir)) this.seen.add(path.join(dir, name));
+    this.dirs = await this.deps.dirs();
+    for (const dir of this.dirs) for (const name of await this.deps.list(dir)) this.seen.add(path.join(dir, name));
     if (this.disposed) return;
-    this.deps.log(`crash reload: watching ${this.deps.dirs.join(", ")} (${this.seen.size} reports already there)`);
+    if (this.dirs.length === 0) return this.deps.log("crash reload: off, no folder with crash reports to read");
+    this.deps.log(`crash reload: watching ${this.dirs.join(", ")} (${this.seen.size} reports already there)`);
     this.interval = setInterval(() => void this.tick(), POLL_MS);
   }
 
@@ -170,7 +226,7 @@ export class CrashReloader {
   /** The last renderer crash among the reports that appeared since the previous look. */
   private async newCrash(): Promise<string | undefined> {
     let found: string | undefined;
-    for (const dir of this.deps.dirs) {
+    for (const dir of this.dirs) {
       for (const name of await this.deps.list(dir)) {
         const file = path.join(dir, name);
         if (this.seen.has(file) || !name.endsWith(".dmp")) continue;
@@ -225,23 +281,35 @@ export class CrashReloader {
   }
 }
 
+/** This window's crash reports: next to its own storage, or in a remote window on the computer that shows it. */
+function reportDisk(ctx: vscode.ExtensionContext): ReportDisk {
+  if (vscode.env.remoteName) {
+    const at = (p: string): vscode.Uri => vscode.Uri.from({ scheme: "vscode-local", path: p });
+    const { fs: disk } = vscode.workspace;
+    return shownOnDisk({ stat: (p) => disk.stat(at(p)), readDirectory: (p) => disk.readDirectory(at(p)), readFile: (p) => disk.readFile(at(p)) }, vscode.env.appName);
+  }
+  return {
+    dirs: async () => crashpadDirs(ctx.globalStorageUri.fsPath),
+    list: (dir) => fs.readdir(dir).catch((): string[] => []),
+    read: (file) => fs.readFile(file),
+  };
+}
+
 /** Starts the poll; it stops with the extension. */
 export function activateCrashReload(ctx: vscode.ExtensionContext, deps: CrashReloadDeps): CrashReloader {
   const reloader = new CrashReloader({
     ...deps,
-    dirs: crashpadDirs(ctx.globalStorageUri.fsPath),
+    ...reportDisk(ctx),
     version: vscode.version,
     enabled: () => vscode.workspace.getConfiguration("claudeSessionMonitor").get<boolean>("crashReload", true) !== false,
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    list: (dir) => fs.readdir(dir).catch((): string[] => []),
-    read: (file) => fs.readFile(file),
     lastAutoReload: () => ctx.globalState.get<number>(LAST_RELOAD_KEY, 0),
     markAutoReload: (ms) => ctx.globalState.update(LAST_RELOAD_KEY, ms),
     warn: (text, button) => vscode.window.showWarningMessage(text, button),
     reload: () => vscode.commands.executeCommand(RELOAD_COMMAND),
   });
-  void reloader.start();
+  void reloader.start().catch((e: unknown) => deps.log(`crash reload: not started: ${e instanceof Error ? e.message : String(e)}`));
   ctx.subscriptions.push(reloader);
   return reloader;
 }

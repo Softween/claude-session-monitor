@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.57.1
+- **A remote window whose Claude Code tabs turned grey reloads too.** VS Code draws the Claude Code tabs of all its windows in one process, so when that process crashes the tabs of every window go grey. A Remote-SSH window looked for the crash report on the computer it is connected to, where there is none, and stayed grey while the local windows came back. It now reads the reports of the computer that shows the window (macOS).
+
 ## 2.57.0
 - **Finished tabs can close by themselves.** With `continuityChannel` on, the continuity daemon can ask a window to close the tab of a session that is done. The tab goes only while you are away from the window; the tab a group is showing, a session that is not idle and a title several tabs share are left alone. The conversation stays in the session list and opens again with a click. The heartbeat now also holds when you last looked at each Claude Code tab, so the daemon can leave tabs with an unread answer open.
 

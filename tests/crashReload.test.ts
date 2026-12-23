@@ -14,7 +14,10 @@ import {
   SNOOZE_MS,
   crashpadDirs,
   isRendererCrash,
+  type LocalFs,
   readDump,
+  type ReportDisk,
+  shownOnDisk,
 } from "../src/crashReload";
 
 const VERSION = "1.148.0";
@@ -114,13 +117,13 @@ const made: CrashReloader[] = [];
 afterEach(() => made.splice(0).forEach((r) => r.dispose()));
 
 /** A reloader over an in-memory Crashpad folder, a clock that sleeps advance, and recorded notifications and reloads. */
-function harness() {
+function harness(disk?: ReportDisk) {
   const h = { files: new Map<string, Uint8Array>(), logs: [] as string[], warned: [] as string[], reloads: 0, marked: 0, clock: 50_000_000, answer: undefined as string | undefined, tabs: 3, enabled: true, busyChecks: 0, busyFor: 0 };
   const deps: CrashReloaderDeps = {
     log: (m) => h.logs.push(m),
     busy: () => ++h.busyChecks <= h.busyFor,
     claudeTabs: () => h.tabs,
-    dirs: ["/cp/completed", "/cp/pending"],
+    dirs: async () => ["/cp/completed", "/cp/pending"],
     version: VERSION,
     enabled: () => h.enabled,
     now: () => h.clock,
@@ -131,6 +134,7 @@ function harness() {
     markAutoReload: async (ms) => void (h.marked = ms),
     warn: async (_text, button) => (h.warned.push(button), h.answer),
     reload: async () => void h.reloads++,
+    ...disk,
   };
   const reloader = new CrashReloader(deps);
   made.push(reloader);
@@ -239,5 +243,69 @@ describe("CrashReloader", () => {
     h.files.set("/cp/completed/new.dmp", RENDERER_OOM);
     await reloader.tick();
     expect([h.warned, h.reloads]).toEqual([[NOT_NOW], 1]);
+  });
+});
+
+/** The Mac that shows a remote window: its files by path, a folder's mtime moving with each new file, and the calls made. */
+function shownOn(files: Map<string, Uint8Array>, closed: string[] = []) {
+  const calls: string[] = [];
+  const inside = (dir: string): string[] => [...new Set([...files.keys()].filter((f) => f.startsWith(`${dir}/`)).map((f) => f.slice(dir.length + 1).split("/")[0] ?? ""))];
+  const fs: LocalFs = {
+    stat: async (p) => (calls.push(`stat ${p}`), { mtime: inside(p).length }),
+    readDirectory: async (p) => {
+      calls.push(`list ${p}`);
+      const names = inside(p);
+      if (names.length === 0 || closed.some((c) => p.startsWith(c))) throw new Error("NoPermissions or FileNotFound");
+      return names.map((n) => [n, 1]);
+    },
+    readFile: async (p) => files.get(p) ?? Promise.reject(new Error("FileNotFound")),
+  };
+  return { fs, calls };
+}
+
+const CRASHPAD = "/Users/me/Library/Application Support/Code/Crashpad";
+
+describe("a remote window (shownOnDisk)", () => {
+  it("reloads for a crash report on the computer that shows it", async () => {
+    const files = new Map([[`${CRASHPAD}/completed/old.dmp`, RENDERER_OOM], [`${CRASHPAD}/pending/.keep`, new Uint8Array()]]);
+    const { h, reloader } = harness(shownOnDisk(shownOn(files).fs, "Visual Studio Code"));
+    await reloader.start();
+    expect(h.logs[0]).toBe(`crash reload: watching ${CRASHPAD}/completed, ${CRASHPAD}/pending (2 reports already there)`);
+    await reloader.tick();
+    expect(h.reloads).toBe(0);
+    files.set(`${CRASHPAD}/completed/new.dmp`, RENDERER_OOM);
+    await reloader.tick();
+    expect([h.warned, h.reloads]).toEqual([[NOT_NOW], 1]);
+  });
+
+  it("takes the home folder it may read, and the folder of this VS Code edition", async () => {
+    const of = (user: string, app: string): string => `/Users/${user}/Library/Application Support/${app}/Crashpad`;
+    const files = new Map([of("other", "Code"), of("me", "Code"), of("me", "Code - Insiders"), "/Users/Shared"].map((d) => [`${d}/completed/a.dmp`, RENDERER_OOM]));
+    const { fs } = shownOn(files, ["/Users/other/"]);
+    expect(await shownOnDisk(fs, "Visual Studio Code").dirs()).toEqual([`${CRASHPAD}/completed`, `${CRASHPAD}/pending`]);
+    expect(await shownOnDisk(fs, "Visual Studio Code - Insiders").dirs()).toEqual([`${of("me", "Code - Insiders")}/completed`, `${of("me", "Code - Insiders")}/pending`]);
+  });
+
+  it("lists a folder again only once it changed", async () => {
+    const files = new Map([[`${CRASHPAD}/completed/a.dmp`, RENDERER_OOM]]);
+    const { fs, calls } = shownOn(files);
+    const disk = shownOnDisk(fs, "Visual Studio Code");
+    const lists = (): number => calls.filter((c) => c.startsWith("list")).length;
+    expect(await disk.list(`${CRASHPAD}/completed`)).toEqual(["a.dmp"]);
+    expect(await disk.list(`${CRASHPAD}/completed`)).toEqual(["a.dmp"]);
+    expect(lists()).toBe(1);
+    files.set(`${CRASHPAD}/completed/b.dmp`, RENDERER_OOM);
+    expect(await disk.list(`${CRASHPAD}/completed`)).toEqual(["a.dmp", "b.dmp"]);
+    expect(lists()).toBe(2);
+  });
+
+  it("says so and polls nothing when no report folder can be read", async () => {
+    const { fs, calls } = shownOn(new Map());
+    const { h, reloader } = harness(shownOnDisk(fs, "Visual Studio Code"));
+    await reloader.start();
+    expect(h.logs).toEqual(["crash reload: off, no folder with crash reports to read"]);
+    calls.length = 0;
+    await reloader.tick();
+    expect([calls, h.reloads]).toEqual([[], 0]);
   });
 });

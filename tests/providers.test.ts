@@ -649,7 +649,7 @@ describe("extra Codex logins", () => {
     const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
     const idToken = `${b64({ alg: "none" })}.${b64({ email: "user@example.com" })}.sig`;
     fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { id_token: idToken } }));
-    expect(codexAccountEmail(home)).toBe("user@example.com");
+    expect(codexAccountEmail(home)).toBe("user@example.com"); // also from a login that states no user id
     fs.writeFileSync(path.join(home, "auth.json"), "{not json");
     expect(codexAccountEmail(home)).toBeNull();
     expect(codexAccountEmail(path.join(home, "missing"))).toBeNull();

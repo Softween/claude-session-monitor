@@ -56,6 +56,7 @@ import { ContinuityServer, continuityDir, readText, storageDir, windowKey, write
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
 import { MachineLink, type Peer } from "./machines";
 import { SessionAccounts } from "./sessionAccounts";
+import { CodexAccounts } from "./codexAccounts";
 import { OTHER_PROJECT, projectOf, readProjectRules, tabOwner } from "./projects";
 import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepCovers, sweepQueue, withOverride } from "./autoResume";
 import { submitAnswer } from "./answers";
@@ -310,7 +311,7 @@ interface SessionRow {
   title: string;
   who: string; // the start of the title that names the session: "WEBSHOP s2" ("" when it has no such tab name)
   machine: string; // the computer it runs on ("" while only one is known)
-  account: string; // short name of the Claude account it runs on ("" when unknown, or while only one is known)
+  account: string; // short name of the account it runs on ("" when unknown, or while only one is known)
   sub: string; // extra status ("" when it just restates the group)
   reset: string; // formatted limit reset ("" when none)
   tokens: string; // compact 5h tokens ("" below the 10k floor)
@@ -350,7 +351,7 @@ interface SessionsPayload {
   projects: ProjectStrip | null; // null when no project rules are set
   machines: MachineStrip | null; // null while only one computer is known
   machineNote: string; // why the other Mac's sessions are missing ("" when they are not)
-  accounts: boolean; // two or more Claude accounts are known: every row names its own
+  accounts: boolean; // two or more accounts are known: every row names its own
   health: ProviderHealth[];
   emptyMessage: string;
 }
@@ -1876,6 +1877,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let projectStrip: ProjectStrip | null = null; // set by refreshOnce, read by pushSessions
   const machineLink = new MachineLink();
   const sessionAccounts = new SessionAccounts();
+  const codexAccounts = new CodexAccounts();
   let peer: Peer | null = null; // the second Mac, read once per refresh
   let machineFilter = ctx.globalState.get<string>("machineFilter", "all"); // "all" or a computer's name, which means the same in the windows of both Macs
   let machineStrip: MachineStrip | null = null; // set by refreshOnce, read by pushSessions
@@ -3869,6 +3871,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
       if (disposed) return;
       const emails = new Map(accountsFile.accounts.map((a) => [a.id, a.email] as const));
       allViews = allViews.map((v) => (v.provider === "claude" ? { ...v, account: emails.get(recorded.get(v.sessionId) ?? v.ownerId ?? "") } : v));
+    }
+    if (codexEnabled()) {
+      const homes = [...(process.env.CODEX_HOME ? [expandHomePath(process.env.CODEX_HOME)] : []), ...codexExtras.keys()];
+      const known = await clock.wait(codexAccounts.read(allViews.filter((v) => v.provider === "codex"), homes, Date.now()));
+      if (disposed) return;
+      allViews = allViews.map((v) => (v.provider === "codex" ? { ...v, account: known.get(v.sessionId) } : v));
     }
     lastAllViews = allViews;
     peer = claudeEnabled() && !wsOnly ? await clock.wait(machineLink.read(now)) : null;

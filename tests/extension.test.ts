@@ -311,6 +311,7 @@ import { ContinuityServer, storageKey } from "../src/continuity";
 import { TabWaker } from "../src/wakeTabs";
 import { fmtClock } from "../src/closingBuckets";
 import { SessionCollector } from "../src/sessionCollector";
+import { CodexAppServerClient, mapCodexThreads } from "../src/providers/codex";
 
 beforeEach(() => {
   fs.rmSync(HOME, { recursive: true, force: true });
@@ -3700,6 +3701,23 @@ describe("sessions of a second Mac (macpair)", () => {
     expect(panel.last().accounts).toBe(true);
     expect(rowsOf(panel.last()).map((r) => r.account)).toEqual(["bob"]);
     expect(rowsOf(panel.last())[0].tip).toContain("account: bob@example.com");
+  });
+
+  it("names the ChatGPT account of a Codex session next to the Claude ones", async () => {
+    seedOwn();
+    const claims = { email: "cat@example.com", "https://api.openai.com/auth": { chatgpt_user_id: "user-cat" } };
+    const transcriptPath = `${HOME}/.codex/sessions/cx.jsonl`;
+    fs.mkdirSync(`${HOME}/.codex/sessions`, { recursive: true });
+    fs.writeFileSync(`${HOME}/.codex/auth.json`, JSON.stringify({ tokens: { id_token: `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s` } }));
+    fs.writeFileSync(transcriptPath, `${JSON.stringify({ type: "session_meta", payload: { creator_user_id: "user-cat" } })}\n`);
+    fs.writeFileSync(`${HOME}/.claude/session-monitor/accounts.json`, JSON.stringify({ v: 1, activeId: "a1", accounts: [{ id: "a1", email: "ann@example.com", lastSeenTs: 1 }] }));
+    const now = Date.now() / 1000;
+    const sessions = mapCodexThreads([{ id: "cx", createdAt: now, updatedAt: now, status: { type: "idle" }, path: transcriptPath, name: "Checkout" }], new Map(), { now, maxAgeSec: 3600, hideEndedOlderThanSec: 3600, showEnded: false });
+    vi.spyOn(CodexAppServerClient.prototype, "refresh").mockResolvedValue({ sessions, usage: null, health: { provider: "codex", state: "ready" } });
+    rec.config.set("enableCodex", true);
+    const panel = await open();
+    await vi.waitFor(() => expect(rowsOf(panel.last()).find((r) => r.id === "codex:cx")).toMatchObject({ account: "cat", tip: expect.stringContaining("account: cat@example.com") }));
+    expect(panel.last().accounts).toBe(true); // one Claude and one Codex account are two
   });
 
   it("a click on the other Mac's row names that Mac and offers its window; nothing else acts on it", async () => {

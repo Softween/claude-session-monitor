@@ -148,6 +148,10 @@ provider-qualified ids and capability flags.
 3. Codex hooks write small provider-scoped lifecycle records to
    `~/.codex/session-monitor/<id>.json`, adding exact waiting/permission and
    process signals where available.
+4. The first row of a session's own record names the ChatGPT user who created it, the
+   account Codex resumes it on. Its email comes from the `auth.json` of the Codex logins
+   on this computer (`~/.codex`, `~/.codex-*`, `codexExtraHomes`); only the user id and
+   the email are used, never a token.
 
 > **No invented Codex per-session tokens:** the Codex app-server methods used here
 > can expose account rate-limit gauges and account-level usage, but they do not

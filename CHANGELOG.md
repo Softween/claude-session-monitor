@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.60.0
+- **Codex rows name their account too.** With two or more accounts known, Claude and Codex together, a Codex session shows the ChatGPT account it runs on, with the full email in the tooltip. Codex records which user created a session and resumes it only on that account, so the name stays right when another login becomes active, also for two logins of one ChatGPT workspace. The names come from the Codex logins on the computer (`~/.codex`, `~/.codex-*` and `codexExtraHomes`). A session without that record shows none: a conversation imported from Claude Code, for example, has not run on any ChatGPT account.
+
 ## 2.59.0
 - **Every Claude row names the account it runs on.** With two or more accounts known, the list shows each session's account next to its computer, under the same short name as on the account cards, and the full email in the tooltip. It is read from what claude-switch recorded for the session, else from the session's own transcript (Claude Code 2.1.346 or later), not from the login that is active now: after a switch, sessions keep running on the account they began on. A session whose account is unknown shows none.
 

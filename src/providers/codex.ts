@@ -25,19 +25,28 @@ export function expandHomePath(p: string): string {
   return t === "~" || t.startsWith("~/") ? path.join(os.homedir(), t.slice(1)) : path.resolve(t);
 }
 
-/** The ChatGPT login email in a CODEX_HOME's auth.json (id_token claim), or null. Never returns tokens. */
-export function codexAccountEmail(home: string = path.join(os.homedir(), ".codex")): string | null {
+/** Who the ChatGPT login in a CODEX_HOME's auth.json is (id_token claims); a field it does not state is null. Never returns tokens. */
+export function codexLogin(home: string): { email: string | null; userId: string | null } {
+  const unknown = { email: null, userId: null };
   try {
     const auth: unknown = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
     const idToken = isRecord(auth) && isRecord(auth.tokens) ? auth.tokens.id_token : undefined;
-    if (typeof idToken !== "string") return null;
+    if (typeof idToken !== "string") return unknown;
     const payload = idToken.split(".")[1];
-    if (!payload) return null;
+    if (!payload) return unknown;
     const claims: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return isRecord(claims) && typeof claims.email === "string" ? claims.email : null;
+    if (!isRecord(claims)) return unknown;
+    const chatgpt = claims["https://api.openai.com/auth"];
+    const userId = isRecord(chatgpt) ? chatgpt.chatgpt_user_id : undefined;
+    return { email: typeof claims.email === "string" ? claims.email : null, userId: typeof userId === "string" ? userId : null };
   } catch {
-    return null;
+    return unknown;
   }
+}
+
+/** The ChatGPT login email in a CODEX_HOME's auth.json, or null. */
+export function codexAccountEmail(home: string = path.join(os.homedir(), ".codex")): string | null {
+  return codexLogin(home).email;
 }
 
 export interface CodexThreadStatus {

@@ -86,7 +86,7 @@ export interface SessionView {
   host?: "cockpit";
   /** Account id in the transcript's newest session-owner row (sessionAccounts.ts). */
   ownerId?: string;
-  /** Email of the Claude account it runs on; undefined when unknown. Stays on the owner's computers: a remote snapshot masks its own. */
+  /** Email of the account it runs on (sessionAccounts.ts, codexAccounts.ts); undefined when unknown. Stays on the owner's computers: a remote snapshot masks its own. */
   account?: string;
   /** The computer it runs on, when that is not this one (machines.ts): it is shown here, but only that Mac can open or stop it. */
   machine?: string;

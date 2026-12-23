@@ -11,7 +11,7 @@ function view(over: Partial<SessionView> = {}): SessionView {
   return {
     key: "claude:a1", provider: "claude", sessionId: "a1", title: "WEBSHOP s1 - checkout", bucket: "attention", sub: "your turn", detail: "4m",
     tooltip: "WEBSHOP s1 - checkout\nid: a1", capabilities: defaultCapabilities("claude", { kill: true, transcript: true }), lastActivityMs: (NOW - 60) * 1000,
-    stale: false, matchLabels: ["WEBSHOP s1 - checkout"], pid: 42, transcriptPath: "/t/a1.jsonl", model: "claude-opus-5-6", project: "webshop",
+    stale: false, matchLabels: ["WEBSHOP s1 - checkout"], pid: 42, transcriptPath: "/t/a1.jsonl", model: "claude-opus-5-6", project: "webshop", account: "ann@example.com",
     closing: { kind: "pending", text: "Kapatma: CI" }, closingTiming: { dueMs: (NOW + 600) * 1000, overdue: false }, ...over,
   };
 }
@@ -24,7 +24,7 @@ describe("parsePeer", () => {
     expect(p).toMatchObject({ own: "rack", other: "desk", note: "" });
     expect(p.views).toHaveLength(1); // the same session in `sessions` is not a second row
     expect(p.views[0]).toMatchObject({
-      key: "claude:a1", title: "WEBSHOP s1 - checkout", machine: "desk", bucket: "attention", model: "claude-opus-5-6", project: "webshop",
+      key: "claude:a1", title: "WEBSHOP s1 - checkout", machine: "desk", bucket: "attention", model: "claude-opus-5-6", project: "webshop", account: "ann@example.com",
       closing: { kind: "pending" }, closingTiming: { dueMs: (NOW + 600) * 1000, overdue: false },
       capabilities: { focus: false, transcript: false, resume: false, kill: false, bulkInput: false },
     });

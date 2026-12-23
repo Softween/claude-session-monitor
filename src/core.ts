@@ -70,6 +70,7 @@ export interface TxInfo {
   title?: string;
   customTitle?: string; // the tab label set by /rename or `relay title` (custom-title record)
   lastPrompt?: string;
+  ownerId?: string; // account id of the newest session-owner row (Claude Code 2.1.346+)
   entrypoint?: string;
   convTs: number; // epoch seconds of newest user/assistant line
   convKind: ConvKind;
@@ -482,6 +483,10 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
       info.customTitle = obj.customTitle.trim();
       continue;
     }
+    if (type === "session-owner" && typeof obj.accountUuid === "string" && obj.accountUuid) {
+      info.ownerId = obj.accountUuid;
+      continue;
+    }
     if (type === "last-prompt" && typeof obj.lastPrompt === "string" && obj.lastPrompt.trim()) {
       info.lastPrompt = obj.lastPrompt.trim();
       continue;
@@ -678,6 +683,7 @@ export function parseTranscriptTail(file: string, prev?: TxInfo, known?: fs.Stat
     }
     // Claude Code re-appends custom-title often; carry it over a window that missed it.
     if (!info.customTitle && prev?.customTitle) info.customTitle = prev.customTitle;
+    if (!info.ownerId && prev?.ownerId) info.ownerId = prev.ownerId;
   }
   if (parsed.tail) tails.set(parsed.info, parsed.tail);
   return parsed.info;
@@ -918,6 +924,7 @@ function resolve(
     lastPrompt: prompt,
     matchLabels,
     ...(aiTitle ? { aiTitle } : {}),
+    ...(tx?.ownerId ? { ownerId: tx.ownerId } : {}),
     ...(tx?.askPending ? { askPending: true } : {}),
     ...(hook?.event === "Notification" && hookTs >= convTs && hook.notif_type ? { notifType: hook.notif_type } : {}),
   };

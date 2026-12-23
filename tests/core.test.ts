@@ -501,6 +501,16 @@ describe("collectSessions", () => {
     expect(v?.matchLabels).toEqual(["AI Title", "hook prompt text", "last prompt text"]);
   });
 
+  it("reads the account a session is bound to from its newest session-owner row", () => {
+    const p = writeTranscript("owner.jsonl", [
+      { type: "session-owner", accountUuid: "first", sessionId: "owner" },
+      { type: "user", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "q" }] }, timestamp: iso(NOW - 8) },
+      { type: "session-owner", accountUuid: "second", sessionId: "owner" },
+      { type: "session-owner", accountUuid: 7 },
+    ]);
+    expect(run([{ session_id: "owner", state: "idle", ts: NOW - 5, cwd: "/repo", transcript_path: p }], []).find((x) => x.sessionId === "owner")?.ownerId).toBe("second");
+  });
+
   it("shows a session under its tab name (relay title, /rename), with the AI title in the tooltip and still matched", () => {
     const p = writeTranscript("renamed.jsonl", [
       { type: "custom-title", customTitle: "GLOSSGO s1 - fundeep profil", sessionId: "renamed" },

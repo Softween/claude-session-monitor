@@ -3690,6 +3690,18 @@ describe("sessions of a second Mac (macpair)", () => {
     await vi.waitFor(() => expect(JSON.parse(fs.readFileSync(ROWS, "utf8")).rows.map((r: any) => r.key)).toEqual(["claude:own"]));
   });
 
+  it("names the account each session runs on: the recorded one, not the active login", async () => {
+    seedOwn();
+    const accounts = [{ id: "11111111-1111-4111-8111-111111111111", email: "ann@example.com", lastSeenTs: 2 }, { id: "22222222-2222-4222-8222-222222222222", email: "bob@example.com", lastSeenTs: 1 }];
+    fs.writeFileSync(`${HOME}/.claude/session-monitor/accounts.json`, JSON.stringify({ v: 1, activeId: accounts[0].id, accounts }));
+    fs.mkdirSync(`${HOME}/.claude/state/owner-auth/home`, { recursive: true });
+    fs.writeFileSync(`${HOME}/.claude/state/owner-auth/home/own.json`, JSON.stringify({ accountUuid: accounts[1].id, at: 1 }));
+    const panel = await open();
+    expect(panel.last().accounts).toBe(true);
+    expect(rowsOf(panel.last()).map((r) => r.account)).toEqual(["bob"]);
+    expect(rowsOf(panel.last())[0].tip).toContain("account: bob@example.com");
+  });
+
   it("a click on the other Mac's row names that Mac and offers its window; nothing else acts on it", async () => {
     seedPeer();
     const info = vi.spyOn(vscodeWindow, "showInformationMessage").mockResolvedValue(undefined);

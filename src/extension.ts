@@ -55,6 +55,7 @@ import { WindowIdle } from "./windowIdle";
 import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
 import { MachineLink, type Peer } from "./machines";
+import { SessionAccounts } from "./sessionAccounts";
 import { OTHER_PROJECT, projectOf, readProjectRules, tabOwner } from "./projects";
 import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepCovers, sweepQueue, withOverride } from "./autoResume";
 import { submitAnswer } from "./answers";
@@ -309,6 +310,7 @@ interface SessionRow {
   title: string;
   who: string; // the start of the title that names the session: "WEBSHOP s2" ("" when it has no such tab name)
   machine: string; // the computer it runs on ("" while only one is known)
+  account: string; // short name of the Claude account it runs on ("" when unknown, or while only one is known)
   sub: string; // extra status ("" when it just restates the group)
   reset: string; // formatted limit reset ("" when none)
   tokens: string; // compact 5h tokens ("" below the 10k floor)
@@ -348,6 +350,7 @@ interface SessionsPayload {
   projects: ProjectStrip | null; // null when no project rules are set
   machines: MachineStrip | null; // null while only one computer is known
   machineNote: string; // why the other Mac's sessions are missing ("" when they are not)
+  accounts: boolean; // two or more Claude accounts are known: every row names its own
   health: ProviderHealth[];
   emptyMessage: string;
 }
@@ -428,10 +431,11 @@ function sessionsHtml(): string {
      Kept to one line so the list stays short; the usage view below is the main event. */
   .row { position:relative; display:grid; grid-template-columns: 14px minmax(0,1fr) auto auto;
     column-gap:8px; align-items:center; padding:3px 12px 4px; cursor:pointer; }
-  .row.multi { grid-template-columns: 14px minmax(0,1fr) auto auto auto; }
+  .row.multi { grid-template-columns: 14px minmax(0,1fr) auto auto auto auto; }
   .row.multi .right { min-width:24px; justify-content:flex-end; } /* the computer names line up */
   .mac { grid-row:1; min-width:54px; padding:0 5px; border:1px solid var(--vscode-widget-border, rgba(127,127,127,.35)); border-radius:3px;
     font-size:10px; line-height:15px; text-align:center; white-space:nowrap; color: var(--vscode-descriptionForeground); }
+  .acct { grid-row:1; max-width:88px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; color: var(--vscode-descriptionForeground); }
   .mac.away { color: var(--vscode-charts-orange, #d18616); border-color: currentColor; }
   .row:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,.12)); }
   .row:focus { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: -1px; }
@@ -535,12 +539,13 @@ function rowHtml(r, gkey){
             : (r.canResume?'<button class="act" data-act="resume" title="Resume in terminal" aria-label="Resume in terminal">↻</button>':'')));
   const away = !!r.machine && !!last.machines && r.machine !== last.machines.names[0];
   const who = r.who ? '<span class="ptag"'+(r.projectIdx>=0?' style="--pc:'+PCOLOR[r.projectIdx % PCOLOR.length]+'"':'')+'>'+esc(r.who)+'</span>' : '';
-  return '<div class="row'+(r.ended?' ended':'')+(r.machine?' multi':'')+'" role="row" tabindex="0" data-id="'+esc(r.id)+'" title="'+esc(r.tip)+'">'
+  return '<div class="row'+(r.ended?' ended':'')+(r.machine||last.accounts?' multi':'')+'" role="row" tabindex="0" data-id="'+esc(r.id)+'" title="'+esc(r.tip)+'">'
     + (r.closing
         ? '<span class="mark'+(r.late?' late':'')+'" role="img" aria-label="'+(r.late?esc(r.late):MARK_LABEL[r.closing])+'" title="'+esc((r.late?r.late+' · ':'')+MARK[r.closing]+' '+r.closingText)+'">'+MARK[r.closing]+'</span>'
         : '<span class="dot'+(r.stale?' stale':'')+'" style="background:'+GCOLOR[gkey]+'"></span>')
     + '<span class="title">'+who+esc(r.title.slice(r.who.length))+(meta?' <span class="meta">· '+meta+'</span>':'')+'</span>'
     + '<span class="tok num">'+(r.tokens ? '<b>'+esc(r.tokens)+'</b>'+(r.share>=1?' · '+r.share+'%':'') : '')+'</span>'
+    + (last.accounts?'<span class="acct" data-testid="csm-row-account">'+esc(r.account)+'</span>':'')
     + (r.machine?'<span class="mac'+(away?' away':'')+'" data-testid="csm-row-machine">'+esc(r.machine)+'</span>':'')
     + '<span class="right"><span class="num age" data-last="'+r.lastMs+'">'+fmtAge(r.lastMs)+'</span><span class="acts">'+acts+'</span></span>'
     + (r.tokens?'<i class="tokbar'+(r.hog?' hog':'')+'" style="width:calc((100% - 24px) * '+Math.min(100,Math.max(2,r.share))/100+')"></i>':'')
@@ -1870,6 +1875,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let projectFilter = ctx.globalState.get<string>("projectFilter", "all");
   let projectStrip: ProjectStrip | null = null; // set by refreshOnce, read by pushSessions
   const machineLink = new MachineLink();
+  const sessionAccounts = new SessionAccounts();
   let peer: Peer | null = null; // the second Mac, read once per refresh
   let machineFilter = ctx.globalState.get<string>("machineFilter", "all"); // "all" or a computer's name, which means the same in the windows of both Macs
   let machineStrip: MachineStrip | null = null; // set by refreshOnce, read by pushSessions
@@ -3558,6 +3564,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           return { provider: "claude", state: notice ? ("degraded" as const) : ("ready" as const), message: notice, updatedAt: Date.now() / 1000 };
         }),
         peer?.note ?? "",
+        accountsFile.accounts.map((a) => a.email),
         views.length
           ? ""
           : enabledProviders().length === 0
@@ -3856,6 +3863,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
         ...v,
         project: projectOf(projectRules, { cwd: v.cwd, title: v.title, prompt: v.lastPrompt, refs: v.toolRefs }),
       }));
+    }
+    if (claudeEnabled()) {
+      const recorded = await clock.wait(sessionAccounts.read(allViews.filter((v) => v.provider === "claude").map((v) => v.sessionId), Date.now()));
+      if (disposed) return;
+      const emails = new Map(accountsFile.accounts.map((a) => [a.id, a.email] as const));
+      allViews = allViews.map((v) => (v.provider === "claude" ? { ...v, account: emails.get(recorded.get(v.sessionId) ?? v.ownerId ?? "") } : v));
     }
     lastAllViews = allViews;
     peer = claudeEnabled() && !wsOnly ? await clock.wait(machineLink.read(now)) : null;
@@ -5391,6 +5404,7 @@ function buildSessionsPayload(
   providerFilter: AgentProvider | "all",
   health: ProviderHealth[],
   machineNote: string,
+  accountEmails: readonly string[],
   emptyMessage: string,
   burnShare: ReadonlyMap<string, number> | null = null,
   projects: ProjectStrip | null = null,
@@ -5398,6 +5412,9 @@ function buildSessionsPayload(
   watch: ReadonlyMap<string, WatchEntry> | null = null,
 ): SessionsPayload {
   const nowSec = Date.now() / 1000;
+  const emails = [...new Set([...accountEmails, ...views.flatMap((v) => (v.account ? [v.account] : []))])]; // the other Mac may know accounts this one does not
+  const names = displayNames(emails); // as on the account cards
+  const accountName = new Map(emails.length > 1 ? emails.map((e, i) => [e, names[i]] as const) : []);
   const grouped = new Map<GroupKey, SessionRow[]>();
   let totalCpu = 0;
   let totalRss = 0;
@@ -5436,6 +5453,7 @@ function buildSessionsPayload(
       title: v.title,
       who: tabOwner(v.title),
       machine: machines ? (v.machine ?? machines.names[0]) : "",
+      account: accountName.get(v.account ?? "") ?? "",
       sub: isRedundantSub(v.sub) ? "" : v.sub,
       reset: v.resetText ? formatReset(v.resetText, nowSec) : "",
       tokens: tok >= 10_000 ? fmtTokensCompact(tok) : "",
@@ -5459,7 +5477,7 @@ function buildSessionsPayload(
       canTranscript: v.capabilities.transcript,
       canKill: v.capabilities.kill,
       canResume: v.capabilities.resume,
-      tip: v.tooltip + resTip + tokTip,
+      tip: v.tooltip + (v.account ? `\naccount: ${v.account}` : "") + resTip + tokTip,
     };
     const arr = grouped.get(g) ?? [];
     arr.push(row);
@@ -5488,6 +5506,7 @@ function buildSessionsPayload(
     projects,
     machines,
     machineNote,
+    accounts: accountName.size > 0,
     health,
     emptyMessage,
   };

@@ -24,14 +24,14 @@ function mount() {
   };
 }
 const row = (over: object = {}) => ({
-  id: "claude:a1", provider: "claude", providerLabel: "Claude", title: "WEBSHOP s1 - checkout <b>", who: "WEBSHOP s1", machine: "rack", sub: "", reset: "", tokens: "", share: 0,
+  id: "claude:a1", provider: "claude", providerLabel: "Claude", title: "WEBSHOP s1 - checkout <b>", who: "WEBSHOP s1", machine: "rack", account: "ann", sub: "", reset: "", tokens: "", share: 0,
   hog: false, model: "Opus 5.6", effort: "", lastMs: 0, dir: "shop", project: "webshop", projectIdx: 0, cpu: null, rssMb: null, cpuHog: false, stale: false,
   closing: "", closingText: "", due: "", late: "", watch: "", ended: false, canTranscript: false, canKill: false, canResume: false, tip: "", ...over,
 });
 const payload = (rows: object[], over: object = {}) => ({
   type: "update", groups: [{ key: "working", label: "Working", count: rows.length, rows }], totalCpu: 12, totalRss: null, effort: "", filter: "",
   providerCounts: { all: 2, claude: 2, codex: 0 }, providerFilter: "all", projects: { names: ["webshop"], counts: { webshop: 2 }, filter: "all" },
-  machines: { names: ["rack", "desk"], counts: { rack: 1, desk: 1 }, filter: "all" }, machineNote: "", health: [{ provider: "claude", state: "ready" }], emptyMessage: "", ...over,
+  machines: { names: ["rack", "desk"], counts: { rack: 1, desk: 1 }, filter: "all" }, machineNote: "", accounts: true, health: [{ provider: "claude", state: "ready" }], emptyMessage: "", ...over,
 });
 
 describe("Sessions webview", () => {
@@ -42,6 +42,7 @@ describe("Sessions webview", () => {
     expect(html).toContain('>WEBSHOP s1</span> - checkout &lt;b&gt;'); // the name in the project color, then the topic, escaped
     expect(html).toContain('<span class="mac" data-testid="csm-row-machine">rack</span>');
     expect(html).toContain('<span class="mac away" data-testid="csm-row-machine">desk</span>');
+    expect(html).toContain('data-testid="csm-row-account">ann</span>');
     expect(html).toContain('data-machine="all" aria-pressed="true">All Macs 2<');
     expect(html).toContain("rack CPU 12%");
     expect(html).not.toContain(">webshop</span>"); // the name says it already
@@ -56,11 +57,12 @@ describe("Sessions webview", () => {
     expect(h.posted).toEqual([{ type: "filterMachine", id: "desk" }, { type: "filterProject", id: "webshop" }, { type: "filterProvider", id: "claude" }]);
   });
 
-  it("looks as before with one computer: no strip, no badge", () => {
+  it("looks as before with one computer and one account: no strip, no badge", () => {
     const h = mount();
-    h.send(payload([row({ machine: "", who: "", title: "Checkout" })], { machines: null }));
+    h.send(payload([row({ machine: "", who: "", title: "Checkout" })], { machines: null, accounts: false }));
     expect(h.root.innerHTML).not.toContain("csm-machine-filter");
     expect(h.root.innerHTML).not.toContain("csm-row-machine");
+    expect(h.root.innerHTML).not.toContain("csm-row-account");
     expect(h.root.innerHTML).toContain(">webshop</span>");
     expect(h.root.innerHTML).toContain(">CPU 12%");
   });

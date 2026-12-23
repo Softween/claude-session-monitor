@@ -3637,3 +3637,75 @@ describe("a window that closes during a refresh", () => {
     expect(watchRec.writes.filter((w) => !w.endsWith("/csm-debug.log"))).toEqual([]);
   });
 });
+
+describe("sessions of a second Mac (macpair)", () => {
+  const PEER = `${HOME}/.claude/state/macpair/peer.json`;
+  const ROWS = `${HOME}/.claude/session-monitor/panel/rows.json`;
+  function seedOwn(): void {
+    const now = Date.now() / 1000;
+    const iso = (s: number) => new Date(s * 1000).toISOString();
+    fs.mkdirSync(`${HOME}/.claude/projects/-repo`, { recursive: true });
+    fs.mkdirSync(`${HOME}/.claude/session-monitor`, { recursive: true });
+    const tx = `${HOME}/.claude/projects/-repo/own.jsonl`;
+    const lines = [
+      { type: "custom-title", customTitle: "WEBSHOP s2 - checkout", sessionId: "own" },
+      { type: "user", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "go" }] }, timestamp: iso(now - 40) },
+      { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" }, timestamp: iso(now - 30) },
+    ];
+    fs.writeFileSync(tx, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    fs.writeFileSync(`${HOME}/.claude/session-monitor/own.json`, JSON.stringify({ session_id: "own", provider: "claude", state: "idle", ts: now - 35, cwd: "/repo", transcript_path: tx }));
+  }
+  function seedPeer(): void {
+    fs.mkdirSync(`${HOME}/.claude/state/macpair`, { recursive: true });
+    const sessions = [{ sid: "far", name: "GARDEN s1 - watering", status: "busy", cwd: "/repo", intent: "" }];
+    fs.writeFileSync(PEER, JSON.stringify({ v: 2, machine: "main", label: "desk", other_label: "rack", ts: Date.now() / 1000, sessions }));
+  }
+  async function open() {
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    const posted: any[] = [];
+    let send: (m: unknown) => void = () => undefined;
+    rec.webviews.find((w) => w.id === "claudeSessionMonitor.view")!.p.resolveWebviewView(
+      webviewView({ options: {}, html: "", onDidReceiveMessage: (fn: (m: unknown) => void) => { send = fn; return { dispose() {} }; }, postMessage: (m: any) => { posted.push(m); } }),
+    );
+    const refresh = () => rec.commands.get("claudeSessionMonitor.refresh")!();
+    await refresh();
+    return { last: () => posted[posted.length - 1], send, refresh };
+  }
+  const rowsOf = (p: any): any[] => p.groups.flatMap((g: any) => g.rows);
+
+  it("lists both Macs' sessions with their computer and project, filters by computer, and hands its own rows over", async () => {
+    rec.config.set("projects", [{ name: "webshop", patterns: ["webshop"] }]);
+    seedOwn();
+    seedPeer();
+    const panel = await open();
+    expect(rowsOf(panel.last()).map((r) => [r.who, r.machine, r.project]).sort()).toEqual([["GARDEN s1", "desk", "garden"], ["WEBSHOP s2", "rack", "webshop"]]);
+    expect(panel.last().machines).toEqual({ names: ["rack", "desk"], counts: { rack: 1, desk: 1 }, filter: "all" });
+    expect(panel.last().projects.names).toEqual(["webshop", "garden"]);
+    expect(panel.last().providerCounts.all).toBe(2);
+
+    panel.send({ type: "filterMachine", id: "desk" });
+    await vi.waitFor(() => expect(rowsOf(panel.last()).map((r) => r.id)).toEqual(["claude:far"]));
+
+    await vi.waitFor(() => expect(JSON.parse(fs.readFileSync(ROWS, "utf8")).rows.map((r: any) => r.key)).toEqual(["claude:own"]));
+  });
+
+  it("a click on the other Mac's row names that Mac and offers its window; nothing else acts on it", async () => {
+    seedPeer();
+    const info = vi.spyOn(vscodeWindow, "showInformationMessage").mockResolvedValue(undefined);
+    const panel = await open();
+    panel.send({ type: "open", id: "claude:far" });
+    panel.send({ type: "kill", id: "claude:far" });
+    const shown = info.mock.calls.map((c) => c[0]);
+    info.mockRestore();
+    expect(shown).toEqual(['"GARDEN s1 - watering" runs on desk, in the VS Code window of that Mac.']);
+  });
+
+  it("without macpair the payload has no computers and no rows are written", async () => {
+    seedOwn();
+    const panel = await open();
+    expect(panel.last().machines).toBeNull();
+    expect(rowsOf(panel.last()).map((r) => r.machine)).toEqual([""]);
+    expect(fs.existsSync(ROWS)).toBe(false);
+  });
+});

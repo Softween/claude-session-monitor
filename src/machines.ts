@@ -1,0 +1,165 @@
+/**
+ * machines.ts - the sessions of a second Mac in the Agent Sessions list. macpair
+ * (a separate tool that links two Macs) keeps the other Mac's last snapshot in
+ * PEER_FILE: its live Claude sessions and, under "panel", the rows the monitor
+ * there shows. For that every window writes its own rows to ROWS_FILE, which
+ * macpair carries over. Without PEER_FILE the list stays that of one computer
+ * and nothing is written. No vscode import.
+ */
+import * as fs from "fs";
+import * as path from "path";
+import { fmtClock } from "./closingBuckets";
+import { HOME, MONITOR_DIR } from "./core";
+import { defaultCapabilities, sessionKey, type SessionBucket, type SessionView } from "./providers/types";
+
+export const PEER_FILE = path.join(HOME, ".claude", "state", "macpair", "peer.json");
+export const ROWS_FILE = path.join(MONITOR_DIR, "panel", "rows.json"); // a folder of its own: files beside the hook records are read as sessions
+export const ROWS_VERSION = 1;
+
+const FRESH_SEC = 120; // macpair sends a snapshot every 15 s
+const GONE_SEC = 24 * 3600; // a Mac silent for a day is no longer part of the list
+const WRITE_EVERY_MS = 10_000;
+
+/** What a row needs on the other Mac; the process, the transcript and the tab stay here. */
+const SHARED = [
+  "key", "provider", "sessionId", "title", "bucket", "sub", "tooltip", "lastActivityMs", "stale",
+  "resetText", "closing", "closingTiming", "model", "effort", "cwd", "cwdLabel", "project",
+] as const;
+export type SharedRow = Pick<SessionView, (typeof SHARED)[number]>;
+
+export function sharedRow(v: SessionView): SharedRow {
+  return Object.fromEntries(SHARED.filter((k) => v[k] !== undefined).map((k) => [k, v[k]])) as unknown as SharedRow;
+}
+
+export interface Peer {
+  own: string; // the name of this Mac
+  other: string;
+  views: SessionView[]; // the other Mac's sessions, each with `machine` set
+  note: string; // why there are none ("" while the link works)
+}
+
+type Raw = Record<string, unknown>;
+const BUCKETS: ReadonlySet<unknown> = new Set<SessionBucket>(["limited", "attention", "working", "ended", "unknown"]);
+const CLOSINGS: ReadonlySet<unknown> = new Set(["done", "pending", "blocked"]);
+const isObject = (x: unknown): x is Raw => !!x && typeof x === "object" && !Array.isArray(x);
+const str = (x: unknown): string | undefined => (typeof x === "string" && x.trim() ? x : undefined);
+const num = (x: unknown): number | undefined => (typeof x === "number" && Number.isFinite(x) ? x : undefined);
+const NO_ACTIONS = { focus: false, transcript: false, resume: false, kill: false, bulkInput: false };
+
+/** A row the other Mac's monitor wrote; undefined when a field it cannot do without is missing. */
+function fromRow(r: unknown, machine: string): SessionView | undefined {
+  if (!isObject(r) || (r.provider !== "claude" && r.provider !== "codex") || !BUCKETS.has(r.bucket)) return undefined;
+  const sessionId = str(r.sessionId);
+  const title = str(r.title);
+  if (!sessionId || !title) return undefined;
+  const closing = isObject(r.closing) && CLOSINGS.has(r.closing.kind) && typeof r.closing.text === "string" ? r.closing : undefined;
+  const timing = closing && isObject(r.closingTiming) ? r.closingTiming : undefined;
+  return {
+    key: sessionKey(r.provider, sessionId),
+    provider: r.provider,
+    sessionId,
+    title,
+    bucket: r.bucket as SessionBucket,
+    sub: str(r.sub) ?? "unknown",
+    detail: "",
+    tooltip: `${str(r.tooltip) ?? title}\ncomputer: ${machine}`,
+    capabilities: defaultCapabilities(r.provider, NO_ACTIONS),
+    lastActivityMs: num(r.lastActivityMs) ?? 0,
+    stale: r.stale === true,
+    resetText: str(r.resetText),
+    closing: closing as unknown as SessionView["closing"],
+    closingTiming: timing ? { dueMs: num(timing.dueMs) ?? null, overdue: timing.overdue === true } : undefined,
+    model: str(r.model),
+    effort: str(r.effort),
+    cwd: str(r.cwd),
+    cwdLabel: str(r.cwdLabel),
+    project: str(r.project),
+    matchLabels: [],
+    machine,
+  };
+}
+
+/** Claude Code's own session states, as the monitor's groups. */
+const STATES: Record<string, { bucket: SessionBucket; sub: string }> = {
+  busy: { bucket: "working", sub: "working" },
+  idle: { bucket: "attention", sub: "your turn" },
+  waiting: { bucket: "attention", sub: "waiting for you" },
+};
+
+/** A session macpair itself lists: known by name, state and folder only (no monitor window wrote its row). */
+function fromSession(s: unknown, machine: string): SessionView | undefined {
+  if (!isObject(s) || !str(s.sid)) return undefined;
+  const cwd = str(s.cwd);
+  const { bucket, sub } = STATES[String(s.status)] ?? { bucket: "unknown", sub: "unknown" };
+  const title = str(s.name) ?? `session ${String(s.sid).slice(0, 8)}`;
+  const tooltip = [title, "provider: Claude", `status: ${sub}`, str(s.intent) ? `last prompt: ${s.intent}` : "", cwd ? `cwd: ${cwd}` : "", `id: ${s.sid}`];
+  return fromRow(
+    {
+      provider: "claude",
+      sessionId: s.sid,
+      title,
+      sub,
+      bucket,
+      tooltip: tooltip.filter(Boolean).join("\n"),
+      cwd,
+      cwdLabel: cwd && path.basename(cwd),
+    },
+    machine,
+  );
+}
+
+/** The other Mac as macpair last saw it; null without macpair, or when that Mac was silent for a day. */
+export function parsePeer(text: string, nowSec: number): Peer | null {
+  let snap: unknown;
+  try {
+    snap = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const ts = isObject(snap) ? num(snap.ts) : undefined;
+  if (!isObject(snap) || ts === undefined || !Array.isArray(snap.sessions) || nowSec - ts > GONE_SEC) return null;
+  const other = str(snap.label) ?? str(snap.machine) ?? "other Mac";
+  const own = str(snap.other_label) ?? "this Mac";
+  if (nowSec - ts > FRESH_SEC) return { own, other, views: [], note: `${other}: no data since ${fmtClock(ts * 1000)}, macpair has no connection` };
+
+  const panel = isObject(snap.panel) && snap.panel.v === ROWS_VERSION && Array.isArray(snap.panel.rows) ? snap.panel.rows : [];
+  const rows = panel.map((r) => fromRow(r, other)).filter((v): v is SessionView => !!v);
+  const listed = new Set(rows.map((v) => v.key));
+  const rest = snap.sessions.map((s) => fromSession(s, other)).filter((v): v is SessionView => !!v && !listed.has(v.key));
+  return { own, other, views: [...rows, ...rest], note: "" };
+}
+
+/** Reads the peer snapshot and writes this window's rows, both off the main thread. */
+export class MachineLink {
+  private writtenMs = 0;
+  private writing = false;
+
+  constructor(
+    private readonly peerFile = PEER_FILE,
+    private readonly rowsFile = ROWS_FILE,
+  ) {}
+
+  async read(nowSec: number): Promise<Peer | null> {
+    const text = await fs.promises.readFile(this.peerFile, "utf8").catch(() => "");
+    return text ? parsePeer(text, nowSec) : null;
+  }
+
+  /** The rows for the other Mac, at most every 10 s. Ended sessions stay out: they are history, not work. */
+  async write(views: readonly SessionView[], nowMs: number): Promise<void> {
+    if (this.writing || nowMs - this.writtenMs < WRITE_EVERY_MS) return;
+    this.writing = true;
+    const tmp = `${this.rowsFile}.${process.pid}.tmp`;
+    try {
+      const rows = views.filter((v) => v.bucket !== "ended" && !v.machine).map(sharedRow);
+      await fs.promises.mkdir(path.dirname(this.rowsFile), { recursive: true, mode: 0o700 });
+      await fs.promises.writeFile(tmp, JSON.stringify({ v: ROWS_VERSION, ts: nowMs / 1000, rows }), { mode: 0o600 });
+      await fs.promises.rename(tmp, this.rowsFile);
+      this.writtenMs = nowMs;
+    } catch (e) {
+      await fs.promises.rm(tmp, { force: true }).catch(() => undefined);
+      throw e;
+    } finally {
+      this.writing = false;
+    }
+  }
+}

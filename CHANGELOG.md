@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.58.0
+- **The list shows who works on what, and on which computer.** With macpair linking two Macs, the sessions of the other Mac join the list with their state, closing marker, model and age. Every row names its computer, and a filter strip shows one Mac or both. A click on a session of the other Mac offers to switch to its window; it cannot be stopped or resumed from here. When the link is down the panel says since when, instead of showing old rows. Without macpair nothing changes.
+- **A session is listed under its tab name.** A tab renamed with `/rename` kept Claude's own title in the list, or "session 1a2b3c4d" when it had none. The row now shows the tab name; Claude's title and the last prompt are in the tooltip.
+- **The project comes from the tab name when it states one.** For a name like "WEBSHOP s2 - checkout" the project was guessed from the files the session touched, which could name another project. The name now decides, and a project without a rule in `claudeSessionMonitor.projects` gets its own filter.
+
 ## 2.57.1
 - **A remote window whose Claude Code tabs turned grey reloads too.** VS Code draws the Claude Code tabs of all its windows in one process, so when that process crashes the tabs of every window go grey. A Remote-SSH window looked for the crash report on the computer it is connected to, where there is none, and stayed grey while the local windows came back. It now reads the reports of the computer that shows the window (macOS).
 

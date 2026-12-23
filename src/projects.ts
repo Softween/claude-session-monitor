@@ -1,8 +1,9 @@
 /**
  * Project tags for the Agent Sessions list. Most sessions share one workspace
  * folder, so the cwd alone rarely tells which project a session works on.
- * Each session is tagged with the first configured project whose pattern
- * matches, looked up in order:
+ * A session whose tab name says it ("WEBSHOP s2 - checkout") belongs to that
+ * project, configured or not. Any other session is tagged with the first
+ * configured project whose pattern matches, looked up in order:
  *   1. the cwd,
  *   2. the session title (only when it names exactly one project),
  *   3. the paths and commands of its recent tool calls (most hits wins,
@@ -41,6 +42,18 @@ export function readProjectRules(raw: unknown): ProjectRule[] {
     if (name && name !== OTHER_PROJECT && patterns.length && !rules.some((x) => x.name === name)) rules.push({ name, patterns });
   }
   return rules;
+}
+
+const TAB_NAME = /^(\p{Lu}[\p{Lu}\p{N} .&-]{0,23}?) s\d+(?= - \S)/u; // capitals only: "Fix the s3 - upload bug" is an ordinary title
+
+/** The project and place a tab name starts with: "WEBSHOP s2 - checkout" -> "WEBSHOP s2" ("" for any other title). */
+export function tabOwner(title: string | undefined): string {
+  return TAB_NAME.exec(title ?? "")?.[0] ?? "";
+}
+
+/** The project in a tab name, lowercased like the rules' names ("İ" as "i", without the dot toLowerCase would add). */
+function tabProject(title: string | undefined): string | undefined {
+  return TAB_NAME.exec(title ?? "")?.[1].replace(/İ/g, "i").toLowerCase();
 }
 
 function firstMatch(rules: readonly ProjectRule[], text: string | undefined): string | undefined {
@@ -89,6 +102,8 @@ function fromRefs(rules: readonly ProjectRule[], refs: readonly string[] | undef
 /** The session's project name, or undefined when no rule matches. */
 export function projectOf(rules: readonly ProjectRule[], s: ProjectInput): string | undefined {
   if (!rules.length) return undefined;
+  const named = tabProject(s.title);
+  if (named) return firstMatch(rules, named) ?? named;
   const byCwd = firstMatch(rules, s.cwd);
   if (byCwd) return byCwd;
   const inTitle = allMatches(rules, s.title);

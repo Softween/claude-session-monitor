@@ -44,7 +44,7 @@ export interface SessionView {
   provider: AgentProvider;
   sessionId: string;
   title: string;
-  /** The title is Claude's own session title (the transcript's ai-title record), not prompt text. */
+  /** The title is the session's own (its tab name, else Claude's ai-title), not prompt text. */
   aiTitle?: boolean;
   bucket: SessionBucket;
   sub: string;
@@ -84,6 +84,8 @@ export interface SessionView {
   notifType?: string;
   /** The Cockpit panel hosts the session (providers/cockpit.ts): it is focused through that panel, never through a Claude Code tab. */
   host?: "cockpit";
+  /** The computer it runs on, when that is not this one (machines.ts): it is shown here, but only that Mac can open or stop it. */
+  machine?: string;
   /** Plan folder names (docs/workspace/plans/<name>/) its tool calls named, oldest first (works.ts). */
   planRefs?: string[];
 }

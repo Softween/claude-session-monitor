@@ -501,7 +501,7 @@ describe("collectSessions", () => {
     expect(v?.matchLabels).toEqual(["AI Title", "hook prompt text", "last prompt text"]);
   });
 
-  it("matches the tab by its custom title (relay title, /rename) while the row keeps the AI title", () => {
+  it("shows a session under its tab name (relay title, /rename), with the AI title in the tooltip and still matched", () => {
     const p = writeTranscript("renamed.jsonl", [
       { type: "custom-title", customTitle: "GLOSSGO s1 - fundeep profil", sessionId: "renamed" },
       { type: "user", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "q" }] }, timestamp: iso(NOW - 8) },
@@ -510,7 +510,9 @@ describe("collectSessions", () => {
     ]);
     const hooks: HookStatus[] = [{ session_id: "renamed", state: "idle", ts: NOW - 5, cwd: "/repo", transcript_path: p }];
     const v = run(hooks, []).find((x) => x.sessionId === "renamed");
-    expect(v?.title).toBe("Glossgo UpsideTail investor preparation");
+    expect(v?.title).toBe("GLOSSGO s1 - fundeep profil");
+    expect(v?.aiTitle).toBe(true); // a name, not prompt text
+    expect(v?.tooltip).toContain("about: Glossgo UpsideTail investor preparation");
     expect(v?.matchLabels).toEqual(["GLOSSGO s1 - fundeep profil", "Glossgo UpsideTail investor preparation"]);
   });
 

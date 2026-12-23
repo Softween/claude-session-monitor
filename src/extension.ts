@@ -54,7 +54,8 @@ import { moveHere, startedIn, whereabouts, type Whereabouts } from "./openHere";
 import { WindowIdle } from "./windowIdle";
 import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
-import { OTHER_PROJECT, projectOf, readProjectRules } from "./projects";
+import { MachineLink, type Peer } from "./machines";
+import { OTHER_PROJECT, projectOf, readProjectRules, tabOwner } from "./projects";
 import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepCovers, sweepQueue, withOverride } from "./autoResume";
 import { submitAnswer } from "./answers";
 import { focusSkip, nothingTyped, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
@@ -306,6 +307,8 @@ interface SessionRow {
   provider: AgentProvider;
   providerLabel: string;
   title: string;
+  who: string; // the start of the title that names the session: "WEBSHOP s2" ("" when it has no such tab name)
+  machine: string; // the computer it runs on ("" while only one is known)
   sub: string; // extra status ("" when it just restates the group)
   reset: string; // formatted limit reset ("" when none)
   tokens: string; // compact 5h tokens ("" below the 10k floor)
@@ -343,11 +346,20 @@ interface SessionsPayload {
   providerCounts: ProviderCounts;
   providerFilter: AgentProvider | "all";
   projects: ProjectStrip | null; // null when no project rules are set
+  machines: MachineStrip | null; // null while only one computer is known
+  machineNote: string; // why the other Mac's sessions are missing ("" when they are not)
   health: ProviderHealth[];
   emptyMessage: string;
 }
 
-/** The project filter strip: rule names in order, sessions per project (and "other"), the active filter. */
+/** The computer filter strip: this Mac first, sessions per computer, the active filter. */
+interface MachineStrip {
+  names: [string, string];
+  counts: Record<string, number>;
+  filter: string; // "all" or one of the names
+}
+
+/** The project filter strip: rule names in order (then the projects only tab names give), sessions per project (and "other"), the active filter. */
 interface ProjectStrip {
   names: string[];
   counts: Record<string, number>;
@@ -416,6 +428,11 @@ function sessionsHtml(): string {
      Kept to one line so the list stays short; the usage view below is the main event. */
   .row { position:relative; display:grid; grid-template-columns: 14px minmax(0,1fr) auto auto;
     column-gap:8px; align-items:center; padding:3px 12px 4px; cursor:pointer; }
+  .row.multi { grid-template-columns: 14px minmax(0,1fr) auto auto auto; }
+  .row.multi .right { min-width:24px; justify-content:flex-end; } /* the computer names line up */
+  .mac { grid-row:1; min-width:54px; padding:0 5px; border:1px solid var(--vscode-widget-border, rgba(127,127,127,.35)); border-radius:3px;
+    font-size:10px; line-height:15px; text-align:center; white-space:nowrap; color: var(--vscode-descriptionForeground); }
+  .mac.away { color: var(--vscode-charts-orange, #d18616); border-color: currentColor; }
   .row:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,.12)); }
   .row:focus { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: -1px; }
   .row.ended { opacity: .5; }
@@ -486,6 +503,14 @@ function projectStrip(p){
     + chip('other','other',-1,p.counts.other||0)
     + '</div>';
 }
+function machineStrip(m){
+  if(!m) return '';
+  const chip = (key, label, n) => '<button class="pfilter'+(m.filter===key?' active':'')+'" data-machine="'+esc(key)+'" aria-pressed="'+(m.filter===key)+'">'+esc(label)+' '+n+'</button>';
+  return '<div class="top projrow" role="toolbar" aria-label="Session computer filter" data-testid="csm-machine-filter">'
+    + chip('all','All Macs',m.names.reduce((n,k)=>n+(m.counts[k]||0),0))
+    + m.names.map((k)=>chip(k,k,m.counts[k]||0)).join('')
+    + '</div>';
+}
 function metaLine(r){
   const bits = [];
   const due = r.due ? 'bitiş '+r.due : '';
@@ -494,8 +519,8 @@ function metaLine(r){
   if(extra) bits.push('<span class="sub">'+esc(extra)+'</span>');
   if(r.model) bits.push(esc(r.model)+(r.effort?' · '+esc(r.effort):''));
   else bits.push(esc(r.providerLabel));
-  if(r.project) bits.push('<span class="ptag" style="--pc:'+PCOLOR[r.projectIdx % PCOLOR.length]+'">'+esc(r.project)+'</span>');
-  else if(r.dir) bits.push(esc(r.dir));
+  if(r.project && !r.who) bits.push('<span class="ptag" style="--pc:'+PCOLOR[r.projectIdx % PCOLOR.length]+'">'+esc(r.project)+'</span>');
+  else if(r.dir && !r.who) bits.push(esc(r.dir));
   if(r.cpuHog && r.cpu!=null) bits.push('<span class="hot">cpu '+r.cpu+'%</span>');
   if(r.rssMb!=null && r.rssMb>=1024) bits.push(esc(fmtMb(r.rssMb)));
   return bits.join(' · ');
@@ -508,12 +533,15 @@ function rowHtml(r, gkey){
         : (r.canKill
             ? '<button class="act" data-act="kill" title="Kill process (SIGTERM)" aria-label="Kill process">⊘</button>'
             : (r.canResume?'<button class="act" data-act="resume" title="Resume in terminal" aria-label="Resume in terminal">↻</button>':'')));
-  return '<div class="row'+(r.ended?' ended':'')+'" role="row" tabindex="0" data-id="'+esc(r.id)+'" title="'+esc(r.tip)+'">'
+  const away = !!r.machine && !!last.machines && r.machine !== last.machines.names[0];
+  const who = r.who ? '<span class="ptag"'+(r.projectIdx>=0?' style="--pc:'+PCOLOR[r.projectIdx % PCOLOR.length]+'"':'')+'>'+esc(r.who)+'</span>' : '';
+  return '<div class="row'+(r.ended?' ended':'')+(r.machine?' multi':'')+'" role="row" tabindex="0" data-id="'+esc(r.id)+'" title="'+esc(r.tip)+'">'
     + (r.closing
         ? '<span class="mark'+(r.late?' late':'')+'" role="img" aria-label="'+(r.late?esc(r.late):MARK_LABEL[r.closing])+'" title="'+esc((r.late?r.late+' · ':'')+MARK[r.closing]+' '+r.closingText)+'">'+MARK[r.closing]+'</span>'
         : '<span class="dot'+(r.stale?' stale':'')+'" style="background:'+GCOLOR[gkey]+'"></span>')
-    + '<span class="title">'+esc(r.title)+(meta?' <span class="meta">· '+meta+'</span>':'')+'</span>'
+    + '<span class="title">'+who+esc(r.title.slice(r.who.length))+(meta?' <span class="meta">· '+meta+'</span>':'')+'</span>'
     + '<span class="tok num">'+(r.tokens ? '<b>'+esc(r.tokens)+'</b>'+(r.share>=1?' · '+r.share+'%':'') : '')+'</span>'
+    + (r.machine?'<span class="mac'+(away?' away':'')+'" data-testid="csm-row-machine">'+esc(r.machine)+'</span>':'')
     + '<span class="right"><span class="num age" data-last="'+r.lastMs+'">'+fmtAge(r.lastMs)+'</span><span class="acts">'+acts+'</span></span>'
     + (r.tokens?'<i class="tokbar'+(r.hog?' hog':'')+'" style="width:calc((100% - 24px) * '+Math.min(100,Math.max(2,r.share))/100+')"></i>':'')
     + '</div>';
@@ -526,7 +554,7 @@ function render(){
   const pf = last.providerFilter || 'all';
   const pill = (key, label, n) => '<button class="pfilter'+(pf===key?' active':'')+'" data-provider="'+key+'" aria-pressed="'+(pf===key)+'">'+label+' '+n+'</button>';
   const totals = [];
-  if(last.totalCpu != null) totals.push('CPU '+last.totalCpu+'%');
+  if(last.totalCpu != null) totals.push((last.machines?esc(last.machines.names[0])+' ':'')+'CPU '+last.totalCpu+'%');
   if(last.totalRss != null) totals.push(esc(fmtMb(last.totalRss)));
   if(last.filter) totals.push('⧩ '+esc(last.filter));
   h += '<div class="top" role="toolbar" aria-label="Session provider filter">'
@@ -535,9 +563,10 @@ function render(){
     + (enabled.has('codex')?pill('codex','Codex',last.providerCounts.codex):'')
     + (totals.length?'<span class="totals num">'+totals.join(' · ')+'</span>':'')
     + '</div>';
-  h += projectStrip(last.projects);
+  h += machineStrip(last.machines) + projectStrip(last.projects);
   const health = (last.health||[]).filter(x=>x.state!=='ready' && x.message);
   if(health.length) h += '<div class="health">'+health.map(x=>'<div><b>'+esc(x.provider==='codex'?'Codex':'Claude')+':</b> '+esc(x.message)+'</div>').join('')+'</div>';
+  if(last.machineNote) h += '<div class="health" data-testid="csm-machine-note">'+esc(last.machineNote)+'</div>';
   if(!last.groups.length){
     h += '<div class="empty">'+esc(last.emptyMessage || 'No recent agent sessions.')+'</div>';
     root.innerHTML = h;
@@ -560,7 +589,8 @@ document.getElementById('root').addEventListener('click', (ev) => {
   while(el && el !== ev.currentTarget && !(el.classList && (el.classList.contains('pfilter') || el.classList.contains('act') || el.classList.contains('row') || el.classList.contains('fold')))) el = el.parentElement;
   if(!el || el === ev.currentTarget) return;
   if(el.classList.contains('pfilter')){
-    if(el.dataset.project) vscodeApi.postMessage({ type: 'filterProject', id: el.dataset.project });
+    if(el.dataset.machine) vscodeApi.postMessage({ type: 'filterMachine', id: el.dataset.machine });
+    else if(el.dataset.project) vscodeApi.postMessage({ type: 'filterProject', id: el.dataset.project });
     else vscodeApi.postMessage({ type: 'filterProvider', id: el.dataset.provider });
     return;
   }
@@ -1839,6 +1869,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     savedProviderFilter === "claude" || savedProviderFilter === "codex" ? savedProviderFilter : "all";
   let projectFilter = ctx.globalState.get<string>("projectFilter", "all");
   let projectStrip: ProjectStrip | null = null; // set by refreshOnce, read by pushSessions
+  const machineLink = new MachineLink();
+  let peer: Peer | null = null; // the second Mac, read once per refresh
+  let machineFilter = ctx.globalState.get<string>("machineFilter", "all"); // "all" or a computer's name, which means the same in the windows of both Macs
+  let machineStrip: MachineStrip | null = null; // set by refreshOnce, read by pushSessions
   let continuityWatch: Map<string, WatchEntry> | null = null; // continuity's status.json watch map, read once per refresh while the channel is on
   const stages = stageGuard(log); // a refresh stage or feature start that throws is logged and skipped (safeStage.ts)
   // An Extension Development Host only reads and shows both panels; dev.enableFeatures lists what it may do besides (observerMode.ts).
@@ -1854,6 +1888,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   const resourceCache = new Map<number, ResStat>();
   const sessionsView = new SessionsView((action, sessionId) => {
+    if (action === "filterMachine") {
+      machineFilter = sessionId;
+      void ctx.globalState.update("machineFilter", machineFilter);
+      refresh();
+      return;
+    }
     if (action === "filterProject") {
       projectFilter = sessionId;
       void ctx.globalState.update("projectFilter", projectFilter);
@@ -1866,6 +1906,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
         void ctx.globalState.update("providerFilter", providerFilter);
         refresh();
       }
+      return;
+    }
+    const away = lastShownViews.find((session) => session.key === sessionId && session.machine);
+    if (away) {
+      if (action === "open") void promptRunsOnOtherMac(away);
       return;
     }
     const v = lastAllViews.find((session) => session.key === sessionId);
@@ -2283,7 +2328,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const stuckNotified = new Set<string>();
   let recentCache: RecentTranscript[] = [];
   let lastViews: SessionView[] = [];
-  let lastAllViews: SessionView[] = [];
+  let lastAllViews: SessionView[] = []; // this Mac's sessions: everything that acts on a session reads these
+  let lastShownViews: SessionView[] = []; // with the other Mac's, for the Sessions view alone
   let remoteBridge: RemoteBridge | undefined; // optional remote bridge (remoteBridge.ts), off unless url + token are set
   let tabWaker: TabWaker<TabMemo> | undefined; // wakeTabs.ts, inert unless claudeSessionMonitor.wakeDeadTabs is on
   let continuity: ContinuityServer<vscode.TabGroup, vscode.Tab> | undefined; // continuity.ts, inert unless claudeSessionMonitor.continuityChannel is on
@@ -3498,6 +3544,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         [
           needsYouOnly ? "needs-you only" : "",
           providerFilter !== "all" ? providerLabel(providerFilter) : "",
+          machineStrip && machineStrip.filter !== "all" ? machineStrip.filter : "",
           projectStrip && projectFilter !== "all" ? projectFilter : "",
         ]
           .filter(Boolean)
@@ -3510,20 +3557,23 @@ export function activate(ctx: vscode.ExtensionContext): void {
           const notice = automationGate.notice(); // Claude Code failed the compatibility check
           return { provider: "claude", state: notice ? ("degraded" as const) : ("ready" as const), message: notice, updatedAt: Date.now() / 1000 };
         }),
+        peer?.note ?? "",
         views.length
           ? ""
           : enabledProviders().length === 0
             ? "Both providers are disabled. Enable Claude or Codex in Settings."
-            : providerFilter !== "all" || needsYouOnly || (projectStrip && projectFilter !== "all")
+            : providerFilter !== "all" || needsYouOnly || (machineStrip && machineStrip.filter !== "all") || (projectStrip && projectFilter !== "all")
               ? "No sessions match the active filters."
               : "No recent Claude or Codex sessions. Start one and it will appear here.",
         burnShareBySession,
         projectStrip,
+        machineStrip,
         continuityWatch,
       ),
     );
     let badge = 0;
     for (const v of views) {
+      if (v.machine) continue; // the window on that Mac counts it
       const g = groupOf(v);
       if (g === "limited" || g === "waiting") badge++;
     }
@@ -3807,24 +3857,45 @@ export function activate(ctx: vscode.ExtensionContext): void {
         project: projectOf(projectRules, { cwd: v.cwd, title: v.title, prompt: v.lastPrompt, refs: v.toolRefs }),
       }));
     }
-    if (projectFilter !== "all" && projectFilter !== OTHER_PROJECT && !projectRules.some((r) => r.name === projectFilter)) {
+    lastAllViews = allViews;
+    peer = claudeEnabled() && !wsOnly ? await clock.wait(machineLink.read(now)) : null;
+    if (disposed) return;
+    if (peer && allowed("sharedFiles")) {
+      void machineLink.write(allViews, Date.now()).catch((e: unknown) => stages.fail("machine rows", e));
+    }
+    const away = (peer?.views ?? [])
+      .filter((v) => enabledProviders().includes(v.provider))
+      .map((v) => ({ ...v, project: v.project ?? projectOf(projectRules, { cwd: v.cwd, title: v.title }) }));
+    const shown = away.length ? mergeProviderSessions(away, allViews) : allViews; // a session both Macs know (moved over) shows once, where it was active last
+    lastShownViews = shown;
+    const known = projectFilter === OTHER_PROJECT || projectRules.some((r) => r.name === projectFilter) || shown.some((v) => v.project === projectFilter);
+    if (projectFilter !== "all" && !known) {
       projectFilter = "all";
       void ctx.globalState.update("projectFilter", projectFilter);
     }
-    lastAllViews = allViews;
     const settled = settledOverrides(autoResumeOverrides(), allViews); // a session's auto-resume choice ends with its limit
     if (settled) void ctx.globalState.update(OVERRIDES_KEY, settled);
 
-    let views = filterProvider(allViews, providerFilter);
+    let views = filterProvider(shown, providerFilter);
     continuityWatch =
       allowed("continuity") && claudeEnabled() && c.get<boolean>("continuityChannel", false) === true
         ? parseWatch(readText(path.join(continuityDir(), "status.json")), now)
         : null;
+    machineStrip = null;
+    if (peer) {
+      const { own, other } = peer;
+      const onOther = views.filter((v) => v.machine).length;
+      const filter = machineFilter === own || machineFilter === other ? machineFilter : "all";
+      machineStrip = { names: [own, other], counts: { [own]: views.length - onOther, [other]: onOther }, filter };
+      if (filter !== "all") views = views.filter((v) => (v.machine ?? own) === filter);
+    }
     projectStrip = null;
     if (projectRules.length) {
       const counts: Record<string, number> = {};
       for (const v of views) counts[v.project ?? OTHER_PROJECT] = (counts[v.project ?? OTHER_PROJECT] ?? 0) + 1;
-      projectStrip = { names: projectRules.map((r) => r.name), counts, filter: projectFilter };
+      const rules = projectRules.map((r) => r.name);
+      const named = Object.keys(counts).filter((name) => name !== OTHER_PROJECT && !rules.includes(name)).sort(); // from tab names alone
+      projectStrip = { names: [...rules, ...named], counts, filter: projectFilter };
       if (projectFilter !== "all") views = views.filter((v) => (v.project ?? OTHER_PROJECT) === projectFilter);
     }
     if (needsYouOnly) views = views.filter((v) => NEEDS_YOU.includes(groupOf(v)));
@@ -3835,7 +3906,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       log(sessionSummary(allViews, dismissed.size));
     }
 
-    stages.safe("sessions", () => pushSessions(views, allViews));
+    stages.safe("sessions", () => pushSessions(views, shown));
     if (now - lastWorksTick >= WORKS_EVERY_SEC) {
       lastWorksTick = now;
       const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
@@ -3890,7 +3961,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       stages.safe("sampling", () => sampleResources(pids, resourceCache, () => stages.safe("sessions", () => {
         if (disposed) return;
         renderStatusBar();
-        pushSessions(lastViews, lastAllViews);
+        pushSessions(lastViews, lastShownViews);
       })));
     }
   }
@@ -5319,9 +5390,11 @@ function buildSessionsPayload(
   providerCounts: ProviderCounts,
   providerFilter: AgentProvider | "all",
   health: ProviderHealth[],
+  machineNote: string,
   emptyMessage: string,
   burnShare: ReadonlyMap<string, number> | null = null,
   projects: ProjectStrip | null = null,
+  machines: MachineStrip | null = null,
   watch: ReadonlyMap<string, WatchEntry> | null = null,
 ): SessionsPayload {
   const nowSec = Date.now() / 1000;
@@ -5361,6 +5434,8 @@ function buildSessionsPayload(
       provider: v.provider,
       providerLabel: providerLabel(v.provider),
       title: v.title,
+      who: tabOwner(v.title),
+      machine: machines ? (v.machine ?? machines.names[0]) : "",
       sub: isRedundantSub(v.sub) ? "" : v.sub,
       reset: v.resetText ? formatReset(v.resetText, nowSec) : "",
       tokens: tok >= 10_000 ? fmtTokensCompact(tok) : "",
@@ -5411,6 +5486,8 @@ function buildSessionsPayload(
     providerCounts,
     providerFilter,
     projects,
+    machines,
+    machineNote,
     health,
     emptyMessage,
   };
@@ -5847,6 +5924,12 @@ async function promptRunsElsewhere(v: SessionView, at: Exclude<Whereabouts, { ki
   }
   log(`open here ${v.sessionId.slice(0, 8)}: ${failed ?? "moved to this window"}`);
   if (failed) vscode.window.showWarningMessage(`${name} was not opened here: ${failed}.`);
+}
+
+/** A click on a row of the other Mac: its tab is in a window connected to that Mac. */
+async function promptRunsOnOtherMac(v: SessionView): Promise<void> {
+  const choice = await vscode.window.showInformationMessage(`"${truncate(v.title, 60)}" runs on ${v.machine}, in the VS Code window of that Mac.`, "Switch Window");
+  if (choice === "Switch Window") await vscode.commands.executeCommand("workbench.action.switchWindow");
 }
 
 /** What the buttons shared by both prompts do. */

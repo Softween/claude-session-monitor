@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.57.0
+- **Finished tabs can close by themselves.** With `continuityChannel` on, the continuity daemon can ask a window to close the tab of a session that is done. The tab goes only while you are away from the window; the tab a group is showing, a session that is not idle and a title several tabs share are left alone. The conversation stays in the session list and opens again with a click. The heartbeat now also holds when you last looked at each Claude Code tab, so the daemon can leave tabs with an unread answer open.
+
 ## 2.56.9
 - **A click on a session that runs in another window can bring it here.** The panel lists the sessions of every window on the computer, and in a Remote-SSH window also those open on that computer's own screen, but a click on one of those only said it "has no open tab or terminal in this window". For an idle session, or one that waits for your answer, the message now offers **Open Here**: the process in the other window is ended first, and the conversation continues in a tab of this window once that process is gone, so two processes never write to one session. An open question closes with the old process; ask Claude to repeat it. The tab left in the other window can be closed. A session that is in the middle of a turn is not moved.
 - **A closed session opens with the click.** A session no process runs opens in a Claude Code tab right away when it was started in this window's folder. For other folders, and for Codex sessions, the message stays as it was.

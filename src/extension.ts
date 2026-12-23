@@ -5080,6 +5080,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
     activeTabOf: (group) => group.activeTab,
     reveal: revealTab,
     focusGroup: focusTabGroup,
+    closeTab: (tab) => vscode.window.tabGroups.close(tab, true),
+    // A remote window's extension host cannot read the keyboard: there only VS Code's own activity flag counts.
+    userPresent: async () => {
+      if (vscode.env.remoteName) return (vscode.window.state as { active?: boolean }).active === true;
+      const idle = await machine.idleMs();
+      return idle !== undefined && idle < 60_000;
+    },
     gate: automationGate.wakeGate("continuity"),
   }));
   ctx.subscriptions.push({ dispose: () => continuity?.dispose() });

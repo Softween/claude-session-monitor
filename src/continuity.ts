@@ -19,6 +19,12 @@
  * the setting or tab automation off cancels a show before the reveal, its wait and
  * its restore. Nothing is typed or sent into a session.
  *
+ * A request with action "close" names a finished session whose tab the daemon wants gone
+ * (finishedTabs.ts): it is closed only while the user is away from this window, it is not the
+ * tab its group shows and the session is idle; any other answer is "kept". The daemon withdraws a
+ * request as soon as the session goes on, so requests.json is read again right before the close.
+ * The heartbeat's `viewed` tells the daemon when the user last looked at each Claude Code tab.
+ *
  * No `vscode` import: extension.ts injects the editor side (ServerDeps).
  */
 import * as crypto from "crypto";
@@ -27,6 +33,7 @@ import * as os from "os";
 import * as path from "path";
 import { FIRST_SWEEP_MS, IDLE_MIN_MS, MIN_GAP_MS, POLL_MS, WAIT_LIVE_MS, type LiveSession } from "./wakeTabs";
 import type { Hold, WakeGate } from "./automationGate";
+import { ViewLog, closePlan } from "./finishedTabs";
 
 export const CHANNEL_VERSION = 1;
 export const REQUESTS_FILE = "requests.json";
@@ -39,7 +46,8 @@ const TYPING_MS = 2_000; // focused window and input this fresh: the user is typ
 const UNTITLED = "Claude Code"; // the tab label of a session without a title
 const AMBIGUOUS = "ambiguous title";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const RESULTS: readonly string[] = ["opened", "no-process", "no-tab", "failed"];
+const RESULTS: readonly string[] = ["opened", "no-process", "no-tab", "failed", "closed", "kept"];
+const WAIT_GONE_MS = 10_000; // Claude Code ends the process of a closed tab
 
 /** A request this window may serve: show session `sid`'s tab, the Claude Code tab labelled `title`. */
 export interface OpenRequest {
@@ -48,8 +56,8 @@ export interface OpenRequest {
   title: string;
 }
 
-/** opened: the session's process runs; no-process: none after the try, a second one follows; no-tab, failed: final. */
-export type ServeResult = "opened" | "no-process" | "no-tab" | "failed";
+/** opened: the session's process runs; no-process: none after the try, a second one follows; no-tab, failed: final. A close request ends closed, kept (the tab may not go now), no-tab or failed. */
+export type ServeResult = "opened" | "no-process" | "no-tab" | "failed" | "closed" | "kept";
 
 export interface Served {
   sid: string;
@@ -75,6 +83,7 @@ export interface Heartbeat {
   enabled: true;
   gate: Gate;
   served: Record<string, Served>;
+  viewed: Record<string, number>; // tab label -> epoch seconds of the user's last look (finishedTabs.ts)
 }
 
 /** A tab of this window; G and T are the editor's tab group and tab. */
@@ -133,12 +142,12 @@ export function windowKey(storage: string | undefined, pid: number): string {
   return storage === undefined ? `empty-${pid}` : storageKey(storage);
 }
 
-/** The requests of requests.json this window may serve now, in the daemon's order. */
-export function servable(raw: unknown, storage: string, nowMs: number, served: ReadonlyMap<string, Served>): OpenRequest[] {
+/** The `action` requests of requests.json this window may serve now, in the daemon's order. */
+export function servable(raw: unknown, storage: string, nowMs: number, served: ReadonlyMap<string, Served>, action: "open" | "close" = "open"): OpenRequest[] {
   if (!isRecord(raw) || raw.v !== CHANNEL_VERSION || !Array.isArray(raw.requests)) return [];
   const out: OpenRequest[] = [];
   for (const r of raw.requests) {
-    if (!isRecord(r) || r.action !== "open" || r.storage !== storage) continue;
+    if (!isRecord(r) || r.action !== action || r.storage !== storage) continue;
     if (typeof r.id !== "string" || r.id === "" || typeof r.sid !== "string" || !UUID.test(r.sid)) continue;
     if (typeof r.title !== "string" || r.title === "") continue;
     if (typeof r.expires !== "number" || r.expires * 1000 <= nowMs) continue;
@@ -220,8 +229,8 @@ export function servedFrom(raw: unknown, storage: string): Map<string, Served> {
   return new Map(entries.sort((a, b) => a[1].ts - b[1].ts).slice(-MAX_SERVED));
 }
 
-export function heartbeat(storage: string, version: string, pid: number, ts: number, gate: Gate, served: ReadonlyMap<string, Served>): Heartbeat {
-  return { v: CHANNEL_VERSION, storage, version, pid, ts, enabled: true, gate, served: Object.fromEntries(served) };
+export function heartbeat(storage: string, version: string, pid: number, ts: number, gate: Gate, served: ReadonlyMap<string, Served>, viewed: Record<string, number> = {}): Heartbeat {
+  return { v: CHANNEL_VERSION, storage, version, pid, ts, enabled: true, gate, served: Object.fromEntries(served), viewed };
 }
 
 /** No process after try `attempt`: another try follows, after the last one the request failed. */
@@ -276,12 +285,16 @@ export interface ServerDeps<G, T> {
   activeTabOf(group: G): T | undefined;
   reveal(group: G, tab: T): Promise<void>; // make `tab` its group's active tab and focus the group
   focusGroup(group: G): Promise<void>;
+  closeTab(tab: T): PromiseLike<boolean>; // without moving the focus; false: it stayed open
+  userPresent(): Promise<boolean>; // somebody used the computer within the last minute
   gate: WakeGate; // automationGate.ts, consulted right before a show and its restore
 }
 
 export class ContinuityServer<G, T> {
   private results = new Map<string, Served>();
   private queue: OpenRequest[] = [];
+  private closing: OpenRequest[] = []; // finished tabs to close, after every show
+  private readonly views = new ViewLog();
   private gate: Gate | undefined; // unknown until the first gate check
   private lastPollMs = -Infinity;
   private lastBeatMs = -Infinity;
@@ -301,6 +314,7 @@ export class ContinuityServer<G, T> {
   observe(): void {
     if (!this.on()) return;
     const now = this.deps.now();
+    this.views.track(this.tabInFront(), now);
     if (!this.gating && now - this.lastBeatMs >= BEAT_EVERY_MS) {
       this.gating = true;
       void this.beat().then(
@@ -313,11 +327,18 @@ export class ContinuityServer<G, T> {
       );
     }
     if (now - this.lastPollMs >= POLL_EVERY_MS) this.poll();
-    if (this.running || !this.queue.length || this.deps.othersBusy() || now < this.firstStepAt || now - this.lastStepMs < MIN_GAP_MS) return;
+    if (this.running || !(this.queue.length || this.closing.length) || this.deps.othersBusy() || now < this.firstStepAt || now - this.lastStepMs < MIN_GAP_MS) return;
     void this.run();
   }
 
-  /** A request is being served or waits: a limit-stopped tab wake lets it go first. */
+  /** The Claude Code tab the user has in front, undefined when there is none or the window is not focused. */
+  private tabInFront(): string | undefined {
+    if (!this.deps.windowFocused()) return undefined;
+    const group = this.deps.activeGroup();
+    return this.deps.tabs().find((t) => t.group === group && t.active && t.claude)?.label;
+  }
+
+  /** A request is being served or a show waits: a limit-stopped tab wake lets it go first. */
   pending(): boolean {
     return this.running || (this.queue.length > 0 && this.on());
   }
@@ -344,7 +365,9 @@ export class ContinuityServer<G, T> {
       this.deps.log("continuity: channel off in this window (no folder open)");
       return;
     }
-    this.results = servedFrom(parseJson(this.deps.read(this.heartbeatFile(storage))), storage);
+    const last = parseJson(this.deps.read(this.heartbeatFile(storage)));
+    this.results = servedFrom(last, storage);
+    if (isRecord(last) && last.storage === storage) this.views.load(last.viewed);
     this.deps.log(`continuity: channel on key=${windowKey(storage, this.deps.pid)} pid=${this.deps.pid} served=${this.results.size}`);
   }
 
@@ -353,7 +376,9 @@ export class ContinuityServer<G, T> {
     this.lastPollMs = this.deps.now();
     const storage = this.deps.storage;
     if (storage === undefined) return;
-    this.queue = servable(parseJson(this.deps.read(path.join(this.deps.dir, REQUESTS_FILE))), storage, this.lastPollMs, this.results);
+    const raw = parseJson(this.deps.read(path.join(this.deps.dir, REQUESTS_FILE)));
+    this.queue = servable(raw, storage, this.lastPollMs, this.results);
+    this.closing = servable(raw, storage, this.lastPollMs, this.results, "close");
   }
 
   private async run(): Promise<void> {
@@ -368,12 +393,13 @@ export class ContinuityServer<G, T> {
     }
   }
 
-  /** One step: answer the requests that need no tab shown, then one try for the first that does. */
+  /** One step: answer the requests that need no tab shown, then one try for the first that does; without any, close one finished tab. */
   private async serve(): Promise<void> {
     this.poll();
     for (;;) {
       const req = this.queue[0];
-      if (!req || !this.on()) return;
+      if (!this.on()) return;
+      if (!req) return this.closeOne();
       const live = this.deps.liveSessions().find((s) => s.sessionId === req.sid);
       if (live) {
         this.record(req, { result: "opened", detail: "already live" }, ` pid=${live.pid}`);
@@ -389,6 +415,40 @@ export class ContinuityServer<G, T> {
       else await this.show(req, attempt);
       return;
     }
+  }
+
+  /** Close the first finished tab the daemon names, while the user is away from this window. */
+  private async closeOne(): Promise<void> {
+    const id = this.closing[0]?.id;
+    if (id === undefined) return;
+    const gate = await this.beat();
+    if (gate === "off" || gate === "user-active") return; // memory does not matter: a close frees it
+    this.poll(); // the session may have gone on meanwhile
+    const req = this.closing.find((r) => r.id === id);
+    if (!req || !this.on()) return;
+    const plan = closePlan(this.deps.tabs(), req.title, this.deps.liveSessions().find((s) => s.sessionId === req.sid));
+    if (plan.kind !== "close") {
+      this.record(req, { result: plan.kind, detail: plan.detail }, "");
+      return;
+    }
+    let error = "the tab stayed open";
+    let closed = false;
+    try {
+      closed = await this.deps.closeTab(plan.ref.tab);
+    } catch (e) {
+      error = errText(e).slice(0, MAX_DETAIL);
+    }
+    if (!closed) this.record(req, { result: "failed", detail: error }, "");
+    else this.record(req, { result: "closed", detail: (await this.waitGone(req.sid)) ? "" : "process still running" }, "");
+  }
+
+  private async waitGone(sid: string): Promise<boolean> {
+    const since = this.deps.now();
+    while (this.deps.liveSessions().some((s) => s.sessionId === sid)) {
+      if (this.deps.now() - since >= WAIT_GONE_MS) return false;
+      await sleep(POLL_MS);
+    }
+    return true;
   }
 
   /** Try `attempt` of `req`: the gate, then make its tab active, wait for the process and put the tabs back. */
@@ -475,6 +535,7 @@ export class ContinuityServer<G, T> {
     const idle = focused ? await this.deps.idleMs() : undefined;
     const held = attempt ? await this.deps.gate.admit() : await this.deps.gate.hold();
     const gate = gateOf(focused, idle, held?.kind);
+    if (this.views.dwelling(this.deps.now()) && (await this.deps.userPresent())) this.views.mark(this.deps.now());
     this.setGate(gate);
     return gate;
   }
@@ -491,6 +552,7 @@ export class ContinuityServer<G, T> {
   private record(req: OpenRequest, r: { result: ServeResult; detail: string }, note: string): void {
     this.results = withServed(this.results, req.id, { sid: req.sid, ...r, ts: epochSec(this.deps.now()) });
     if (r.result !== "no-process") this.queue = this.queue.filter((q) => q.id !== req.id);
+    this.closing = this.closing.filter((q) => q.id !== req.id);
     this.deps.log(`continuity: ${req.sid.slice(0, 8)} ${r.result}${r.detail ? ` (${r.detail})` : ""}${note}, request ${req.id}`);
     this.write();
   }
@@ -499,7 +561,7 @@ export class ContinuityServer<G, T> {
     const storage = this.deps.storage;
     if (storage === undefined || this.gate === undefined || !this.on()) return;
     this.lastBeatMs = this.deps.now();
-    const hb = heartbeat(storage, this.deps.version, this.deps.pid, epochSec(this.lastBeatMs), this.gate, this.results);
+    const hb = heartbeat(storage, this.deps.version, this.deps.pid, epochSec(this.lastBeatMs), this.gate, this.results, this.views.toJSON());
     try {
       this.deps.write(this.heartbeatFile(storage), JSON.stringify(hb));
       this.writeError = undefined;

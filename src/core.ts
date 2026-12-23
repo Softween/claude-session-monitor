@@ -765,16 +765,18 @@ function resolve(
   const stamped = Math.max(hookTs, convTs, tx?.activityTs ?? 0);
   const lastActivity = stamped > 0 ? stamped : tx ? tx.mtimeMs / 1000 : 0;
 
+  const tabName = cleanTitle(tx?.customTitle); // what its tab and other sessions call it
   const aiTitle = cleanTitle(tx?.title);
+  const prompt = cleanTitle(hook?.prompt) || cleanTitle(tx?.lastPrompt);
   const title =
+    tabName ||
     aiTitle ||
-    cleanTitle(hook?.prompt) ||
-    cleanTitle(tx?.lastPrompt) ||
+    prompt ||
     `session ${sessionId.slice(0, 8)}`;
   // Every cleaned candidate the title chain considered, deduped, so tab-label
   // matching (jumpToSession) isn't limited to whichever one won.
   const matchLabels = Array.from(
-    new Set([cleanTitle(tx?.customTitle), cleanTitle(tx?.title), cleanTitle(hook?.prompt), cleanTitle(tx?.lastPrompt), title].filter(
+    new Set([tabName, aiTitle, cleanTitle(hook?.prompt), cleanTitle(tx?.lastPrompt), title].filter(
       (s): s is string => !!s,
     )),
   );
@@ -866,6 +868,8 @@ function resolve(
 
   const tipLines = [
     title,
+    tabName && aiTitle && aiTitle !== tabName ? `about: ${aiTitle}` : "",
+    tabName && prompt ? `last prompt: ${prompt.slice(0, 200)}` : "",
     "provider: Claude",
     `status: ${sub}`,
     closing ? `closing: ${closingEmoji(closing.kind)} ${closing.text}` : "",
@@ -911,9 +915,9 @@ function resolve(
     effort,
     toolRefs: tx?.toolRefs,
     planRefs: tx?.planRefs,
-    lastPrompt: cleanTitle(hook?.prompt) || cleanTitle(tx?.lastPrompt),
+    lastPrompt: prompt,
     matchLabels,
-    ...(aiTitle ? { aiTitle: true } : {}),
+    ...(tabName || aiTitle ? { aiTitle: true } : {}),
     ...(tx?.askPending ? { askPending: true } : {}),
     ...(hook?.event === "Notification" && hookTs >= convTs && hook.notif_type ? { notifType: hook.notif_type } : {}),
   };

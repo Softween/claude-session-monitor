@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectOf, readProjectRules } from "../src/projects";
+import { projectOf, readProjectRules, tabOwner } from "../src/projects";
 
 const rules = readProjectRules([
   { name: "askdalam", patterns: ["askdalam", "dalam"] },
@@ -47,5 +47,21 @@ describe("projectOf", () => {
   it("then the last prompt, then nothing", () => {
     expect(projectOf(rules, { cwd: "/r/REPOS", title: "Sorun çözümü", prompt: "dalam admin paneli" })).toBe("askdalam");
     expect(projectOf(rules, { cwd: "/r/REPOS", title: "Farsight villa listings page" })).toBeUndefined();
+  });
+
+  it("takes the project a tab name states over the cwd and the tool calls, configured or not", () => {
+    const refs = ["/r/external/askdalam/x"];
+    expect(projectOf(rules, { cwd: "/r/REPOS", title: "WEBSHOP s5 - E10.13 readers", refs })).toBe("webshop");
+    expect(projectOf(rules, { cwd: "/r/external/askdalam", title: "GETFUND s2 - launch" })).toBe("getfund");
+    expect(projectOf(rules, { title: "MAKİNE s1 - queue" })).toBe("makine");
+    expect(projectOf([], { title: "WEBSHOP s5 - readers" })).toBeUndefined();
+  });
+});
+
+describe("tabOwner", () => {
+  it("is the project and place of a tab name, and nothing for other titles", () => {
+    expect(tabOwner("WEBSHOP s12 - checkout")).toBe("WEBSHOP s12");
+    expect(tabOwner("DALAM PARTNER s1 - listings")).toBe("DALAM PARTNER s1");
+    for (const title of ["Fix the s3 - upload bug", "WEBSHOP - checkout", "s1 - x", "", undefined]) expect(tabOwner(title)).toBe("");
   });
 });

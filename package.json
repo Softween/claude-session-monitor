@@ -2,7 +2,7 @@
   "name": "claude-code-session-monitor",
   "displayName": "Agent Session Monitor: Claude + Codex",
   "description": "Monitor Claude Code and Codex sessions together: live state, attention, limits, provider-aware actions, CPU/RAM, and honest usage data.",
-  "version": "2.56.4",
+  "version": "2.56.5",
   "publisher": "softween",
   "license": "MIT",
   "icon": "icon.png",
@@ -494,7 +494,7 @@
         "claudeSessionMonitor.autoResumeAfterReset": {
           "type": "boolean",
           "default": false,
-          "description": "When Claude sessions hit the usage limit, automatically type resumePrompt into those sessions, one by one, ~90s after the window resets. Sessions the limit did not stop are left alone. A remote `autoResume` command can switch a single limited session in or out of the sweep."
+          "description": "When Claude sessions hit the 5-hour usage limit, automatically type resumePrompt into those sessions, one by one, ~90s after the window resets. Sessions the limit did not stop are left alone, and so are sessions stopped by the weekly limit or by one model's own limit. A remote `autoResume` command can switch a single session the 5-hour limit stopped in or out of the sweep."
         },
         "claudeSessionMonitor.tabAutomation": {
           "type": "boolean",

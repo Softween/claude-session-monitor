@@ -22,6 +22,7 @@ import {
   defaultCapabilities,
   sessionKey,
   type ClosingKind,
+  type LimitKind,
   type ClosingStatus,
   type SessionBucket,
   type SessionHookStatus,
@@ -58,7 +59,8 @@ export type ConvKind =
 export type HookStatus = SessionHookStatus;
 
 export interface LimitInfo {
-  kind: "session" | "rate" | "error";
+  kind: LimitKind;
+  label: string; // the row's sub-status: "session limit", "weekly limit", "Fable limit", "rate limited"
   text: string;
   resetText?: string;
   status?: number;
@@ -345,15 +347,24 @@ function cleanTitle(s: string | undefined): string | undefined {
   return t;
 }
 
+/** Which usage limit an error line names: the 5-hour one, the weekly one or one model's own ("Fable limit"). */
+function namedLimit(text: string): { kind: LimitKind; label: string } | null {
+  // Claude Code wrote "session limit" until 2026-12, "5-hour limit" since.
+  if (/hit your (?:session|5-hour) limit/i.test(text)) return { kind: "session", label: "session limit" };
+  if (/hit your weekly limit/i.test(text)) return { kind: "weekly", label: "weekly limit" };
+  const model = text.match(/hit your ([A-Z][a-z]+(?: [\d.]+)?) limit/); // capitalized: a model family, known or new
+  return model ? { kind: "model", label: `${model[1]} limit` } : null;
+}
+
 export function classifyLimit(text: string, status?: number): LimitInfo | null {
   if (!text) return null;
-  // Claude Code wrote "session limit" until 2026-12, "5-hour limit" since.
-  if (/hit your (?:session|5-hour) limit/i.test(text)) {
+  const named = namedLimit(text);
+  if (named) {
     const m = text.match(/resets\s+([^()]+?)(?:\s*\(|$)/i);
-    return { kind: "session", text, resetText: m ? m[1].trim() : undefined, status };
+    return { ...named, text, resetText: m ? m[1].trim() : undefined, status };
   }
   if (/temporarily limiting|rate limited|not your usage limit/i.test(text)) {
-    return { kind: "rate", text, status };
+    return { kind: "rate", label: "rate limited", text, status };
   }
   return null;
 }
@@ -777,6 +788,7 @@ function resolve(
   let bucket: Bucket = "unknown";
   let sub = "unknown";
   let resetText: string | undefined;
+  let limitKind: LimitKind | undefined;
   let stale = false;
 
   const applyWorking = () => {
@@ -787,14 +799,11 @@ function resolve(
 
   // 1) "limited" wins only when the api-error is at least as new as the newest
   //    hook event (a resumed session writes a newer hook event and stays out).
-  if (tx?.limit && (tx.limit.kind === "session" || tx.limit.kind === "rate") && convTs >= hookTs) {
+  if (tx?.limit && convTs >= hookTs) {
     bucket = "limited";
-    if (tx.limit.kind === "session") {
-      sub = "session limit";
-      resetText = tx.limit.resetText;
-    } else {
-      sub = "rate limited";
-    }
+    sub = tx.limit.label;
+    resetText = tx.limit.resetText;
+    limitKind = tx.limit.kind;
   }
 
   // 2) hook is the newest signal -> trust its state.
@@ -890,6 +899,7 @@ function resolve(
     transcriptPath,
     lastActivityMs: lastActivity * 1000,
     resetText,
+    ...(limitKind ? { limitKind } : {}),
     permissionMode: hook?.permission_mode,
     notifMessage: hook?.message,
     entrypoint,
@@ -917,7 +927,14 @@ export function humanizeAge(seconds: number): string {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
-/** Parse a limit reset clock like "1:50pm" / "1pm" / "13:50" to epoch sec: its next occurrence after `nowSec`. */
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const RESET_DAY_RE = new RegExp(`\\b(${MONTHS.join("|")})[a-z]*\\s+(\\d{1,2})\\b(?:,?\\s+(\\d{4})\\b)?`, "i");
+
+/**
+ * Parse a limit reset time to epoch sec. A clock ("1:50pm" / "1pm" / "13:50") is its next occurrence
+ * after `nowSec`; a dated one ("Dec 23 at 7am", "Jan 2, 2027, 7am") is that day, passed or not, in
+ * the named year or else the one that puts it closest to `nowSec`.
+ */
 export function parseResetToEpoch(resetText: string, nowSec: number): number | undefined {
   const m = resetText.match(/(\d{1,2}):(\d{2})\s*(am|pm)?/i) ?? resetText.match(/(\d{1,2})()\s*(am|pm)\b/i);
   if (!m) return undefined;
@@ -928,6 +945,15 @@ export function parseResetToEpoch(resetText: string, nowSec: number): number | u
   if (ap === "am" && h === 12) h = 0;
   if (h > 23 || min > 59) return undefined;
   const now = new Date(nowSec * 1000);
+  const dated = resetText.match(RESET_DAY_RE);
+  if (dated) {
+    const day = parseInt(dated[2], 10);
+    if (day < 1 || day > 31) return undefined;
+    const inYear = (y: number) => new Date(y, MONTHS.indexOf(dated[1].toLowerCase()), day, h, min).getTime() / 1000;
+    if (dated[3]) return inYear(parseInt(dated[3], 10));
+    const years = [-1, 0, 1].map((dy) => inYear(now.getFullYear() + dy));
+    return years.reduce((a, b) => (Math.abs(b - nowSec) < Math.abs(a - nowSec) ? b : a));
+  }
   const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min, 0, 0);
   let t = d.getTime() / 1000;
   if (t < nowSec - 60) t += 24 * 3600; // already passed -> assume next day

@@ -2,6 +2,9 @@ export type AgentProvider = "claude" | "codex";
 
 export type SessionBucket = "limited" | "attention" | "working" | "ended" | "unknown";
 
+/** What stopped a limited session: the 5-hour ("session") limit, the weekly one, one model's own, or a passing API rate limit. */
+export type LimitKind = "session" | "weekly" | "model" | "rate";
+
 export type ClosingKind = "done" | "pending" | "blocked";
 export interface ClosingStatus { kind: ClosingKind; text: string }
 /** Finish time of a ⏳ closing line (epoch ms, null when it names none) and whether it is overdue (closingBuckets.ts). */
@@ -53,6 +56,8 @@ export interface SessionView {
   transcriptPath?: string;
   lastActivityMs: number;
   resetText?: string;
+  /** Set on limited Claude rows only. */
+  limitKind?: LimitKind;
   permissionMode?: string;
   notifMessage?: string;
   entrypoint?: string;

@@ -53,7 +53,7 @@ import { IDLE_MIN_MS, OPEN_COMMAND, TabWaker, nodeProbes, ownSessions, readLiveS
 import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
 import { OTHER_PROJECT, projectOf, readProjectRules } from "./projects";
-import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepQueue, withOverride } from "./autoResume";
+import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepCovers, sweepQueue, withOverride } from "./autoResume";
 import { submitAnswer } from "./answers";
 import { focusSkip, nothingTyped, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
 import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitForActive } from "./promptFocus";
@@ -4181,7 +4181,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       const v = queue[i++];
       if (feature === "autoResume" && !stillLimited(lastAllViews, v.sessionId)) {
         skipped++;
-        log(`${opts.doneLabel} skip ${v.key}: it continued on its own`);
+        log(`${opts.doneLabel} skip ${v.key}: it continued on its own or hit a longer limit`);
         if (resumeActive) resumeTimer = setTimeout(runOne, 0); // nothing was shown or typed
         return;
       }
@@ -4886,6 +4886,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         if (v.provider !== "claude") return { ok: false, message: "auto-resume is supported for Claude sessions only" };
         if (typeof cmd.enabled !== "boolean") return { ok: false, message: "enabled (true or false) is required" };
         if (groupOf(v) !== "limited") return { ok: false, message: "the session is not stopped by a limit" };
+        if (!sweepCovers(v)) return { ok: false, message: `auto-resume runs after the 5-hour reset; this session is stopped by the ${v.sub}` };
         await ctx.globalState.update(OVERRIDES_KEY, withOverride(autoResumeOverrides(), v.sessionId, cmd.enabled, Date.now()));
         maybeScheduleAutoResume(lastAllViews);
         const when = cmd.enabled && autoResumeAt ? `; the resume sweep runs at ${new Date(autoResumeAt).toLocaleTimeString()}` : "";

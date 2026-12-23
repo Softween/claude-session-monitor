@@ -71,6 +71,15 @@ describe("classifyLimit", () => {
     expect(r?.kind).toBe("session");
     expect(r?.resetText).toBe("1pm");
   });
+  it("tells the weekly limit and one model's own limit from the 5-hour one, with their dated reset", () => {
+    const weekly = classifyLimit("You've hit your weekly limit · resets Dec 23 at 7am (Europe/Istanbul)", 429);
+    expect([weekly?.kind, weekly?.label, weekly?.resetText]).toEqual(["weekly", "weekly limit", "Dec 23 at 7am"]);
+    const fable = classifyLimit("You've hit your Fable limit · resets Dec 21 at 4pm (Europe/Istanbul). Switch to another model to continue.", 429);
+    expect([fable?.kind, fable?.label, fable?.resetText]).toEqual(["model", "Fable limit", "Dec 21 at 4pm"]);
+    const next = classifyLimit("You've hit your Opus 5.6 limit · resets 6am (Europe/Istanbul)", 429); // a family or version not seen yet
+    expect([next?.kind, next?.label, next?.resetText]).toEqual(["model", "Opus 5.6 limit", "6am"]);
+    expect(classifyLimit("You've hit your monthly spend limit · /usage-credits to raise it", 429)).toBeNull();
+  });
   it("detects a rate limit", () => {
     const r = classifyLimit("API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited", 429);
     expect(r?.kind).toBe("rate");
@@ -103,6 +112,18 @@ describe("parseResetToEpoch", () => {
     const t = parseResetToEpoch("1:50pm", NOW);
     const future = parseResetToEpoch("1:50pm", (t as number) + 600); // 10 min after it would have passed
     expect((future as number) - ((t as number) + 600)).toBeGreaterThan(23 * 3600);
+  });
+  it("reads a dated reset as that day, also once it has passed and across the new year", () => {
+    const at = (y: number, mo: number, d: number, h: number, m = 0) => new Date(y, mo - 1, d, h, m).getTime() / 1000;
+    expect(parseResetToEpoch("Dec 23 at 7am", at(2026, 12, 20, 18))).toBe(at(2026, 12, 23, 7));
+    expect(parseResetToEpoch("Dec 23 at 7am", at(2026, 12, 23, 9))).toBe(at(2026, 12, 23, 7)); // passed: not tomorrow's
+    expect(parseResetToEpoch("Dec 24 at 5:30pm", at(2026, 12, 20, 18))).toBe(at(2026, 12, 24, 17, 30));
+    expect(parseResetToEpoch("Jan 2 at 7am", at(2026, 12, 29, 18))).toBe(at(2027, 1, 2, 7));
+    expect(parseResetToEpoch("Dec 30 at 7am", at(2027, 1, 1, 9))).toBe(at(2026, 12, 30, 7));
+    expect(parseResetToEpoch("Jan 2, 2027, 7am", at(2026, 12, 29, 18))).toBe(at(2027, 1, 2, 7));
+    expect(parseResetToEpoch("Dec 45 at 7am", at(2026, 12, 20, 18))).toBeUndefined();
+    expect(formatReset("Dec 23 at 7am", at(2026, 12, 20, 18))).toBe("Dec 23 at 7am (2d left)");
+    expect(formatReset("Dec 23 at 7am", at(2026, 12, 23, 9))).toBe("Dec 23 at 7am (now)");
   });
   it("returns undefined for garbage and out-of-range", () => {
     expect(parseResetToEpoch("nope", NOW)).toBeUndefined();

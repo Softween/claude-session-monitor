@@ -441,7 +441,7 @@ const REQUIRED_COMMANDS = [
 ];
 
 /** Session `sid` stopped by the 5-hour limit: Claude Code's 429 error entry is the newest one of its transcript. It names no reset, so the gauge's decides. */
-function stopAtLimit(sid: string): void {
+function stopAtLimit(sid: string, text = "You've hit your 5-hour limit"): void {
   const now = Date.now() / 1000;
   const dir = `${HOME}/.claude/projects/-repo`;
   const mon = `${HOME}/.claude/session-monitor`;
@@ -450,7 +450,7 @@ function stopAtLimit(sid: string): void {
   const tx = `${dir}/${sid}.jsonl`;
   const entry = {
     type: "assistant", isApiErrorMessage: true, apiErrorStatus: 429, entrypoint: "claude-vscode", cwd: "/repo",
-    message: { content: [{ type: "text", text: "You've hit your 5-hour limit" }], stop_reason: "stop_sequence" },
+    message: { content: [{ type: "text", text }], stop_reason: "stop_sequence" },
     timestamp: new Date((now - 20) * 1000).toISOString(),
   };
   fs.appendFileSync(tx, JSON.stringify(entry) + "\n");
@@ -2215,6 +2215,31 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     await vi.advanceTimersByTimeAsync(160_000);
     expect(typedInto).toEqual([NOTES_TAB]);
     expect(ui.infos).toContain("Claude Sessions: resume done · typed 1, skipped 0.");
+  });
+
+  it("auto-resume after the 5-hour reset types nothing into a session the weekly or a model's limit stopped", async () => {
+    limitResetSetup();
+    stopAtLimit("auth", "You've hit your weekly limit · resets Dec 23 at 7am (Europe/Istanbul)");
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    const typedInto = recordTyping(fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]));
+    const ui = recordMessages();
+    await vi.advanceTimersByTimeAsync(160_000);
+    expect(typedInto).toEqual([NOTES_TAB]);
+    expect(ui.infos).toContain("Claude Sessions: resume done · typed 1, skipped 0.");
+  });
+
+  it("auto-resume with only a model's limit in the list starts no sweep", async () => {
+    limitResetSetup();
+    seedSession("notes", NOTES);
+    stopAtLimit("notes", "You've hit your Fable limit · resets Dec 21 at 4pm (Europe/Istanbul). Switch to another model to continue.");
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    const typedInto = recordTyping(fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]));
+    const ui = recordMessages();
+    await vi.advanceTimersByTimeAsync(160_000);
+    expect(typedInto).toEqual([]);
+    expect(ui.infos.filter((m) => m.includes("auto resume"))).toEqual([]);
   });
 
   it("auto-resume with nobody limited starts no sweep, the 5h window at 99% or not", async () => {

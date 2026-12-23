@@ -26,6 +26,8 @@ function section(t: string) {
 section("1) classifyLimit() on ground-truth strings");
 for (const s of [
   "You've hit your session limit · resets 1:50pm (Europe/Istanbul)",
+  "You've hit your weekly limit · resets Dec 23 at 7am (Europe/Istanbul)",
+  "You've hit your Fable limit · resets Dec 21 at 4pm (Europe/Istanbul). Switch to another model to continue.",
   "API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited",
   "API Error: 529 Overloaded",
   "random assistant text",

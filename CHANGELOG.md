@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.56.5
+- **A session stopped by the weekly limit or by one model's own limit shows as Limited.** The monitor knew only the 5-hour error, so "You've hit your weekly limit" and "You've hit your Fable limit" left the session under Your turn. The row now names the limit that stopped it ("weekly limit", "Fable limit") and its reset with the time left; a model family that does not exist yet is named the same way.
+- **A reset with a date is read as that day.** "resets Dec 23 at 7am" was read as the next 7am; the date now counts, across the new year too, and a reset that has passed says so instead of moving to the next day.
+- **The resume sweep after a 5-hour reset leaves those sessions alone.** The 5-hour reset does not lift a weekly or a model limit, so a prompt typed then would only fail again. Their rows carry no `autoResume` for the phone, and an `autoResume` command for one is refused with the limit that stopped it.
+
 ## 2.56.4
 - **The resume sweep after a limit reset types only into sessions the limit stopped.** With `autoResumeAfterReset` on it also typed `resume` into every other open Claude session, finished ones and ones waiting for an answer included, and each spent a turn on it. A session that continued on its own before its turn in the sweep is skipped, and a 5-hour window at 99% with no limited session no longer schedules a sweep. **Resume All** is unchanged: started by hand, it still covers every open session.
 - **A session stopped by the 5-hour limit shows as Limited again.** Claude Code now words the error "You've hit your 5-hour limit" where it said "session limit"; the monitor knew only the old wording, so no session was ever Limited and the sweep had no way to tell which ones to resume.

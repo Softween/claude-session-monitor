@@ -1,7 +1,7 @@
 /**
  * autoResume.ts — per-session choice for the limit auto-resume (remote `autoResume`
  * command, the phone's limit card). claudeSessionMonitor.autoResumeAfterReset runs one
- * staggered resume sweep shortly after a limit resets; a limited Claude session can be
+ * staggered resume sweep shortly after the 5-hour limit resets; a session it stopped can be
  * switched on for that sweep (also with the setting off) or off (also with it on). The
  * choice is kept in globalState (shared by every window), applies while the session is
  * limited and is dropped once a refresh lists it as not limited, or after 7 days.
@@ -54,16 +54,22 @@ export function settledOverrides(overrides: Overrides, views: SessionView[]): Ov
   return dropped ? out : null;
 }
 
-const isLimitedClaude = (v: SessionView): boolean => v.provider === "claude" && groupOf(v) === "limited";
+/**
+ * Whether the sweep can be for this session at all. One stopped by the weekly limit or by a model's own
+ * limit is still stopped when the 5-hour window resets, so a prompt typed then only fails again.
+ */
+export function sweepCovers(v: SessionView): boolean {
+  return v.provider === "claude" && groupOf(v) === "limited" && v.limitKind !== "weekly" && v.limitKind !== "model";
+}
 
 /** Whether the sweep resumes this limited session: its own choice, else the setting (`all`). */
 export function autoResumeOn(v: SessionView, overrides: Overrides, all: boolean): boolean {
   return overrides[v.sessionId]?.enabled ?? all;
 }
 
-/** The limited Claude sessions the sweep is for; their reset times decide when it runs. */
+/** The sessions the sweep is for; their reset times decide when it runs. */
 export function limitedToResume(views: SessionView[], overrides: Overrides, all: boolean): SessionView[] {
-  return views.filter((v) => isLimitedClaude(v) && autoResumeOn(v, overrides, all));
+  return views.filter((v) => sweepCovers(v) && autoResumeOn(v, overrides, all));
 }
 
 /**
@@ -90,14 +96,14 @@ export function sweepQueue(views: SessionView[], overrides: Overrides, all: bool
   return limitedToResume(views, overrides, all).filter((v) => v.capabilities.bulkInput);
 }
 
-/** Whether a queued session is still stopped by the limit in the newest `views` (it may have continued since). */
+/** Whether the sweep still covers a queued session in the newest `views` (it may have continued, or hit the weekly limit, since). */
 export function stillLimited(views: SessionView[], sessionId: string): boolean {
-  return views.some((v) => v.sessionId === sessionId && isLimitedClaude(v));
+  return views.some((v) => v.sessionId === sessionId && sweepCovers(v));
 }
 
-/** A limited Claude row's snapshot field: on or off, and the scheduled sweep (epoch s) while on; null on other rows. */
+/** The snapshot field of a row the sweep covers: on or off, and the scheduled sweep (epoch s) while on; null on other rows. */
 export function rowAutoResume(v: SessionView, overrides: Overrides, all: boolean, sweepAtMs: number): FleetAutoResume | null {
-  if (!isLimitedClaude(v)) return null;
+  if (!sweepCovers(v)) return null;
   const enabled = autoResumeOn(v, overrides, all);
   return { enabled, at: enabled && sweepAtMs > 0 ? Math.floor(sweepAtMs / 1000) : null };
 }

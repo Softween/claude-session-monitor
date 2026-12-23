@@ -106,6 +106,21 @@ describe("who the auto-resume sweep is for", () => {
     expect(stillLimited(views, "codex")).toBe(false);
   });
 
+  it("leaves a session stopped by the weekly limit or a model's own limit alone, also one switched on", () => {
+    const dated = { resetText: "Dec 23 at 7am" };
+    const mixed = [
+      limited("plain", { limitKind: "session" }),
+      limited("weekly", { ...dated, sub: "weekly limit", limitKind: "weekly" }),
+      limited("model", { ...dated, sub: "Fable limit", limitKind: "model" }),
+    ];
+    const on = { weekly: { enabled: true, setAt: NOW }, model: { enabled: true, setAt: NOW } };
+    expect(ids(limitedToResume(mixed, on, true))).toEqual(["plain"]);
+    expect(ids(sweepQueue(mixed, on, true))).toEqual(["plain"]);
+    expect(limitedToResume(mixed, on, false)).toEqual([]);
+    expect(mixed.map((v) => stillLimited(mixed, v.sessionId))).toEqual([true, false, false]); // hit it before its turn in the sweep
+    expect(mixed.map((v) => rowAutoResume(v, on, true, NOW)?.enabled ?? null)).toEqual([true, null, null]);
+  });
+
   it("puts {enabled, at} on limited Claude rows only, at = the scheduled sweep while on", () => {
     expect(rowAutoResume(limited("on"), o, false, NOW + 90_500)).toEqual({ enabled: true, at: Math.floor((NOW + 90_500) / 1000) });
     expect(rowAutoResume(limited("off"), o, true, NOW + 90_500)).toEqual({ enabled: false, at: null });

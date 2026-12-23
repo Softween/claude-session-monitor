@@ -1974,6 +1974,45 @@ describe("active login and Use this account", () => {
     expect(ctx.secrets.store).not.toHaveBeenCalled();
   });
 
+  it("on a second Mac (claude-switch's vault-own) the usage poll takes the login from there and seeds nothing, neither into it nor into vault/", async () => {
+    installSwitchCli();
+    fs.mkdirSync(`${SW}/vault-own`, { recursive: true });
+    fs.writeFileSync(`${SW}/config.json`, JSON.stringify({ stores: "both", role: "second" }));
+    const file = `${SW}/vault-own/${UB}.json`;
+    fs.writeFileSync(file, JSON.stringify({ claudeAiOauth: loginOf("here", 3_600_000), email: "b@x.com" }), { mode: 0o600 });
+    const foreign = cliVaultHolds(UB, loginOf("other", 5 * 3_600_000)); // the other Mac's, left in the old folder
+    const before = [file, foreign].map((f) => fs.readFileSync(f, "utf8"));
+    try {
+      const { tokensUsed, refreshes } = await passivePass(new Map());
+      expect(tokensUsed).toContain("at-here");
+      expect(tokensUsed).not.toContain("at-other");
+      expect(refreshes).toEqual([]);
+      expect([file, foreign].map((f) => fs.readFileSync(f, "utf8"))).toEqual(before);
+    } finally {
+      fs.rmSync(`${SW}/config.json`);
+      fs.rmSync(`${SW}/vault-own`, { recursive: true });
+    }
+  });
+
+  it("on a second Mac a newer login stored here is read, never seeded: claude-switch captures logins itself", async () => {
+    installSwitchCli();
+    fs.mkdirSync(`${SW}/vault-own`, { recursive: true });
+    fs.writeFileSync(`${SW}/config.json`, JSON.stringify({ stores: "both", role: "second" }));
+    const file = `${SW}/vault-own/${UB}.json`;
+    fs.writeFileSync(file, JSON.stringify({ claudeAiOauth: loginOf("here", 3_600_000), email: "b@x.com" }), { mode: 0o600 });
+    const before = fs.readFileSync(file, "utf8");
+    try {
+      const { tokensUsed, refreshes } = await passivePass(new Map([...storedAs(loginOf("newer", 6 * 3_600_000), UB), [`csm.origin.${UB}`, tokenFingerprint("rt-newer")!]]));
+      expect(tokensUsed).toContain("at-newer");
+      expect(refreshes).toEqual([]);
+      expect(debugLog()).not.toContain("cli vault seeded");
+      expect(fs.readFileSync(file, "utf8")).toBe(before);
+    } finally {
+      fs.rmSync(`${SW}/config.json`);
+      fs.rmSync(`${SW}/vault-own`, { recursive: true });
+    }
+  });
+
   it("a local window does not seed a stored login another computer's window left there: the login of claude-switch's vault replaces it", async () => {
     installSwitchCli();
     const here = loginOf("here", 3_600_000);

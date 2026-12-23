@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { buildSeedBlob, decidePassiveSource, readCliVault, shouldSeed, vaultFilePath, writeCliVault } from "../src/cliVault";
+import { buildSeedBlob, cliKeepsOwnVault, cliVaultDir, decidePassiveSource, readCliVault, shouldSeed, vaultFilePath, writeCliVault } from "../src/cliVault";
 
 const UUID = "123e4567-e89b-12d3-a456-426614174000";
 const tok = (rt: string, exp: number) => ({ accessToken: "at-" + rt, refreshToken: rt, expiresAt: exp });
@@ -26,6 +26,28 @@ describe("vault path", () => {
     expect(vaultFilePath("../../etc/passwd", "/v")).toBeNull();
     expect(vaultFilePath("ABC", "/v")).toBeNull();
     expect(vaultFilePath(UUID.toUpperCase(), "/v")).toBeNull();
+  });
+});
+
+describe("which folder is claude-switch's vault", () => {
+  let state: string;
+  beforeEach(() => {
+    state = fs.mkdtempSync(path.join(os.tmpdir(), "csm-state-"));
+  });
+  afterEach(() => fs.rmSync(state, { recursive: true, force: true }));
+
+  it.each([
+    ["no config", null, "vault"],
+    ["a config without the mode", '{"priority":["a@b.c"]}', "vault"],
+    ["other values", '{"stores":"keychain","role":"main"}', "vault"],
+    ["an unreadable config", "{", "vault"],
+    ["null", "null", "vault"],
+    ["both login stores", '{"stores":"both"}', "vault-own"],
+    ["the second Mac", '{"role":"second"}', "vault-own"],
+  ])("%s", (_name, config, folder) => {
+    if (config !== null) fs.writeFileSync(path.join(state, "config.json"), config);
+    expect(cliVaultDir(state)).toBe(path.join(state, folder));
+    expect(cliKeepsOwnVault(state)).toBe(folder === "vault-own");
   });
 });
 

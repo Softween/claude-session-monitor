@@ -48,7 +48,7 @@ import { ResumeRegistry, isClaudeCliCommand, isClaudeSessionCommand } from "./re
 import { allowedCwds, mergeSeen, withoutPaths } from "./remoteCwds";
 import { startNewSession } from "./remoteNewSession";
 import { startNewTab, type NewTabDeps } from "./remoteNewTab";
-import { buildSeedBlob, decidePassiveSource, keeperWaiting, readCliVault, shouldSeed, writeCliVault } from "./cliVault";
+import { cliKeepsOwnVault, buildSeedBlob, decidePassiveSource, keeperWaiting, readCliVault, shouldSeed, writeCliVault } from "./cliVault";
 import { IDLE_MIN_MS, OPEN_COMMAND, TabWaker, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
 import { WindowIdle } from "./windowIdle";
 import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
@@ -2650,7 +2650,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
             a = accountsFile.accounts.find((x) => x.id === a.id) ?? a;
             changed = true;
           }
-        } else if (cliPresent && vault && source === "use-own-and-seed" && shouldSeed(seededRefreshTokens.get(a.id), vault.refreshToken) && (await seedOwnerConfirmed(a.id, vault))) {
+        } else if (cliPresent && !cliKeepsOwnVault() && vault && source === "use-own-and-seed" && shouldSeed(seededRefreshTokens.get(a.id), vault.refreshToken) && (await seedOwnerConfirmed(a.id, vault))) {
           let ident: Record<string, unknown> | undefined;
           try {
             ident = parseJsonObject(await logins.get(vaultIdentKey(a.id)));

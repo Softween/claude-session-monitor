@@ -3,6 +3,7 @@
 // The CLI keeper owns refreshing passive tokens; the extension only reads/seeds this vault,
 // and only while the CLI is installed (switchInstalled): without it nothing here is read
 // or created and the extension refreshes passive tokens itself.
+// On a second Mac (cliKeepsOwnVault) the folder is vault-own/ and claude-switch alone writes it.
 // Pure helpers first (unit-tested), thin file I/O last. Token values are never logged.
 
 import * as fs from "fs";
@@ -10,8 +11,27 @@ import * as os from "os";
 import * as path from "path";
 import type { OAuthBlob } from "./rotation";
 
-export const CLI_VAULT_DIR = path.join(os.homedir(), ".claude", "state", "claude-switch", "vault");
+const CLI_STATE_DIR = path.join(os.homedir(), ".claude", "state", "claude-switch");
 const UUID_RE = /^[0-9a-f-]{36}$/;
+
+/**
+ * claude-switch's config.json says `"stores": "both"` or `"role": "second"` (a second Mac): it keeps this Mac's logins in
+ * vault-own/, because older builds of this extension left the other Mac's in vault/. It captures every login there itself,
+ * so nothing is seeded. Read at each use: the mode can be set while windows are open.
+ */
+export function cliKeepsOwnVault(stateDir: string = CLI_STATE_DIR): boolean {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(stateDir, "config.json"), "utf8")) as { stores?: unknown; role?: unknown } | null;
+    return c?.stores === "both" || c?.role === "second";
+  } catch {
+    return false; // no config: the shared vault
+  }
+}
+
+/** The folder claude-switch keeps its logins in on this computer. */
+export function cliVaultDir(stateDir: string = CLI_STATE_DIR): string {
+  return path.join(stateDir, cliKeepsOwnVault(stateDir) ? "vault-own" : "vault");
+}
 
 export interface CliVaultBlob {
   claudeAiOauth?: OAuthBlob;
@@ -39,7 +59,7 @@ export function shouldSeed(lastSeededRefreshToken: string | undefined, refreshTo
 }
 
 /** Vault file path for an account, or null when the uuid is not a plain uuid (no path escape). */
-export function vaultFilePath(uuid: string, dir: string = CLI_VAULT_DIR): string | null {
+export function vaultFilePath(uuid: string, dir: string = cliVaultDir()): string | null {
   return UUID_RE.test(uuid) ? path.join(dir, `${uuid}.json`) : null;
 }
 
@@ -52,7 +72,7 @@ export function buildSeedBlob(own: OAuthBlob, oauthAccount: Record<string, unkno
 /** Accounts whose CLI and own tokens are both expired: the keeper has to refresh them. */
 export const keeperWaiting = new Set<string>();
 
-export async function readCliVault(uuid: string, debug: (m: string) => void = () => {}, dir: string = CLI_VAULT_DIR): Promise<CliVaultBlob | null> {
+export async function readCliVault(uuid: string, debug: (m: string) => void = () => {}, dir: string = cliVaultDir()): Promise<CliVaultBlob | null> {
   const file = vaultFilePath(uuid, dir);
   if (!file) return null;
   try {
@@ -70,7 +90,7 @@ export async function writeCliVault(
   uuid: string,
   blob: CliVaultBlob,
   debug: (m: string) => void = () => {},
-  dir: string = CLI_VAULT_DIR,
+  dir: string = cliVaultDir(),
 ): Promise<boolean> {
   const file = vaultFilePath(uuid, dir);
   if (!file) return false;

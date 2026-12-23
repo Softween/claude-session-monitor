@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.56.8
+- **On a second Mac the usage of every account comes from that Mac's own logins.** claude-switch keeps them in `vault-own/` there (its `config.json` says `"stores": "both"` or `"role": "second"`), but the extension went on reading `vault/`, so an account added on that Mac showed no usage. It now reads the folder claude-switch uses, and saves no login into it: claude-switch captures them itself.
+
 ## 2.56.7
 - **Claude logins stay on their own computer when you work in a remote window.** VS Code keeps an extension's secrets on the computer you sit at, so a Remote-SSH window on a second Mac read and saved Claude logins in the same place as the local windows, and with claude-switch installed each Mac could write the other's login into its own vault. Refresh tokens rotate, so the first Mac to refresh a shared login signed the other one out. A remote window now keeps its logins under keys of the computer it runs on. Local windows keep theirs, so nobody has to log in again; a remote Mac without claude-switch needs one login per inactive account.
 - **A stored login another computer left behind is not used.** Every login the extension stores is marked. With claude-switch installed, a login that has no mark and is not in claude-switch's vault on this computer is neither saved to that vault, nor refreshed, nor switched to; the vault's own entry replaces it.

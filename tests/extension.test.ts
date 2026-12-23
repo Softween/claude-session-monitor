@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterAll, afterEach } from "vites
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
-import { env as vscodeEnv, window as vscodeWindow } from "vscode";
+import { env as vscodeEnv, window as vscodeWindow, workspace as vscodeWorkspace } from "vscode";
 
 // Isolate the extension from the real home: core derives its dirs from os.homedir().
 const HOME = "/tmp/csm-ext-test";
@@ -714,6 +714,95 @@ describe("extension activate()", () => {
     expect(rec.infoMessages.filter((m) => m.includes("has no open tab"))).toEqual([]);
     const record = JSON.parse(fs.readFileSync(`${HOME}/.claude/session-monitor/tabs-debug.json`, "utf8"));
     expect(record.action).toBe("claude-vscode.editor.open (session runs in this window)");
+  });
+
+  describe("openSession on a session no tab or terminal of this window holds", () => {
+    const row = (sessionId: string, title: string) => ({
+      key: `claude:${sessionId}`,
+      provider: "claude",
+      title,
+      sessionId,
+      bucket: "attention",
+      sub: "your turn",
+      capabilities: { focus: true, transcript: true, resume: true, kill: true, bulkInput: true },
+      transcriptPath: `${HOME}/.claude/projects/-work-repo/${sessionId}.jsonl`,
+      tooltip: "",
+      detail: "",
+      lastActivityMs: Date.now(),
+      stale: false,
+      matchLabels: [title],
+    });
+    /** A live process outside this window that runs `sessionId`. */
+    const runElsewhere = (sessionId: string, status: string) => {
+      alive.add(4242);
+      fs.mkdirSync(`${HOME}/.claude/sessions`, { recursive: true });
+      fs.writeFileSync(`${HOME}/.claude/sessions/4242.json`, JSON.stringify({ pid: 4242, sessionId, entrypoint: "claude-vscode", status }));
+    };
+    const click = (sessionId: string, title: string) => rec.commands.get("claudeSessionMonitor.openSession")!(row(sessionId, title));
+    const opened = (sid: string) => rec.executeCalls.filter((c) => c.id === "claude-vscode.editor.open" && c.args[0] === sid);
+    const alive = new Set<number>();
+    let answer: string | undefined;
+    let kill: any;
+    let info: any;
+
+    beforeEach(() => {
+      alive.clear();
+      answer = undefined;
+      kill = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+        if (!alive.has(pid)) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+        if (signal === "SIGTERM") alive.delete(pid);
+        return true;
+      }) as any);
+      info = vi.spyOn(vscodeWindow, "showInformationMessage").mockImplementation((async () => answer) as any);
+      (vscodeWorkspace as any).workspaceFolders = [{ uri: { fsPath: "/work/repo" } }];
+      rec.execFileImpl = (args) => {
+        if (args[0] !== "ps") return false;
+        const table = String(args[1]).includes("ppid=,pcpu=");
+        args[args.length - 1](null, table ? "4242 77 0.0 1024\n" : "/x/anthropic.claude-code-2/resources/native-binary/claude\n", "");
+        return true;
+      };
+      lastCtx = mkCtx();
+      ext.activate(lastCtx);
+      rec.executeCalls.length = 0;
+    });
+    afterEach(() => {
+      (vscodeWorkspace as any).workspaceFolders = undefined;
+      fs.rmSync(`${HOME}/.claude/sessions/4242.json`, { force: true });
+      kill.mockRestore();
+      info.mockRestore();
+    });
+
+    it("moves one that waits for an answer in another window: ends its process, then opens the tab", async () => {
+      runElsewhere("waits-elsewhere", "waiting");
+      answer = "Open Here";
+      await click("waits-elsewhere", "Asks something");
+      await vi.waitFor(() => expect(opened("waits-elsewhere")).toHaveLength(1));
+      expect(kill).toHaveBeenCalledWith(4242, "SIGTERM");
+      const [text, ...buttons] = info.mock.calls.at(-1);
+      expect(text).toContain("is waiting for your answer in another window");
+      expect(buttons).toEqual(["Open Here", "Open Transcript", "Copy ID"]);
+    });
+
+    it("stops nothing until Open Here is chosen", async () => {
+      runElsewhere("idle-elsewhere", "idle");
+      await click("idle-elsewhere", "Finished there");
+      await vi.waitFor(() => expect(info).toHaveBeenCalled());
+      expect(kill).not.toHaveBeenCalledWith(4242, "SIGTERM");
+      expect(opened("idle-elsewhere")).toEqual([]);
+    });
+
+    it("offers no move while the session works", async () => {
+      runElsewhere("works-elsewhere", "busy");
+      await click("works-elsewhere", "Works there");
+      await vi.waitFor(() => expect(info).toHaveBeenCalled());
+      expect(info.mock.calls.at(-1).slice(1)).toEqual(["Open Transcript", "Copy ID"]);
+    });
+
+    it("opens one that runs nowhere in a tab without asking", async () => {
+      await click("runs-nowhere", "Closed session");
+      await vi.waitFor(() => expect(opened("runs-nowhere")).toHaveLength(1));
+      expect(info).not.toHaveBeenCalled();
+    });
   });
 
   it("persists a hidden ended Codex dismissal across activation reloads", async () => {

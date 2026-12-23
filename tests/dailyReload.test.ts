@@ -38,6 +38,7 @@ import {
   type DecisionInput,
 } from "../src/dailyReload";
 import { readLiveSessions } from "../src/wakeTabs";
+import { WindowIdle, type WindowUse } from "../src/windowIdle";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -152,6 +153,22 @@ describe("DailyReloader", () => {
     await vi.advanceTimersByTimeAsync(30 * MIN);
     expect(h.reloads()).toBe(1);
     expect(h.warnings).toHaveLength(1);
+    h.reloader.dispose();
+  });
+
+  it("a remote window: nothing acts while it is focused, active false, the user typing in a tab; unused for dailyReloadIdleMinutes it reloads", async () => {
+    let win: WindowUse = { focused: true, active: false };
+    const idle = new WindowIdle(() => win, () => Date.now());
+    const h = harness();
+    Object.defineProperty(h.st, "idle", { get: () => idle.idleMs() });
+    await vi.advanceTimersByTimeAsync(3 * H);
+    expect(h.warnings).toEqual([]);
+    win = { focused: false, active: false };
+    idle.observe();
+    await vi.advanceTimersByTimeAsync(5 * MIN - 1_000);
+    expect(h.warnings).toEqual([]);
+    await vi.advanceTimersByTimeAsync(TICK_MS + COUNTDOWN_MS);
+    expect(h.reloads()).toBe(1);
     h.reloader.dispose();
   });
 

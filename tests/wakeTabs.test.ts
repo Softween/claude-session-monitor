@@ -21,6 +21,7 @@ import {
   type RegistryEntry,
   type WakeDeps,
 } from "../src/wakeTabs";
+import { WindowIdle, type WindowUse } from "../src/windowIdle";
 
 const NOW = Date.UTC(2026, 10, 10, 6, 15, 0); // 08:15 Istanbul, the restart of 2026-11-10
 const none = (): undefined => undefined;
@@ -334,6 +335,25 @@ describe("preconditions", () => {
     expect(h.logs.filter((l) => l.startsWith("wake: postponed"))).toEqual(["wake: postponed (user active), 1 pending"]);
     focused = false;
     await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.executeCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("a remote window: nothing acts while it is focused, active false, the user typing in a tab, nor within 20 s of its last use", async () => {
+    let win: WindowUse = { focused: true, active: false };
+    const idle = new WindowIdle(() => win, () => Date.now());
+    const set = (next: WindowUse): void => {
+      win = next;
+      idle.observe();
+    };
+    const h = harness({ idleMs: async () => idle.idleMs(), windowFocused: () => win.focused }, { [REGISTRY_KEY]: [reg("a")] });
+    h.waker.start();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    set({ focused: false, active: true }); // clicked in it, then went to another app
+    await vi.advanceTimersByTimeAsync(40_000);
+    set({ focused: false, active: false });
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(h.executeCommand).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(31_000);
     expect(h.executeCommand).toHaveBeenCalledTimes(1);
   });
 

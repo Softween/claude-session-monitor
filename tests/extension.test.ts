@@ -30,6 +30,7 @@ const rec = vi.hoisted(() => ({
   claudeCode: { version: "2.1.327", active: true } as { version: string; active: boolean } | null,
   claudeCommands: ["claude-vscode.editor.open", "claude-vscode.focus"] as string[],
   extensionListeners: [] as Array<() => void>,
+  windowListeners: [] as Array<() => void>, // onDidChangeWindowState
 }));
 
 vi.mock("os", async (orig) => {
@@ -230,8 +231,12 @@ vi.mock("vscode", () => {
       tabGroups: { all: [], activeTabGroup: { activeTab: undefined }, onDidChangeTabs: () => ({ dispose() {} }) },
       state: { focused: true },
       activeTextEditor: undefined as unknown,
-      onDidChangeWindowState: () => ({ dispose() {} }),
+      onDidChangeWindowState: (listener: () => void) => {
+        rec.windowListeners.push(listener);
+        return { dispose() {} };
+      },
     },
+    env: { remoteName: undefined as string | undefined },
     workspace: {
       getConfiguration: () => ({
         get: (key: string, def: any) => (rec.config.has(key) ? rec.config.get(key) : def),
@@ -411,6 +416,7 @@ afterEach(() => {
   rec.claudeCode = { version: "2.1.327", active: true };
   rec.claudeCommands = ["claude-vscode.editor.open", "claude-vscode.focus"];
   rec.extensionListeners.length = 0;
+  rec.windowListeners.length = 0;
   keeperWaiting.clear(); // module-level: one test's claude-switch keeper state must not leak into the next
   lastCtx = undefined;
   vi.useRealTimers();
@@ -2116,6 +2122,13 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     };
   }
 
+  /** The idle time is read on macOS only. */
+  function onMacOS(): void {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    restorers.push(() => Object.defineProperty(process, "platform", platform));
+  }
+
   /** Two sessions with open tabs, the sweep's messages and typing recorded, input idle for `idleMs()`. */
   async function idleSweepSetup(idleMs: () => number) {
     vi.useFakeTimers();
@@ -2129,9 +2142,7 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     const ui = recordMessages();
     const typedInto = recordTyping(e);
     answerIdle(idleMs);
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...platform, value: "darwin" }); // the idle time is read on macOS only
-    restorers.push(() => Object.defineProperty(process, "platform", platform));
+    onMacOS();
     return { ui, typedInto };
   }
 
@@ -2152,6 +2163,53 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     expect(ui.sweeps).toEqual([expect.stringContaining("for 2 session(s)")]);
     expect(ui.infos.filter((m) => m.includes("you were away"))).toEqual([]);
     expect(typedInto).toHaveLength(2);
+  });
+
+  /** The window is a Remote-SSH one until the test ends; the returned function changes its state and fires the event. */
+  function remoteWindow(): (state: { focused: boolean; active: boolean }) => void {
+    const { env, window } = vscodeApi;
+    const saved = window.state;
+    env.remoteName = "ssh-remote";
+    restorers.push(() => {
+      env.remoteName = undefined;
+      window.state = saved;
+    });
+    return (state) => {
+      window.state = state;
+      for (const listener of rec.windowListeners) listener();
+    };
+  }
+  const ioregReads = (): number => rec.execFiles.filter((args) => args[0] === "ioreg").length;
+
+  it("in a remote window the idle time is the window's own, not the ioreg one of the computer the extension host runs on", async () => {
+    const setWindow = remoteWindow();
+    const { ui } = await idleSweepSetup(() => 60_000); // nobody types on the remote computer
+    setWindow({ focused: true, active: false }); // the user types in a Claude Code tab
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(ui.sweeps).toEqual([expect.stringContaining("for 2 session(s)")]);
+    expect(ui.infos.filter((m) => m.includes("you were away"))).toEqual([]);
+
+    setWindow({ focused: false, active: false });
+    await vi.advanceTimersByTimeAsync(20_000);
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ui.sweeps).toHaveLength(1);
+    expect(ui.infos).toContainEqual(expect.stringContaining("you were away, so resume started without asking"));
+    expect(ioregReads()).toBe(0);
+  });
+
+  it("in a remote window the restart guard still reads ioreg", async () => {
+    vi.useFakeTimers();
+    remoteWindow();
+    onMacOS();
+    answerIdle(() => 60_000);
+    rec.config.set("restartGuard", true);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ioregReads()).toBe(1); // idle for 2 s already: the guard does not wait for the window to lose the focus
   });
 
   it("a sweep started with nobody at the keyboard waits while it is used and goes on once it is idle again", async () => {

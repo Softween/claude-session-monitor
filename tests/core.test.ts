@@ -1067,6 +1067,60 @@ describe("resolve / collectSessions branch coverage", () => {
     expect(v?.pid).toBeUndefined(); // no process until the tab is shown
   });
 
+  describe("a session whose process went away in the middle of a turn", () => {
+    const use = (dt: number, name = "Bash") => ({ type: "assistant", entrypoint: "claude-vscode", cwd: "/repo", timestamp: iso(NOW + dt), message: { content: [{ type: "tool_use", id: "t1", name, input: {} }], stop_reason: "tool_use" } });
+    const result = (dt: number) => ({ type: "user", timestamp: iso(NOW + dt), message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } });
+    const said = (dt: number, content: string, over: object = {}) => ({ type: "user", timestamp: iso(NOW + dt), message: { content }, ...over });
+    const done = (dt: number) => ({ type: "assistant", entrypoint: "claude-vscode", timestamp: iso(NOW + dt), message: { content: [{ type: "text", text: "body\n✅ all done" }], stop_reason: "end_turn" } });
+    const noResponse = { type: "assistant", timestamp: iso(NOW - 20), message: { model: "<synthetic>", content: [{ type: "text", text: "No response requested." }], stop_reason: "stop_sequence" } };
+    const stopped = said(-61, "[Request interrupted by user for tool use]", { interruptedByShutdown: true });
+    const reload: Partial<HookStatus> = { state: "ended", event: "SessionEnd", reason: "other", ts: NOW - 60 };
+    const reopened: Partial<HookStatus> = { state: "idle", event: "SessionStart", source: "resume", ts: NOW - 30 };
+    let n = 0;
+    const row = (hook: Partial<HookStatus>, lines: object[]) => {
+      const sid = `cut${n++}`;
+      const status = { session_id: sid, cwd: "/repo", transcript_path: writeTranscript(`${sid}.jsonl`, lines), ...hook } as HookStatus;
+      return collect([status], { hasOpenTab: () => true, closingMarkers: true }).find((x) => x.sessionId === sid);
+    };
+
+    it.each<[string, Partial<HookStatus>, object[]]>([
+      ["a tool was running", reload, [use(-70)]],
+      ["a tool had just answered", reload, [use(-75), result(-70)]],
+      ["its last line is stamped just after the end hook", reload, [use(-57)]],
+      ["a prompt had no answer yet", reload, [done(-90), said(-70, "go on")]],
+      ["the tab is open again and Claude Code wrote its no-response line", reopened, [use(-75), result(-70), noResponse]],
+      ["that line is the newest signal", { ...reopened, ts: NOW - 40 }, [use(-75), result(-70), noResponse]],
+      ["a background task's end was only recorded", reopened, [use(-75), result(-70), said(-20, "<task-notification>x</task-notification>", { queueTranscriptOnly: true })]],
+    ])("is interrupted, not your turn: %s", (_name, hook, lines) => {
+      const v = row(hook, lines);
+      expect(v).toMatchObject({ bucket: "attention", sub: "interrupted" });
+      expect(v?.tooltip).toContain("in the middle of a turn");
+    });
+
+    it.each<[string, Partial<HookStatus>, object[]]>([
+      ["the turn was finished", reload, [use(-80), result(-75), done(-70)]],
+      ["a question was open", reload, [use(-70, "AskUserQuestion")]],
+      ["the reload closed an open question", reload, [use(-70, "AskUserQuestion"), result(-61), stopped]],
+      ["the user had stopped the turn", reopened, [use(-70), result(-61), stopped, noResponse]],
+      ["only a local command followed the finished turn", reload, [done(-80), said(-70, "<command-name>/model</command-name>")]],
+      ["the Stop hook ran before the final answer reached the transcript", { state: "idle", event: "Stop", ts: NOW - 60 }, [use(-75), result(-70)]],
+    ])("is your turn when %s", (_name, hook, lines) => {
+      expect(row(hook, lines)).toMatchObject({ bucket: "attention", sub: "your turn" });
+    });
+
+    it("keeps the closing line of a finished turn when a notification is only recorded after it", () => {
+      const v = row(reopened, [done(-70), said(-20, "<task-notification>x</task-notification>", { queueTranscriptOnly: true })]);
+      expect(v).toMatchObject({ bucket: "attention", sub: "your turn", closing: { kind: "done" } });
+    });
+
+    it("an auto-compact inside a turn keeps it working; one after a finished turn is your turn", () => {
+      const compact: Partial<HookStatus> = { state: "idle", event: "SessionStart", source: "compact", ts: NOW - 10 };
+      const summary = said(-12, "This session is being continued from a previous conversation", { isCompactSummary: true });
+      expect(row(compact, [use(-75), result(-70), summary])).toMatchObject({ bucket: "working", sub: "working" });
+      expect(row(compact, [done(-70), summary])).toMatchObject({ bucket: "attention", sub: "your turn" });
+    });
+  });
+
   it("a session ended by /clear stays ended while its tab is open (the tab runs a new session id)", () => {
     const p = writeTranscript("rc.jsonl", [
       { type: "custom-title", customTitle: "LAUNCHSPACE s13 - tek girdi", timestamp: iso(NOW - 90) },

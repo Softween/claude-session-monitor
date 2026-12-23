@@ -23,7 +23,7 @@ const WRITE_EVERY_MS = 10_000;
 /** What a row needs on the other Mac; the process, the transcript and the tab stay here. */
 const SHARED = [
   "key", "provider", "sessionId", "title", "bucket", "sub", "tooltip", "lastActivityMs", "stale",
-  "resetText", "closing", "closingTiming", "model", "effort", "cwd", "cwdLabel", "project", "account",
+  "resetText", "closing", "closingTiming", "followed", "model", "effort", "cwd", "cwdLabel", "project", "account",
 ] as const;
 export type SharedRow = Pick<SessionView, (typeof SHARED)[number]>;
 
@@ -69,6 +69,7 @@ function fromRow(r: unknown, machine: string): SessionView | undefined {
     resetText: str(r.resetText),
     closing: closing as unknown as SessionView["closing"],
     closingTiming: timing ? { dueMs: num(timing.dueMs) ?? null, overdue: timing.overdue === true } : undefined,
+    followed: r.followed === true || undefined,
     model: str(r.model),
     effort: str(r.effort),
     cwd: str(r.cwd),

@@ -28,7 +28,7 @@ import {
   type SessionHookStatus,
   type SessionView,
 } from "./providers/types";
-import { pendingTiming, timingNote } from "./closingBuckets";
+import { INTERRUPTED, pendingTiming, timingNote } from "./closingBuckets";
 import { planNames } from "./works";
 
 export type { AgentProvider, ClosingKind, ClosingStatus, SessionView } from "./providers/types";
@@ -83,6 +83,7 @@ export interface TxInfo {
   model?: string; // model id of the newest assistant line (message.model)
   effort?: string; // reasoning effort of the newest real assistant line (top-level `effort`)
   closing?: ClosingStatus; // closing status line of the newest end_turn text
+  openTurn?: boolean; // the newest turn has no final answer yet and the user did not stop it (turnOpen)
   askPending?: boolean; // the newest tool_use is AskUserQuestion and no tool_result answered it yet
   toolRefs?: string[]; // paths and commands of the newest tool calls, oldest first (projectOf)
   planRefs?: string[]; // plan folder names the tool calls named, oldest first (works.ts)
@@ -423,6 +424,21 @@ function classifyConvLine(obj: any): {
   return { kind: "user_text", ctype: "user" };
 }
 
+const END_FLUSH_SEC = 10; // a process that ends mid-turn stamps its last transcript lines up to a few seconds after its SessionEnd hook
+const NO_RESPONSE = "No response requested."; // Claude Code's own line when it reopens a session whose turn was cut
+// User lines no turn answers: the echo of a local command or a ! shell command.
+const ECHO_RE = /^\s*<(?:local-command-|command-name>|command-message>|command-args>|bash-input>|bash-stdout>|bash-stderr>)/;
+
+/** Whether the turn is still open after this line; undefined when the line says nothing about it. */
+function turnOpen(obj: any, kind: ConvKind): boolean | undefined {
+  if (kind === "end_turn") return lastText(obj).trim() === NO_RESPONSE ? undefined : false;
+  if (kind !== "user_text") return true;
+  const text = extractText(obj);
+  if (obj.isCompactSummary === true || ECHO_RE.test(text)) return undefined;
+  // Esc, or a window reload while a question was open: either way the next move is the user's.
+  return !text.startsWith("[Request interrupted by user");
+}
+
 const MAX_TOOL_REFS = 40;
 const MAX_REF_CHARS = 300;
 const MAX_PLAN_REFS = 40; // plan names kept apart from toolRefs, so a session that has not touched its plan lately keeps it
@@ -513,7 +529,8 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
       }
     }
 
-    if (type === "user" || type === "assistant") {
+    // queueTranscriptOnly: a notification Claude Code only records when it reopens a session; no turn starts on it.
+    if ((type === "user" || type === "assistant") && obj.queueTranscriptOnly !== true) {
       // Last writer wins, EXCEPT a same-second tie must not clear an api_error limit
       // (e.g. a user line written in the same second as a 429 would hide the limit).
       if (ts > info.convTs || (ts === info.convTs && info.convKind !== "api_error")) {
@@ -522,6 +539,7 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
         info.convKind = c.kind;
         info.convType = c.ctype;
         info.limit = c.kind === "api_error" ? c.limit : undefined;
+        info.openTurn = turnOpen(obj, c.kind) ?? info.openTurn;
         // A thinking-only end_turn line has no text and keeps the marker its later
         // text line sets; any other newer user/assistant line clears it.
         const t = c.kind === "end_turn" ? lastText(obj) : "";
@@ -799,6 +817,9 @@ function resolve(
   let limitKind: LimitKind | undefined;
   let stale = false;
 
+  // A session start or end while a turn is open: the process went away mid-turn (a window reload, a crash).
+  const cut = tx?.openTurn === true && !tx.askPending && (hook?.event === "SessionStart" || hook?.event === "SessionEnd");
+
   const applyWorking = () => {
     bucket = "working";
     stale = now - lastActivity > STALE_SECONDS;
@@ -815,7 +836,7 @@ function resolve(
   }
 
   // 2) hook is the newest signal -> trust its state.
-  if (bucket === "unknown" && hook && hookTs >= convTs) {
+  if (bucket === "unknown" && hook && hookTs + (hook.event === "SessionEnd" ? END_FLUSH_SEC : 0) >= convTs) {
     switch (hook.state) {
       case "working":
         applyWorking();
@@ -825,8 +846,11 @@ function resolve(
         sub = "waiting for you";
         break;
       case "idle":
-        bucket = "attention";
-        sub = "your turn";
+        if (cut && hook.source === "compact") applyWorking(); // auto-compact restarts the session inside a turn
+        else {
+          bucket = "attention";
+          sub = cut ? INTERRUPTED : "your turn";
+        }
         break;
       case "ended":
         bucket = "ended";
@@ -848,7 +872,7 @@ function resolve(
         break;
       case "end_turn":
         bucket = "attention";
-        sub = "your turn";
+        sub = tx.openTurn && !tx.askPending ? INTERRUPTED : "your turn"; // open: the line is NO_RESPONSE
         break;
       case "api_error":
         bucket = "attention";
@@ -878,6 +902,7 @@ function resolve(
     tabName && prompt ? `last prompt: ${prompt.slice(0, 200)}` : "",
     "provider: Claude",
     `status: ${sub}`,
+    sub === INTERRUPTED ? "its process ended in the middle of a turn (for example a window reload); it goes on once its tab is open" : "",
     closing ? `closing: ${closingEmoji(closing.kind)} ${closing.text}` : "",
     closingTiming ? timingNote(closingTiming) : "",
     model ? `model: ${model}` : "",
@@ -1187,7 +1212,8 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers };
       let view = resolve(sid, status, tx, resolveOpts);
       // A window reload ends every tab's process (SessionEnd) and Claude Code starts it again only
-      // when the tab is shown: while its tab is open the session is the user's turn, not closed.
+      // when the tab is shown: while its tab is open the session is not closed but the user's turn, or
+      // interrupted when the reload cut a turn.
       // The same holds while the Cockpit panel holds it (its CLI asleep or ended, the next message starts it).
       // A /clear end (reason "clear") is over: the same tab and process go on as a new session id.
       if (status && view.bucket === "ended" && status.state === "ended" && status.reason !== "clear" && (hosted || opts.hasOpenTab?.(view.matchLabels)))

@@ -1,10 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
+  INTERRUPTED,
   NO_DUE_IDLE_SEC,
   OVERDUE_GRACE_SEC,
   backgroundByDue,
   fmtClock,
   isBackground,
+  markFollowed,
   parseDueClock,
   parseWatch,
   pendingTiming,
@@ -102,6 +104,32 @@ describe("bucket decision (groupOf)", () => {
 
   it("keeps a ⏳ line that also asks you something (🟡 inside) in Your turn", () => {
     expect(groupOf(view(pending("Kapatma: deploy · bitiş ~08:30 · 🟡 Senden bekliyor: yeniden giriş")))).toBe("done");
+  });
+});
+
+describe("markFollowed", () => {
+  const row = (over: Partial<SessionView>) => view({ provider: "claude", sessionId: "s", ...over });
+  const group = (over: Partial<SessionView>, state: string) => groupOf(markFollowed([row(over)], new Map([["s", { state, next: null }]]))[0]);
+  const late = pending("Kapatma: CI · bitiş ~06:15", true);
+
+  it("puts an interrupted or late ⏳ row in background while the daemon brings it on", () => {
+    for (const state of ["planned", "queued", "acting", "nudged"]) {
+      expect(group({ sub: INTERRUPTED }, state)).toBe("background");
+      expect(group(late, state)).toBe("background");
+    }
+  });
+
+  it("leaves it in Your turn when the daemon gave up, skipped it, does not know it or is not there", () => {
+    for (const state of ["gave_up", "skipped", "something-new"]) expect(group({ sub: INTERRUPTED }, state)).toBe("done");
+    expect(groupOf(markFollowed([row({ sub: INTERRUPTED })], new Map())[0])).toBe("done");
+    expect(groupOf(markFollowed([row({ sub: INTERRUPTED })], null)[0])).toBe("done");
+  });
+
+  it("never moves a row that asks you something or is finished", () => {
+    expect(group(pending("Kapatma: deploy · 🟡 Senden bekliyor: giriş", true), "queued")).toBe("done");
+    expect(group({ closing: { kind: "blocked", text: "Senden bekliyor: onay" } }, "planned")).toBe("done");
+    expect(group({ closing: { kind: "done", text: "tamam" } }, "planned")).toBe("done");
+    expect(group({ sub: "waiting for you" }, "queued")).toBe("waiting");
   });
 });
 

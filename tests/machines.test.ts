@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { MachineLink, parsePeer, sharedRow } from "../src/machines";
 import { defaultCapabilities, type SessionView } from "../src/providers/types";
+import { groupOf } from "../src/view";
 
 const NOW = 1_798_052_600;
 
@@ -19,6 +20,12 @@ const session = (over: object = {}) => ({ sid: "a1", pid: 7, name: "WEBSHOP s1 -
 const snap = (over: object = {}) => JSON.stringify({ v: 2, machine: "main", label: "desk", other_label: "rack", ts: NOW - 5, sessions: [session()], ...over });
 
 describe("parsePeer", () => {
+  it("keeps an interrupted row of the other Mac in background while that Mac's daemon follows it", () => {
+    const cut = view({ sub: "interrupted", closing: undefined, closingTiming: undefined, followed: true });
+    const p = parsePeer(snap({ panel: { v: 1, ts: NOW - 8, rows: [sharedRow(cut)] } }), NOW)!;
+    expect(groupOf(p.views[0])).toBe("background");
+  });
+
   it("shows the rows of the other Mac's monitor with its name, and no action that needs its processes", () => {
     const p = parsePeer(snap({ panel: { v: 1, ts: NOW - 8, rows: [sharedRow(view())] } }), NOW)!;
     expect(p).toMatchObject({ own: "rack", other: "desk", note: "" });
@@ -29,6 +36,7 @@ describe("parsePeer", () => {
       capabilities: { focus: false, transcript: false, resume: false, kill: false, bulkInput: false },
     });
     expect(p.views[0].pid).toBeUndefined();
+    expect(p.views[0].followed).toBeUndefined();
     expect(p.views[0].tooltip).toContain("computer: desk");
   });
 

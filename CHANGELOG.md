@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.60.1
+- **A session cut in the middle of its work is no longer listed as Your turn.** A window reload ends the process of every Claude Code tab, and each session with an open tab then moved to Your turn, also those that were running a tool. Opened, such a session asked for nothing, went on by itself and moved to Working. Its row now reads `interrupted`. With `continuityChannel` on, it is listed under In background while the continuity daemon is bringing it back, and returns to Your turn if the daemon gives up. A finished turn, a 🟡 line and a question that was open at the reload stay in Your turn.
+- **A late ⏳ row the continuity daemon follows is listed under In background too,** with its `watched · next HH:MM` label.
+- **A reopened session shows its real state.** The notes Claude Code writes when it reopens a session (a background task that ended meanwhile, "No response requested.") counted as a new turn or a final answer, so the row went to Working while nothing ran, or lost its closing marker. An auto-compact in the middle of a turn no longer shows the session under Your turn for a moment.
+
 ## 2.60.0
 - **Codex rows name their account too.** With two or more accounts known, Claude and Codex together, a Codex session shows the ChatGPT account it runs on, with the full email in the tooltip. Codex records which user created a session and resumes it only on that account, so the name stays right when another login becomes active, also for two logins of one ChatGPT workspace. The names come from the Codex logins on the computer (`~/.codex`, `~/.codex-*` and `codexExtraHomes`). A session without that record shows none: a conversation imported from Claude Code, for example, has not run on any ChatGPT account.
 

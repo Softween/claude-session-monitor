@@ -67,6 +67,8 @@ export interface SessionView {
   closing?: ClosingStatus;
   /** Set with a ⏳ (pending) closing status only; re-evaluated on every refresh. */
   closingTiming?: ClosingTiming;
+  /** The continuity daemon brings this ⏳ or interrupted session on by itself (closingBuckets.ts markFollowed). */
+  followed?: boolean;
   model?: string;
   effort?: string;
   tokens?: number;

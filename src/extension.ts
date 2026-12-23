@@ -28,7 +28,7 @@ import { TYPED_REASON, deliverText, registerRemoteBridge, remoteCwdRoots, remote
 import { runTool } from "./remote";
 import { sanitizeRemoteLine } from "./remoteInput";
 import { TIMED_OUT, canStart, nodeForwardDeps } from "./remoteForward";
-import { backgroundByDue, fmtClock, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
+import { backgroundByDue, fmtClock, markFollowed, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { stageGuard } from "./safeStage";
 import { DebugLog } from "./debugLog";
@@ -3878,6 +3878,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
       if (disposed) return;
       allViews = allViews.map((v) => (v.provider === "codex" ? { ...v, account: known.get(v.sessionId) } : v));
     }
+    continuityWatch =
+      allowed("continuity") && claudeEnabled() && c.get<boolean>("continuityChannel", false) === true
+        ? parseWatch(readText(path.join(continuityDir(), "status.json")), now)
+        : null;
+    allViews = markFollowed(allViews, continuityWatch);
     lastAllViews = allViews;
     peer = claudeEnabled() && !wsOnly ? await clock.wait(machineLink.read(now)) : null;
     if (disposed) return;
@@ -3898,10 +3903,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (settled) void ctx.globalState.update(OVERRIDES_KEY, settled);
 
     let views = filterProvider(shown, providerFilter);
-    continuityWatch =
-      allowed("continuity") && claudeEnabled() && c.get<boolean>("continuityChannel", false) === true
-        ? parseWatch(readText(path.join(continuityDir(), "status.json")), now)
-        : null;
     machineStrip = null;
     if (peer) {
       const { own, other } = peer;

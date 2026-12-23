@@ -3,9 +3,13 @@
  * ("⏳ Kapatma: <what still runs> · bitiş ~HH:MM"). A your-turn session that only
  * waits on a background job is listed under In background until it is overdue
  * (OVERDUE_GRACE_SEC past its finish time, or NO_DUE_IDLE_SEC idle without one);
- * then it returns to Your turn flagged late.
+ * then it returns to Your turn flagged late, unless the continuity daemon follows
+ * it. A session cut in the middle of a turn that the daemon follows waits there too.
  */
 import type { ClosingTiming, SessionView } from "./providers/types";
+
+/** `sub` of a session whose process ended in the middle of a turn: it asked nothing, it has to go on. */
+export const INTERRUPTED = "interrupted";
 
 export const OVERDUE_GRACE_SEC = 5 * 60;
 export const NO_DUE_IDLE_SEC = 90 * 60;
@@ -39,9 +43,9 @@ export function pendingTiming(text: string, endedSec: number, nowSec: number): C
   return { dueMs: dueSec * 1000, overdue: nowSec > dueSec + OVERDUE_GRACE_SEC };
 }
 
-/** In background: an on-time ⏳ row that asks nothing of you (a 🟡 inside the line keeps it in Your turn). */
+/** In background: an on-time ⏳ row or one the continuity daemon brings on, unless it asks you something (a 🟡 inside the line). */
 export function isBackground(v: SessionView): boolean {
-  return !!v.closingTiming && !v.closingTiming.overdue && !v.closing?.text.includes("🟡");
+  return (v.followed === true || (!!v.closingTiming && !v.closingTiming.overdue)) && !v.closing?.text.includes("🟡");
 }
 
 /** Local "HH:MM" of an epoch ms. */
@@ -84,6 +88,14 @@ export function parseWatch(text: string | undefined, nowSec: number): Map<string
     out.set(sid, { state: w.state, next: typeof w.next === "number" && Number.isFinite(w.next) ? w.next : null });
   }
   return out;
+}
+
+/** Marks the ⏳ and interrupted rows the continuity daemon brings on by itself. */
+export function markFollowed(views: SessionView[], watch: ReadonlyMap<string, WatchEntry> | null): SessionView[] {
+  if (!watch) return views;
+  const follows = (v: SessionView): boolean =>
+    v.provider === "claude" && (!!v.closingTiming || v.sub === INTERRUPTED) && WATCHING.includes(watch.get(v.sessionId)?.state ?? "");
+  return views.map((v) => (follows(v) ? { ...v, followed: true } : v));
 }
 
 /**

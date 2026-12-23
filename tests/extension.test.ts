@@ -3058,6 +3058,7 @@ describe("closingStatusMarkers setting", () => {
     const p = await sessionsPayload();
     const late = `past its finish time (~${due}); may be stuck`;
     expect(rowOf(p, "s-watched")).toMatchObject({ closing: "pending", due, late: "", watch: `watched · next ${fmtClock(next * 1000)}` });
+    expect(p.groups.find((g: { key: string }) => g.key === "background").rows.map((r: { id: string }) => r.id)).toEqual(["claude:s-watched"]); // the others need you
     expect(rowOf(p, "s-gaveup")).toMatchObject({ late, watch: "gave up" });
     expect(rowOf(p, "s-skipped")).toMatchObject({ late: "", watch: "" });
     expect(rowOf(p, "s-plain")).toMatchObject({ late, watch: "" });

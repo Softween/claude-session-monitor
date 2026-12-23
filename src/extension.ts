@@ -50,6 +50,7 @@ import { startNewSession } from "./remoteNewSession";
 import { startNewTab, type NewTabDeps } from "./remoteNewTab";
 import { buildSeedBlob, decidePassiveSource, keeperWaiting, readCliVault, shouldSeed, writeCliVault } from "./cliVault";
 import { IDLE_MIN_MS, OPEN_COMMAND, TabWaker, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
+import { WindowIdle } from "./windowIdle";
 import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
 import { OTHER_PROJECT, projectOf, readProjectRules } from "./projects";
@@ -4950,7 +4951,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   // After a restart, show each limit-stopped Claude Code tab once so its process runs
   // again (wakeTabs.ts). Started before the first refresh, which updates its registry.
-  const probes = nodeProbes();
+  const machine = nodeProbes();
+  const probes = vscode.env.remoteName ? { ...machine, idleMs: windowIdleMs(ctx) } : machine;
   // Every tab automation asks this gate right before it shows or moves a tab or types (automationGate.ts).
   const automationOn: Record<Automation, () => boolean> = {
     wake: () => cfg().get<boolean>("wakeDeadTabs", false) === true,
@@ -5052,7 +5054,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const restartGuard = allowed("restartGuard") ? stages.safe("restart guard start", () => activateRestartGuard(ctx, {
     log,
     focusGroup: focusTabGroup,
-    idleMs: probes.idleMs,
+    idleMs: machine.idleMs, // also in a remote window: windowIdleMs stays 0 while it has the focus, and the guard would wait for that to end
   })) : undefined;
   // Reload the window at a calm moment once it has been open dailyReloadAfterHours (dailyReload.ts).
   if (allowed("dailyReload")) stages.safe("daily reload start", () => activateDailyReload(ctx, {
@@ -5893,6 +5895,13 @@ function activateEditorApp(): Promise<void> {
 /** True when this VS Code window has OS focus: VS Code is the frontmost app and this is its focused window. */
 function windowFocused(): boolean {
   return vscode.window.state?.focused === true;
+}
+
+/** The idle time in a remote window: since the window was last used, not since the last input on the computer this extension host runs on. */
+function windowIdleMs(ctx: vscode.ExtensionContext): () => Promise<number> {
+  const idle = new WindowIdle(() => vscode.window.state, () => Date.now());
+  ctx.subscriptions.push(vscode.window.onDidChangeWindowState(() => idle.observe()));
+  return async () => idle.idleMs();
 }
 
 function dumpTabsTo(file: string): number {

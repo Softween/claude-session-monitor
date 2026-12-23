@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.56.6
+- **In a remote window nothing takes the focus or reloads the window while you type in it.** The keyboard idle time was read on the computer the extension runs on. In a Remote-SSH window that is the remote one, where nobody types, so the continuity channel and the tab wake could show a tab, the daily reload could reload the window and a resume sweep could start without asking while you were typing. A remote window now counts as in use while it has the focus or VS Code reports recent activity in it, and as idle from the moment both end; right after it starts it counts as just used. Focus counts on its own because VS Code does not report typing inside a Claude Code tab as activity. A remote window left in front with nobody at it therefore waits until it loses the focus. Local windows are unchanged, and the restart guard still opens its tab as before.
+
 ## 2.56.5
 - **A session stopped by the weekly limit or by one model's own limit shows as Limited.** The monitor knew only the 5-hour error, so "You've hit your weekly limit" and "You've hit your Fable limit" left the session under Your turn. The row now names the limit that stopped it ("weekly limit", "Fable limit") and its reset with the time left; a model family that does not exist yet is named the same way.
 - **A reset with a date is read as that day.** "resets Dec 23 at 7am" was read as the next 7am; the date now counts, across the new year too, and a reset that has passed says so instead of moving to the next day.

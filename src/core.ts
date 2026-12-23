@@ -917,7 +917,7 @@ function resolve(
     planRefs: tx?.planRefs,
     lastPrompt: prompt,
     matchLabels,
-    ...(tabName || aiTitle ? { aiTitle: true } : {}),
+    ...(aiTitle ? { aiTitle } : {}),
     ...(tx?.askPending ? { askPending: true } : {}),
     ...(hook?.event === "Notification" && hookTs >= convTs && hook.notif_type ? { notifType: hook.notif_type } : {}),
   };

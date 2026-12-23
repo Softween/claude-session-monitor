@@ -207,11 +207,11 @@ export function maskEmail(email: string): string {
 
 /**
  * The uploaded title: Claude's own session title (redacted, at most 512 bytes).
- * Any other title (prompt text, a Codex thread name or preview) stays on this
+ * Any other title (a tab name, prompt text, a Codex thread name or preview) stays on this
  * machine: the row reads "Session in <folder>", or "Session <id prefix>" without a folder.
  */
 function sessionTitle(v: SessionView, folder: string | null): string {
-  if (v.aiTitle) return clipBytes(redactSecrets(v.title), 512);
+  if (v.aiTitle) return clipBytes(redactSecrets(v.aiTitle), 512);
   return folder ? `Session in ${folder}` : `Session ${v.sessionId.slice(0, 8)}`;
 }
 

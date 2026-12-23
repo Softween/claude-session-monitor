@@ -44,8 +44,8 @@ export interface SessionView {
   provider: AgentProvider;
   sessionId: string;
   title: string;
-  /** The title is the session's own (its tab name, else Claude's ai-title), not prompt text. */
-  aiTitle?: boolean;
+  /** Claude's own session title (the transcript's ai-title record), the only one that leaves this machine (remote.ts); `title` may be a tab name or prompt text. */
+  aiTitle?: string;
   bucket: SessionBucket;
   sub: string;
   detail: string;

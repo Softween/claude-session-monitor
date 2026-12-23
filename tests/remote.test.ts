@@ -109,7 +109,7 @@ describe("buildSnapshot", () => {
   it("maps the row fields to the session object", () => {
     const b = buildSnapshot({
       host: "mac",
-      rows: [row({ tokens: 1234, notifMessage: "needs approval", aiTitle: true })],
+      rows: [row({ tokens: 1234, notifMessage: "needs approval", aiTitle: "fix the bug" })],
       accounts,
       bestAccountId: "a1",
       machine,
@@ -279,7 +279,7 @@ describe("buildSnapshot: what leaves the machine", () => {
     const b = buildSnapshot({
       host: "mac",
       rows: [
-        row({ sessionId: "ai", title: "Refactor the parser", aiTitle: true }),
+        row({ sessionId: "ai", title: "WEBSHOP s1 - secret client", aiTitle: "Refactor the parser" }),
         row({ sessionId: "prompt", title: "my prompt text with details" }),
         row({ sessionId: "cx", provider: "codex", key: "codex:cx", title: "codex preview text" }),
         row({ sessionId: "0123456789", title: "prompt without a folder", cwd: undefined, cwdLabel: undefined }),
@@ -289,7 +289,7 @@ describe("buildSnapshot: what leaves the machine", () => {
       now: 1,
     });
     expect(b.sessions.map((s) => s.title)).toEqual(["Refactor the parser", "Session in repo", "Session in repo", "Session 01234567"]);
-    for (const text of ["my prompt text", "codex preview", "without a folder"]) expect(JSON.stringify(b)).not.toContain(text);
+    for (const text of ["my prompt text", "codex preview", "without a folder", "secret client"]) expect(JSON.stringify(b)).not.toContain(text);
   });
 
   it("masks every account email: the account list and each session's account", () => {
@@ -588,7 +588,7 @@ describe("buildSnapshot redaction", () => {
     const b = buildSnapshot({
       host: "mac",
       rows: [
-        row({ title: `use ${fake.github} here`, aiTitle: true, notifMessage: `paste ${fake.anthropic}`, closing: { kind: "done", text: `done ${fake.aws}` } }),
+        row({ title: "tab", aiTitle: `use ${fake.github} here`, notifMessage: `paste ${fake.anthropic}`, closing: { kind: "done", text: `done ${fake.aws}` } }),
       ],
       accounts,
       machine,

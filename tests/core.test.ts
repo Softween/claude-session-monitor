@@ -511,7 +511,7 @@ describe("collectSessions", () => {
     const hooks: HookStatus[] = [{ session_id: "renamed", state: "idle", ts: NOW - 5, cwd: "/repo", transcript_path: p }];
     const v = run(hooks, []).find((x) => x.sessionId === "renamed");
     expect(v?.title).toBe("GLOSSGO s1 - fundeep profil");
-    expect(v?.aiTitle).toBe(true); // a name, not prompt text
+    expect(v?.aiTitle).toBe("Glossgo UpsideTail investor preparation"); // the one a remote snapshot may carry
     expect(v?.tooltip).toContain("about: Glossgo UpsideTail investor preparation");
     expect(v?.matchLabels).toEqual(["GLOSSGO s1 - fundeep profil", "Glossgo UpsideTail investor preparation"]);
   });
@@ -531,7 +531,7 @@ describe("collectSessions", () => {
       [],
     );
     const pick = (id: string) => views.find((x) => x.sessionId === id);
-    expect([pick("flag-ai")?.title, pick("flag-ai")?.aiTitle]).toEqual(["Parser refactor", true]);
+    expect([pick("flag-ai")?.title, pick("flag-ai")?.aiTitle]).toEqual(["Parser refactor", "Parser refactor"]);
     expect([pick("flag-hook")?.title, pick("flag-hook")?.aiTitle]).toEqual(["hook prompt", undefined]);
     expect([pick("flag-last")?.title, pick("flag-last")?.aiTitle]).toEqual(["my private prompt", undefined]);
   });

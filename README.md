@@ -167,6 +167,9 @@ provider-qualified ids and capability flags.
   never touch plain files or logs, unless the optional claude-switch integration
   below is active (it shares a `0600` file vault). Disable the setting to stop this, and run
   **Agent Sessions: Forget Other Claude Accounts** to delete anything already stored.
+  VS Code keeps these secrets on the computer you sit at, also for a remote window
+  (Remote-SSH), so a remote window stores its logins under keys that name the computer it
+  runs on: logins never pass from one computer to another.
 - Hook files contain bounded status metadata, not full transcripts. Codex prompt
   text is not copied into its status file. Provider monitor directories are `0700`
   and status records are atomically replaced as `0600`.
@@ -333,7 +336,7 @@ refreshing inactive accounts itself as described under Account rotation.
 
 ### Shared vault with claude-switch
 Passive (non-active) account tokens are read from the file vault of `claude-switch`: `~/.claude/state/claude-switch/vault/<accountUuid>.json` (directory mode 0700, files 0600, one JSON blob per account). The extension does not refresh them while that file exists, because refresh tokens rotate and two refreshers break each other.
-If the vault lacks an account, the extension seeds it once per refresh token from its own SecretStorage (temp file in the same directory, then atomic rename, mode 0600); without the CLI vault at all it falls back to its own refresh. The active login is still captured from the login keychain as before.
+If the vault lacks an account, the extension seeds it once per refresh token from its own SecretStorage (temp file in the same directory, then atomic rename, mode 0600), and only a login it stored on this computer; without the CLI vault at all it falls back to its own refresh. The active login is still captured from the login keychain as before.
 
 ### claude-switch block
 The top of the Usage Limits view shows what the `claude-switch` CLI is doing, read from `~/.claude/state/claude-switch/panel.json`: `claude-switch · <active email> · #<rank> · auto|PAUSED` and a muted `next:` hint, on every tab. A tab bar pinned to the bottom of the view switches between **Accounts** (the cards below), **Burn** (see [Limit burn](#limit-burn)), **Resets N** (each account's limit resets, with a Use button per kind), **Activity N** (the last 8 meaningful events with local time) and **Works N** (shown when a workspace or session folder lies inside a tree with `docs/workspace/plans`: one compact row per plan a live session works on with its sessions, running subagents and a mini bar of the stories done, plus an "all" row; a click opens a row for stories done, percent done and left, a chip per session that opens it and the next open story); the chosen tab is remembered per workspace. Account cards follow the claude-switch priority order and collapse to one header line (`#rank name`, status chip, worst gauge); the active one starts open, clicking a header toggles it, and both choices are remembered. Clicking never switches accounts: an open non-active card offers `Use this account`, which runs `claude-switch use <email>`. Accounts known only to claude-switch are added to the registry (no token) so their gauges show. Without fresh panel data the view behaves as before (name click switches, `Rotate`). If the file is missing or older than 10 minutes the block reads `claude-switch: no data`. The file holds no tokens.

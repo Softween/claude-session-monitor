@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterAll, afterEach } from "vitest";
 import { EventEmitter } from "events";
 import * as fs from "fs";
+import * as os from "os";
+import { env as vscodeEnv, window as vscodeWindow } from "vscode";
 
 // Isolate the extension from the real home: core derives its dirs from os.homedir().
 const HOME = "/tmp/csm-ext-test";
@@ -303,6 +305,7 @@ vi.mock("../src/remoteBridge", async (orig) => {
 (globalThis as any).fetch = vi.fn(() => Promise.reject(new Error("mocked")));
 
 import * as ext from "../src/extension";
+import { tokenFingerprint } from "../src/capture";
 import { keeperWaiting } from "../src/cliVault";
 import { ContinuityServer, storageKey } from "../src/continuity";
 import { TabWaker } from "../src/wakeTabs";
@@ -1714,7 +1717,7 @@ describe("active login and Use this account", () => {
     const live = JSON.stringify({ accessToken: "at-b", refreshToken: "rt-b", expiresAt: Date.now() + 3_600_000 });
     const fetchMock = usageReplies({});
     try {
-      const { posted } = activateWithLimitsView({ [`csm.oauth.${UB}`]: live });
+      const { posted } = activateWithLimitsView({ [`csm.oauth.${UB}`]: live, [`csm.origin.${UB}`]: tokenFingerprint("rt-b")! });
       await vi.waitFor(() => expect(debugLog()).toContain("cli vault seeded (acct bbbbbbbb)"));
       expect(fs.statSync(`${SW}/vault/${UB}.json`).mode & 0o777).toBe(0o600);
       vi.setSystemTime(Date.now() + 2 * 3_600_000); // the seeded token expires before the keeper refreshed it
@@ -1885,6 +1888,7 @@ describe("active login and Use this account", () => {
     // A's own vault entry holds B's login (what the incident left), 2 min from expiry: our own refresh would be due.
     const secrets = new Map<string, string>([
       [`csm.oauth.${UA}`, JSON.stringify(loginOf("b", 120_000))],
+      [`csm.origin.${UA}`, tokenFingerprint("rt-b")!],
       [`csm.token.${UA}`, "at-b"],
     ]);
     const fetchMock = profileReplies((token) => ({ status: 200, uuid: token === "at-b" ? UB : UA }), 401);
@@ -1904,6 +1908,134 @@ describe("active login and Use this account", () => {
       expect(debugLog()).not.toContain("oauth refresh");
       expect(registry().accounts.find((a: { id: string }) => a.id === UA).needsLogin).toBeUndefined();
     } finally {
+      fetchMock.mockImplementation(() => Promise.reject(new Error("mocked")));
+    }
+  });
+
+  // Logins stay on their own computer (2026-12-23): SecretStorage is the VS Code client's, so a Remote-SSH window on a second Mac shares it with
+  // the local windows, and refresh tokens rotate: the Mac that refreshes a shared login signs the other one out.
+  const windowOn = (remoteName: string | undefined): void => void ((vscodeEnv as { remoteName: string | undefined }).remoteName = remoteName);
+  const cliVaultHolds = (id: string, blob: object): string => {
+    fs.mkdirSync(`${SW}/vault`, { recursive: true });
+    const file = `${SW}/vault/${id}.json`;
+    fs.writeFileSync(file, JSON.stringify({ claudeAiOauth: blob, email: "b@x.com" }), { mode: 0o600 });
+    return file;
+  };
+  const storedAs = (blob: { accessToken: string }, id: string): Array<[string, string]> => [
+    [`csm.oauth.${id}`, JSON.stringify(blob)],
+    [`csm.token.${id}`, blob.accessToken],
+    [`csm.ident.${id}`, JSON.stringify({ accountUuid: id, emailAddress: "b@x.com" })],
+  ];
+  /** B passive with `secrets` stored, the profile naming B for every login: which tokens the usage polls used and what was refreshed. */
+  async function passivePass(secrets: Map<string, string>, remoteName?: string, usageStatus = 401): Promise<{ ctx: any; tokensUsed: string[]; refreshes: unknown[] }> {
+    ownerClock();
+    seedRegistryOnA();
+    writeLogin(UA, "a@x.com");
+    const fetchMock = profileReplies(() => ({ status: 200, uuid: UB }), usageStatus);
+    windowOn(remoteName);
+    try {
+      const ctx = activateWithVault(secrets);
+      await runFor(5);
+      await rec.commands.get("claudeSessionMonitor.refreshUsage")!();
+      await runFor(70);
+      const calls = fetchMock.mock.calls as any[][];
+      const usage = calls.filter((c) => String(c[0]).startsWith("https://api.anthropic.com/api/oauth/usage"));
+      return { ctx, tokensUsed: usage.map((c) => c[1].headers.Authorization.replace(/^Bearer /, "")), refreshes: calls.filter((c) => c[0] === TOKEN_URL) };
+    } finally {
+      windowOn(undefined);
+      fetchMock.mockImplementation(() => Promise.reject(new Error("mocked")));
+    }
+  }
+
+  it("a remote window leaves the client's own logins alone: it polls with its Mac's claude-switch login and keeps that one under its own keys", async () => {
+    installSwitchCli();
+    const here = loginOf("here", 3_600_000);
+    const other = loginOf("other", 6 * 3_600_000); // the client Mac's, with the later expiry
+    const file = cliVaultHolds(UB, here);
+    const before = fs.readFileSync(file, "utf8");
+    const secrets = new Map(storedAs(other, UB));
+    const { tokensUsed, refreshes } = await passivePass(secrets, "ssh-remote");
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+    expect(debugLog()).not.toContain("cli vault seeded");
+    expect(refreshes).toEqual([]);
+    expect(tokensUsed).toContain("at-here");
+    expect(tokensUsed).not.toContain("at-other");
+    for (const [k, v] of storedAs(other, UB)) expect(secrets.get(k)).toBe(v);
+    expect(JSON.parse(secrets.get(`csm.oauth.${UB}@${os.hostname().toLowerCase()}`)!)).toEqual(here);
+  });
+
+  it.each([["with", true], ["without", false]])("a remote window whose Mac has no login of an account neither seeds nor refreshes the client's (%s claude-switch)", async (_name, cli) => {
+    if (cli) installSwitchCli();
+    const secrets = new Map(storedAs(loginOf("other", 60_000), UB)); // about to expire: a refresh would be due
+    const { ctx, tokensUsed, refreshes } = await passivePass(secrets, "ssh-remote");
+    expect(fs.existsSync(`${SW}/vault/${UB}.json`)).toBe(false);
+    expect(refreshes).toEqual([]);
+    expect(tokensUsed).toEqual([]);
+    expect(ctx.secrets.store).not.toHaveBeenCalled();
+  });
+
+  it("a local window does not seed a stored login another computer's window left there: the login of claude-switch's vault replaces it", async () => {
+    installSwitchCli();
+    const here = loginOf("here", 3_600_000);
+    const file = cliVaultHolds(UB, here);
+    const before = fs.readFileSync(file, "utf8");
+    // Marked as this Mac's earlier login, then overwritten by a build that knew no marks.
+    const secrets = new Map<string, string>([...storedAs(loginOf("other", 6 * 3_600_000), UB), [`csm.origin.${UB}`, tokenFingerprint("rt-earlier")!]]);
+    const { refreshes } = await passivePass(secrets);
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+    expect(debugLog()).not.toContain("cli vault seeded");
+    expect(debugLog().match(/stored login of acct bbbbbbbb is not known to be this computer's/g)).toHaveLength(1);
+    expect(refreshes).toEqual([]);
+    expect(JSON.parse(secrets.get(`csm.oauth.${UB}`)!)).toEqual(here);
+    expect(secrets.get(`csm.origin.${UB}`)).toBe(tokenFingerprint("rt-here"));
+  });
+
+  it("with claude-switch a stored login neither marked nor in its vault is not seeded and not refreshed, not even after a 401", async () => {
+    installSwitchCli();
+    const { tokensUsed, refreshes } = await passivePass(new Map(storedAs(loginOf("other", 60_000), UB)));
+    expect(tokensUsed).toContain("at-other"); // the poll ran and was rejected; reading usage rotates nothing
+    expect(fs.existsSync(`${SW}/vault/${UB}.json`)).toBe(false);
+    expect(refreshes).toEqual([]);
+  });
+
+  it.each([["marked as this computer's", true], ["of unknown origin", false]])("with claude-switch a switch to a stored login %s: into the keychain only when it is this computer's", async (_name, marked) => {
+    installSwitchCli();
+    const restore = onMac();
+    keychainHolds(loginOf("a", 3_600_000));
+    const errors = vi.spyOn(vscodeWindow, "showErrorMessage");
+    const keychainWrites = () => rec.execFiles.filter((a) => a[0] === "security" && a[1][0] === "add-generic-password").length;
+    const writesBefore = keychainWrites();
+    try {
+      const secrets = new Map(storedAs(loginOf("b", 6 * 3_600_000), UB));
+      if (marked) secrets.set(`csm.origin.${UB}`, tokenFingerprint("rt-b")!);
+      await passivePass(secrets, undefined, 200);
+      await rec.commands.get("claudeSessionMonitor.switchToBestAccount")!();
+      expect(keychainWrites() - writesBefore).toBe(marked ? 1 : 0);
+      expect(errors.mock.calls.map((c) => String(c[0])).filter((m) => m.includes("may belong to another computer"))).toHaveLength(marked ? 0 : 1);
+    } finally {
+      errors.mockRestore();
+      restore();
+    }
+  });
+
+  it("the active login an older build stored gets its mark once the profile confirms it, and is not asked about again", async () => {
+    const restore = onMac();
+    ownerClock();
+    seedRegistryOnA();
+    writeLogin(UA, "a@x.com");
+    const loginA = loginOf("a", 6 * 3_600_000);
+    keychainHolds(loginA);
+    const secrets = new Map<string, string>([[`csm.oauth.${UA}`, JSON.stringify(loginA)], [`csm.token.${UA}`, "at-a"]]);
+    const fetchMock = profileReplies(() => ({ status: 200, uuid: UA }));
+    try {
+      activateWithVault(secrets);
+      await runFor(10);
+      expect(secrets.get(`csm.origin.${UA}`)).toBe(tokenFingerprint("rt-a"));
+      expect(secrets.get(`csm.oauth.${UA}`)).toBe(JSON.stringify(loginA));
+      await runFor(130);
+      expect(profileCalls(fetchMock)).toHaveLength(1);
+    } finally {
+      restore();
       fetchMock.mockImplementation(() => Promise.reject(new Error("mocked")));
     }
   });
@@ -3040,7 +3172,7 @@ describe("observer mode in an Extension Development Host", () => {
     fs.writeFileSync(`${HOME}/.claude/projects/-repo/observer-tx.jsonl`, JSON.stringify(turn) + "\n");
     stopAtLimit("limited"); // auto-resume is for a session the limit stopped
     for (const key of ["wakeDeadTabs", "continuityChannel", "autoResumeAfterReset"]) rec.config.set(key, true);
-    return { [`csm.oauth.${UB}`]: JSON.stringify({ accessToken: "at-b", refreshToken: "rt-b", expiresAt: now + 3_600_000 }) };
+    return { [`csm.origin.${UB}`]: tokenFingerprint("rt-b")!, [`csm.oauth.${UB}`]: JSON.stringify({ accessToken: "at-b", refreshToken: "rt-b", expiresAt: now + 3_600_000 }) };
   }
 
   // Activates in `mode` with the limits view resolved; only what the extension writes from here on is recorded.

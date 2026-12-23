@@ -92,6 +92,7 @@ import {
   type ResetsPayload,
   type UsageFail,
 } from "./resets";
+import { isOwnLogin, loginKeySuffix, loginStore, vaultOriginKey } from "./loginScope";
 import {
   KEYCHAIN_SERVICE,
   REFRESH_MARGIN_MS,
@@ -1816,6 +1817,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const showTokenStats = (): boolean => cfg().get<boolean>("showTokenStats", false);
   const workspaceCwd = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const trackAllAccounts = () => cfg().get<boolean>("trackAllAccounts", true);
+  const logins = loginStore(ctx.secrets, loginKeySuffix(vscode.env.remoteName, os.hostname())); // every stored Claude login (loginScope.ts)
   // planLabels: { "<email>" | "claude" | "codex": "$200 Max" } — manual override
   // for the plan shown on each usage card (keys are case-insensitive).
   const planLabels = (): Record<string, string> => {
@@ -2120,14 +2122,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
       return { token: creds.token, orgUuid: orgOf(ident.block), why: "" };
     }
     const cli = await readCliVault(id, log);
-    const own = await readVaultOauth(id);
+    const own = await readOwnLogin(id, cli?.claudeAiOauth);
     const oauth = decidePassiveSource(own, cli?.claudeAiOauth) === "use-cli" ? cli?.claudeAiOauth : own;
     const token = typeof oauth?.accessToken === "string" ? oauth.accessToken : undefined;
     if (!token) return { why: "no stored token" };
     if (expired(oauth?.expiresAt)) return { why: "token expired · claude-switch keeper refreshes it" };
     let ownIdent: Record<string, unknown> | undefined;
     try {
-      ownIdent = parseJsonObject(await ctx.secrets.get(vaultIdentKey(id)));
+      ownIdent = parseJsonObject(await logins.get(vaultIdentKey(id)));
     } catch {
       ownIdent = undefined;
     }
@@ -2613,9 +2615,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
           changed = true; // another window fetched it
         }
         if (!allowed("usagePolls")) continue; // observer mode: only what the other windows' polls saved
-        let vault = await readVaultOauth(a.id);
         const cliBlob = cliPresent ? await readCliVault(a.id, log) : null;
         const cliOauth = cliBlob?.claudeAiOauth;
+        let vault = await readOwnLogin(a.id, cliOauth);
         const seatTier = cliOauth ? claudePlanTier(cliOauth.rateLimitTier, cliOauth.subscriptionType, cliBlob?.oauthAccount?.seatTier) : undefined;
         if (seatTier && seatTier !== a.tier && allowed("accountWrites")) {
           // The plan label (and the panel's price order) follows the CLI vault's seat tier, also for never-active logins.
@@ -2633,8 +2635,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
           cliToken = cliOauth.accessToken;
           if (vault?.refreshToken !== cliOauth.refreshToken || vault?.accessToken !== cliOauth.accessToken || vault?.expiresAt !== cliOauth.expiresAt) {
             try {
-              await ctx.secrets.store(vaultOauthKey(a.id), JSON.stringify(cliOauth));
-              if (cliOauth.accessToken) await ctx.secrets.store(`csm.token.${a.id}`, cliOauth.accessToken);
+              await logins.store(vaultOauthKey(a.id), JSON.stringify(cliOauth));
+              if (cliOauth.accessToken) await logins.store(`csm.token.${a.id}`, cliOauth.accessToken);
             } catch (e) {
               log("oauth vault store failed: " + String(e));
             }
@@ -2651,7 +2653,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         } else if (cliPresent && vault && source === "use-own-and-seed" && shouldSeed(seededRefreshTokens.get(a.id), vault.refreshToken) && (await seedOwnerConfirmed(a.id, vault))) {
           let ident: Record<string, unknown> | undefined;
           try {
-            ident = parseJsonObject(await ctx.secrets.get(vaultIdentKey(a.id)));
+            ident = parseJsonObject(await logins.get(vaultIdentKey(a.id)));
           } catch {
             ident = undefined;
           }
@@ -2700,7 +2702,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         let token: string | undefined = cliToken;
         const readToken = async (): Promise<string | undefined> => {
           try {
-            return token ?? (await ctx.secrets.get(`csm.token.${a.id}`));
+            return token ?? (await logins.get(`csm.token.${a.id}`));
           } catch {
             return undefined;
           }
@@ -2725,7 +2727,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         let used = token;
         let r = await fetchOfficialUsage(usageReq(token));
         if (!r.ok && (r.status === 401 || r.status === 403) && !keeperOwns) {
-          const v2 = await readVaultOauth(a.id);
+          const v2 = await readOwnLogin(a.id, cliOauth);
           const t2 = v2 ? await refreshStoredAccount(a.id, v2, true) : undefined;
           if (t2) {
             used = t2;
@@ -2772,15 +2774,41 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let switchInflight = false;
   const seededRefreshTokens = new Map<string, string | undefined>(); // accountId -> refresh token last seeded into the CLI vault
   const seedHolds = new Map<string, OwnerHold>(); // accountId -> own login the profile did not confirm for a seed (loginOwner.ts)
+  const foreignLogged = new Set<string>(); // ownerKey of the stored logins readOwnLogin turned down, each logged once
   const refreshFailTs = new Map<string, number>(); // accountId -> ms of the last failed refresh
   const httpFetch: FetchLike = (url, init) => fetch(url, init);
 
   async function readVaultOauth(id: string): Promise<OAuthBlob | undefined> {
     try {
-      return parseJsonObject(await ctx.secrets.get(vaultOauthKey(id))) as OAuthBlob | undefined;
+      return parseJsonObject(await logins.get(vaultOauthKey(id))) as OAuthBlob | undefined;
     } catch {
       return undefined;
     }
+  }
+
+  /** True when the stored login `own` of `id` is known to be this computer's (loginScope.ts). */
+  async function storedHere(id: string, own: OAuthBlob, cli: OAuthBlob | undefined): Promise<boolean> {
+    try {
+      return isOwnLogin(own, await logins.get(vaultOriginKey(id)), cli);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The stored login of a passive account, to seed, refresh or claim with. With
+   * claude-switch, whose vault (`cli`: its entry) every tool on this computer
+   * refreshes from, a login not known to be this computer's counts as none: an
+   * older build in a remote window left another computer's under the same key.
+   * Without claude-switch nothing is seeded and an unmarked login is used as before.
+   */
+  async function readOwnLogin(id: string, cli: OAuthBlob | undefined): Promise<OAuthBlob | undefined> {
+    const own = await readVaultOauth(id);
+    if (!own || !switchInstalled() || (await storedHere(id, own, cli))) return own;
+    const key = ownerKey(id, own.refreshToken);
+    if (!foreignLogged.has(key)) log(`stored login of acct ${id.slice(0, 8)} is not known to be this computer's: not seeded, refreshed or switched to`);
+    foreignLogged.add(key);
+    return undefined;
   }
 
   /** Whose login this is, per api/oauth/profile with the usage poll's headers; no request without a live access token. */
@@ -2841,10 +2869,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return owners;
   }
 
-  /** True when the keychain blob differs from what is vaulted for this identity. */
+  /** True when the keychain blob differs from what is vaulted for this identity, or what is vaulted lacks this computer's mark. */
   async function captureWanted(ident: ActiveIdentity, creds: ClaudeCredentials): Promise<boolean> {
     if (!trackAllAccounts()) return false;
-    const vaulted = (await readVaultOauth(ident.id)) ?? null;
+    const stored = await readVaultOauth(ident.id);
+    const vaulted = stored && (await storedHere(ident.id, stored, undefined)) ? stored : null;
     return decideCapture({ identity: ident, keychain: creds.oauth ?? null, vaulted }) === "store";
   }
 
@@ -2857,14 +2886,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
   async function writeVault(ident: ActiveIdentity, creds: ClaudeCredentials, owners: string[]): Promise<boolean> {
     const rt = creds.oauth?.refreshToken;
     try {
-      await ctx.secrets.store(`csm.token.${ident.id}`, creds.token);
-      await ctx.secrets.store(vaultOauthKey(ident.id), JSON.stringify(creds.oauth));
-      if (ident.block) await ctx.secrets.store(vaultIdentKey(ident.id), JSON.stringify(ident.block));
+      await logins.store(`csm.token.${ident.id}`, creds.token);
+      await logins.store(vaultOauthKey(ident.id), JSON.stringify(creds.oauth));
+      if (ident.block) await logins.store(vaultIdentKey(ident.id), JSON.stringify(ident.block));
       for (const other of owners) {
         if ((await readVaultOauth(other))?.refreshToken !== rt) continue;
-        await ctx.secrets.delete(vaultOauthKey(other));
-        await ctx.secrets.delete(vaultIdentKey(other));
-        await ctx.secrets.delete(`csm.token.${other}`);
+        await logins.delete(vaultOauthKey(other));
+        await logins.delete(vaultIdentKey(other));
+        await logins.delete(`csm.token.${other}`);
         log(`capture: moved vault entry from ${other.slice(0, 8)} to ${ident.id.slice(0, 8)} after a 30 s settle`);
       }
     } catch (e) {
@@ -3061,8 +3090,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const next = r.blob;
     refreshFailTs.delete(id);
     try {
-      await ctx.secrets.store(vaultOauthKey(id), JSON.stringify(next));
-      await ctx.secrets.store(`csm.token.${id}`, next.accessToken);
+      await logins.store(vaultOauthKey(id), JSON.stringify(next));
+      await logins.store(`csm.token.${id}`, next.accessToken);
     } catch (e) {
       log("oauth vault store failed: " + String(e));
     }
@@ -3111,8 +3140,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
       // Hex-encoded (-X) exactly like the Claude CLI writes it; argv exposure is identical to the CLI's own login.
       await securityExec(["add-generic-password", "-U", "-a", user, "-s", KEYCHAIN_SERVICE, "-X", Buffer.from(json, "utf8").toString("hex")]);
     },
-    getSecret: async (k) => ctx.secrets.get(k),
-    setSecret: async (k, v) => ctx.secrets.store(k, v),
+    getSecret: async (k) => logins.get(k),
+    setSecret: async (k, v) => logins.store(k, v),
     readClaudeJson: async () => {
       try {
         return await fs.promises.readFile(`${os.homedir()}/.claude.json`, "utf8");
@@ -3155,13 +3184,17 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
     switchInflight = true;
     try {
+      if (switchInstalled() && (await readVaultOauth(targetId)) && !(await readOwnLogin(targetId, (await readCliVault(targetId, log))?.claudeAiOauth))) {
+        vscode.window.showErrorMessage(`Agent Sessions: the stored login of ${target.email} may belong to another computer. Log in with it once here (claude /login).`);
+        return;
+      }
       const r = await performSwitch(switchDeps, targetId, target.email);
       if (!r.ok) {
         vscode.window.showErrorMessage(`Agent Sessions: ${r.error}`);
         return;
       }
       if (r.refreshed?.accessToken) {
-        await ctx.secrets.store(`csm.token.${targetId}`, r.refreshed.accessToken);
+        await logins.store(`csm.token.${targetId}`, r.refreshed.accessToken);
       }
       lastSwitchTs = Date.now();
       setAccounts({ ...readAccountsFile(), activeId: targetId });
@@ -4531,9 +4564,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
       const drop = accountsFile.accounts.filter((a) => a.id !== keepId);
       for (const a of drop) {
         try {
-          await ctx.secrets.delete(`csm.token.${a.id}`);
-          await ctx.secrets.delete(vaultOauthKey(a.id));
-          await ctx.secrets.delete(vaultIdentKey(a.id));
+          await logins.delete(`csm.token.${a.id}`);
+          await logins.delete(vaultOauthKey(a.id));
+          await logins.delete(vaultIdentKey(a.id));
         } catch {
           /* ignore */
         }

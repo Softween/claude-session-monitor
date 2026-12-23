@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.56.7
+- **Claude logins stay on their own computer when you work in a remote window.** VS Code keeps an extension's secrets on the computer you sit at, so a Remote-SSH window on a second Mac read and saved Claude logins in the same place as the local windows, and with claude-switch installed each Mac could write the other's login into its own vault. Refresh tokens rotate, so the first Mac to refresh a shared login signed the other one out. A remote window now keeps its logins under keys of the computer it runs on. Local windows keep theirs, so nobody has to log in again; a remote Mac without claude-switch needs one login per inactive account.
+- **A stored login another computer left behind is not used.** Every login the extension stores is marked. With claude-switch installed, a login that has no mark and is not in claude-switch's vault on this computer is neither saved to that vault, nor refreshed, nor switched to; the vault's own entry replaces it.
+
 ## 2.56.6
 - **In a remote window nothing takes the focus or reloads the window while you type in it.** The keyboard idle time was read on the computer the extension runs on. In a Remote-SSH window that is the remote one, where nobody types, so the continuity channel and the tab wake could show a tab, the daily reload could reload the window and a resume sweep could start without asking while you were typing. A remote window now counts as in use while it has the focus or VS Code reports recent activity in it, and as idle from the moment both end; right after it starts it counts as just used. Focus counts on its own because VS Code does not report typing inside a Claude Code tab as activity. A remote window left in front with nobody at it therefore waits until it loses the focus. Local windows are unchanged, and the restart guard still opens its tab as before.
 

@@ -84,6 +84,10 @@ export interface SessionView {
   notifType?: string;
   /** The Cockpit panel hosts the session (providers/cockpit.ts): it is focused through that panel, never through a Claude Code tab. */
   host?: "cockpit";
+  /** Account id in the transcript's newest session-owner row (sessionAccounts.ts). */
+  ownerId?: string;
+  /** Email of the Claude account it runs on; undefined when unknown. Stays on the owner's computers: a remote snapshot masks its own. */
+  account?: string;
   /** The computer it runs on, when that is not this one (machines.ts): it is shown here, but only that Mac can open or stop it. */
   machine?: string;
   /** Plan folder names (docs/workspace/plans/<name>/) its tool calls named, oldest first (works.ts). */

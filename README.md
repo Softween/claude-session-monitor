@@ -37,7 +37,8 @@ differences instead of flattening them into misleading data.
 - **Honest provider-specific usage** — Claude transcript usage and Anthropic account
   gauges stay Claude data; Codex rate-limit/account totals stay Codex data.
 - **Provider-aware actions** — switch provider from the title bar, jump to matching
-  tabs, open transcripts when available, or resume a selected session in a terminal.
+  tabs, move an idle session here from another window, open transcripts when
+  available, or resume a selected session in a terminal.
   Claude-only bulk model/effort/resume sweeps remain explicitly Claude-only.
 - **CPU/RAM and attention signals** — process-tree resource sampling, Activity Bar
   badges, transition notifications, and stuck-session warnings where the provider

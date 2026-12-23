@@ -50,6 +50,7 @@ import { startNewSession } from "./remoteNewSession";
 import { startNewTab, type NewTabDeps } from "./remoteNewTab";
 import { cliKeepsOwnVault, buildSeedBlob, decidePassiveSource, keeperWaiting, readCliVault, shouldSeed, writeCliVault } from "./cliVault";
 import { IDLE_MIN_MS, OPEN_COMMAND, TabWaker, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
+import { moveHere, startedIn, whereabouts, type Whereabouts } from "./openHere";
 import { WindowIdle } from "./windowIdle";
 import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
@@ -5771,6 +5772,7 @@ async function jumpToSession(v: SessionView): Promise<void> {
       writeTabDebug(dbg);
       return;
     }
+    if (await openClosedSession(v, dbg)) return;
     dbg.action = "no-match -> prompt";
   } catch (e) {
     dbg.error = String(e);
@@ -5779,12 +5781,90 @@ async function jumpToSession(v: SessionView): Promise<void> {
   if (!dbg.matched) await promptNoTabMatch(v); // a matched tab that could not be shown is in tabs-debug.json
 }
 
+/** Where a Claude session runs now (openHere.ts). */
+function locateSession(v: SessionView): Whereabouts {
+  return whereabouts(v.sessionId, readLiveSessions(), !!v.pid && pidAlive(v.pid) !== false);
+}
+
+/** The session was started in this window's folder, so Claude Code can open it in a tab here. */
+function opensInTab(v: SessionView): boolean {
+  return startedIn(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath, v.transcriptPath);
+}
+
+function openInTab(v: SessionView): Thenable<unknown> {
+  return vscode.commands.executeCommand(OPEN_COMMAND, v.sessionId, undefined, undefined, undefined, undefined, { programmatic: true });
+}
+
+/** Open a Claude session that runs nowhere in a tab of this window; false when it runs, or cannot open in a tab here. */
+async function openClosedSession(v: SessionView, dbg: Record<string, unknown>): Promise<boolean> {
+  if (v.provider !== "claude" || !opensInTab(v) || locateSession(v).kind !== "closed") return false;
+  try {
+    await openInTab(v);
+  } catch (e) {
+    dbg.closedError = String(e); // fall back to the prompt
+    return false;
+  }
+  dbg.action = `${OPEN_COMMAND} (session ran nowhere)`;
+  writeTabDebug(dbg);
+  return true;
+}
+
 /**
- * Neither an open tab nor a terminal in this window hosts this session. Rather
- * than silently opening the (possibly huge) transcript file, ask what to do:
- * open it anyway, resume the session in a fresh terminal, or just copy its id.
+ * The clicked session runs in another window or terminal of this computer: offer to
+ * move an idle or waiting one here (openHere.ts). Resume in Terminal is not offered,
+ * it would start a second process on the session.
+ */
+async function promptRunsElsewhere(v: SessionView, at: Exclude<Whereabouts, { kind: "closed" }>): Promise<void> {
+  const name = `Session "${truncate(v.title, 60)}"`;
+  const movable = at.kind === "movable";
+  const text = !movable
+    ? `${name} is working in another window or terminal. You can open it here once its turn ends.`
+    : at.asking
+      ? `${name} is waiting for your answer in another window or terminal. Open Here ends it there and continues it in this window; the open question closes with it, so ask Claude to repeat it.`
+      : `${name} is open in another window or terminal. Open Here ends it there and continues it in this window.`;
+  const choice = await vscode.window.showInformationMessage(text, ...(movable ? ["Open Here"] : []), "Open Transcript", "Copy ID");
+  if (choice !== "Open Here") return runSessionChoice(v, choice);
+  const killable: SessionView = { ...v, capabilities: { ...v.capabilities, kill: true } };
+  let failed: string | undefined;
+  try {
+    failed = await moveHere({
+      locate: () => locateSession(v),
+      isClaude: (pid) => verifyKillTarget(killable, pid),
+      stop: (pid) => void process.kill(pid, "SIGTERM"),
+      alive: (pid) => pidAlive(pid) !== false,
+      open: async () => (opensInTab(v) ? openInTab(v) : resumeInTerminal(v)),
+      sleep,
+    });
+  } catch (e) {
+    failed = String(e);
+  }
+  log(`open here ${v.sessionId.slice(0, 8)}: ${failed ?? "moved to this window"}`);
+  if (failed) vscode.window.showWarningMessage(`${name} was not opened here: ${failed}.`);
+}
+
+/** What the buttons shared by both prompts do. */
+async function runSessionChoice(v: SessionView, choice: string | undefined): Promise<void> {
+  if (choice === "Open Transcript") {
+    openTranscript(v);
+  } else if (choice === "Resume in Terminal") {
+    resumeInTerminal(v);
+  } else if (choice === "Copy ID") {
+    await vscode.env.clipboard.writeText(v.sessionId);
+    vscode.window.setStatusBarMessage(`Copied session id ${v.sessionId.slice(0, 8)}…`, 3000);
+  }
+}
+
+/**
+ * Neither an open tab nor a terminal in this window hosts this session. One that
+ * runs elsewhere can be moved here; otherwise, rather than silently opening the
+ * (possibly huge) transcript file, ask what to do: open it anyway, resume the
+ * session in a fresh terminal, or just copy its id.
  */
 async function promptNoTabMatch(v: SessionView): Promise<void> {
+  if (v.provider === "claude") {
+    const at = locateSession(v);
+    if (at.kind !== "closed") return promptRunsElsewhere(v, at);
+  }
   let canOpenCodex = false;
   if (v.provider === "codex") {
     try {
@@ -5814,13 +5894,8 @@ async function promptNoTabMatch(v: SessionView): Promise<void> {
         "The Codex sidebar command is unavailable. Resume this session in a terminal instead.",
       );
     }
-  } else if (choice === "Open Transcript") {
-    openTranscript(v);
-  } else if (choice === "Resume in Terminal") {
-    resumeInTerminal(v);
-  } else if (choice === "Copy ID") {
-    await vscode.env.clipboard.writeText(v.sessionId);
-    vscode.window.setStatusBarMessage(`Copied session id ${v.sessionId.slice(0, 8)}…`, 3000);
+  } else {
+    await runSessionChoice(v, choice);
   }
 }
 

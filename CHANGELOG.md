@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.56.9
+- **A click on a session that runs in another window can bring it here.** The panel lists the sessions of every window on the computer, and in a Remote-SSH window also those open on that computer's own screen, but a click on one of those only said it "has no open tab or terminal in this window". For an idle session, or one that waits for your answer, the message now offers **Open Here**: the process in the other window is ended first, and the conversation continues in a tab of this window once that process is gone, so two processes never write to one session. An open question closes with the old process; ask Claude to repeat it. The tab left in the other window can be closed. A session that is in the middle of a turn is not moved.
+- **A closed session opens with the click.** A session no process runs opens in a Claude Code tab right away when it was started in this window's folder. For other folders, and for Codex sessions, the message stays as it was.
+- **Resume in Terminal is no longer offered for a Claude session that still runs elsewhere.** It started a second process on the same session.
+
 ## 2.56.8
 - **On a second Mac the usage of every account comes from that Mac's own logins.** claude-switch keeps them in `vault-own/` there (its `config.json` says `"stores": "both"` or `"role": "second"`), but the extension went on reading `vault/`, so an account added on that Mac showed no usage. It now reads the folder claude-switch uses, and saves no login into it: claude-switch captures them itself.
 

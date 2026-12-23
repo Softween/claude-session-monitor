@@ -273,7 +273,7 @@ describe("ContinuityServer", () => {
       ],
       ["g1", { tabs: [{ id: "term", label: "Terminal", claude: false }], active: "term" }],
     ]);
-    const state = { activeGroup: "g1", live: [] as LiveSession[], spawn: true };
+    const state = { activeGroup: "g1", live: [] as LiveSession[], spawn: true, closes: true, exits: true };
     const calls: string[] = [];
     const group = (g: string) => groups.get(g) as { tabs: Array<{ id: string; label: string; claude: boolean; sid?: string }>; active: string };
     const land = (fn: () => void): void => {
@@ -295,7 +295,17 @@ describe("ContinuityServer", () => {
     };
     const tabs = (): Array<TabRef<string, string>> =>
       [...groups].flatMap(([g, x]) => x.tabs.map((t) => ({ group: g, tab: t.id, label: t.label, claude: t.claude, active: x.active === t.id })));
-    return { group, state, calls, reveal, focusGroup, tabs, activeGroup: () => state.activeGroup, activeTabOf: (g: string) => groups.get(g)?.active };
+    const closeTab = async (id: string): Promise<boolean> => {
+      calls.push(`close ${id}`);
+      if (!state.closes) return false;
+      for (const x of groups.values()) {
+        const sid = x.tabs.find((t) => t.id === id)?.sid;
+        x.tabs = x.tabs.filter((t) => t.id !== id);
+        if (sid && state.exits) setTimeout(() => (state.live = state.live.filter((s) => s.sessionId !== sid)), 700);
+      }
+      return true;
+    };
+    return { group, state, calls, reveal, focusGroup, closeTab, tabs, activeGroup: () => state.activeGroup, activeTabOf: (g: string) => groups.get(g)?.active };
   }
 
   /** A server over a fake window, activated `activatedAgoMs` ago (default: past the 60 s first-step delay). */
@@ -325,6 +335,8 @@ describe("ContinuityServer", () => {
       activeTabOf: win.activeTabOf,
       reveal: win.reveal,
       focusGroup: win.focusGroup,
+      closeTab: win.closeTab,
+      userPresent: async () => true,
       gate: openGate(),
       ...over,
     };
@@ -342,6 +354,127 @@ describe("ContinuityServer", () => {
       await vi.advanceTimersByTimeAsync(stepMs);
     }
   }
+
+  const closeRequest = (id: string, over: Record<string, unknown> = {}) => request(id, SID, "Fix the build", { action: "close", ...over });
+  const idle = (sid = SID, status: string | undefined = "idle"): LiveSession => ({ sessionId: sid, pid: 4242, entrypoint: "claude-vscode", status });
+
+  it("closes the tab of a finished session without showing any tab, and waits for its process to end", async () => {
+    const s = server();
+    s.win.state.live = [idle()];
+    writeRequests(closeRequest("c1"));
+    await cycles(s.srv, 20_000);
+    expect(s.win.calls).toEqual(["close c1"]);
+    expect(beatFile().served.c1).toMatchObject({ sid: SID, result: "closed", detail: "" });
+    expect(s.win.state.live).toEqual([]);
+  });
+
+  it("says so when the process of a closed tab stays", async () => {
+    const s = server();
+    s.win.state.live = [idle()];
+    s.win.state.exits = false;
+    writeRequests(closeRequest("c1"));
+    await cycles(s.srv, 30_000);
+    expect(beatFile().served.c1).toMatchObject({ result: "closed", detail: "process still running" });
+  });
+
+  it("keeps the tab its group shows, a busy session's, one of several with the title, and answers no-tab for a missing one", async () => {
+    const keep = async (setup: (w: ReturnType<typeof fakeWindow>) => void, title = "Fix the build") => {
+      fs.rmSync(path.join(dir, "ext"), { recursive: true, force: true });
+      const s = server();
+      s.win.state.live = [idle()];
+      setup(s.win);
+      writeRequests(closeRequest("c1", { title }));
+      await cycles(s.srv, 20_000);
+      expect(s.win.calls).toEqual([]);
+      const { result, detail } = beatFile().served.c1;
+      return [result, detail];
+    };
+    expect(await keep((w) => (w.group("g0").active = "c1"))).toEqual(["kept", "tab is showing"]);
+    expect(await keep((w) => (w.state.live = [idle(SID, "busy")]))).toEqual(["kept", "session is busy"]);
+    expect(await keep((w) => (w.state.live = [{ sessionId: SID, pid: 4242 }]))).toEqual(["kept", "session is of unknown status"]);
+    expect(await keep((w) => w.group("g1").tabs.push({ id: "c9", label: "Fix the build", claude: true }))).toEqual(["kept", "ambiguous title"]);
+    expect(await keep(() => undefined, "Gone")).toEqual(["no-tab", ""]);
+  });
+
+  it("closes nothing while the user is at this window, with the automation off, or once the daemon withdrew the request", async () => {
+    const busy = server({ windowFocused: () => true });
+    busy.win.state.live = [idle()];
+    writeRequests(closeRequest("c1"));
+    await cycles(busy.srv, 30_000);
+    expect(busy.win.calls).toEqual([]);
+    expect(beatFile()).toMatchObject({ gate: "user-active", served: {} });
+
+    const off = server({ gate: openGate({ hold: async () => ({ kind: "off", reason: "tab automation is off" }) }) });
+    await cycles(off.srv, 30_000);
+    expect(off.win.calls).toEqual([]);
+
+    const late = server({
+      gate: openGate({
+        hold: async () => {
+          writeRequests();
+          return undefined;
+        },
+      }),
+    });
+    writeRequests(closeRequest("c1"));
+    await cycles(late.srv, 30_000);
+    expect(late.win.calls).toEqual([]);
+    expect(beatFile().served).toEqual({});
+  });
+
+  it("closes under memory pressure and after the shows, and a waiting close does not hold a limit wake back", async () => {
+    const s = server({ gate: openGate({ hold: async () => ({ kind: "memory", reason: "memory is tight" }) }) });
+    s.win.state.live = [idle()];
+    writeRequests(closeRequest("c1"));
+    await cycles(s.srv, 20_000);
+    expect(s.win.calls).toEqual(["close c1"]);
+
+    const waiting = server({ windowFocused: () => true });
+    writeRequests(closeRequest("c2"));
+    await cycles(waiting.srv, 20_000);
+    expect(waiting.srv.pending()).toBe(false);
+
+    const both = server();
+    both.win.state.live = [idle(SID)];
+    writeRequests(closeRequest("c3"), request("r1", SID2, "Write the docs"));
+    await cycles(both.srv, 60_000);
+    expect(both.win.calls[0]).toBe("reveal g0/c2");
+    expect(both.win.calls).toContain("close c1");
+  });
+
+  it("reports a tab that stayed open as failed", async () => {
+    const s = server();
+    s.win.state.live = [idle()];
+    s.win.state.closes = false;
+    writeRequests(closeRequest("c1"));
+    await cycles(s.srv, 20_000);
+    expect(beatFile().served.c1).toMatchObject({ result: "failed", detail: "the tab stayed open" });
+  });
+
+  it("records when the user last looked at a Claude Code tab: 5 s in front of a focused window with somebody there", async () => {
+    let focused = true;
+    let present = true;
+    const over = { windowFocused: () => focused, userPresent: async () => present };
+    const s = server(over);
+    s.win.state.activeGroup = "g0";
+    await cycles(s.srv, 30_000, 1_000);
+    expect(beatFile().viewed).toEqual({}); // an editor is in front
+    s.win.group("g0").active = "c1";
+    await cycles(s.srv, 30_000, 1_000);
+    const seen = beatFile().viewed["Fix the build"];
+    expect(seen).toBeGreaterThan(NOW_S);
+    present = false;
+    await cycles(s.srv, 30_000, 1_000);
+    present = true;
+    focused = false;
+    await cycles(s.srv, 30_000, 1_000);
+    expect(beatFile().viewed).toEqual({ "Fix the build": seen });
+    focused = true;
+    const again = server(over); // a reload keeps what the heartbeat holds
+    again.win.state.activeGroup = "g0";
+    await cycles(again.srv, 20_000, 1_000);
+    expect(beatFile().viewed).toEqual({ "Fix the build": seen });
+  });
 
   it("makes the session's existing tab active, waits for its process, then puts the group's tab and the active group back", async () => {
     const s = server();
@@ -363,6 +496,7 @@ describe("ContinuityServer", () => {
       enabled: true,
       gate: "ok",
       served: { r1: { sid: SID, result: "opened", detail: "", ts: NOW_S } },
+      viewed: {},
     });
     expect(s.logs).toContain("continuity: 0b563428 opened after 0.5s pid=4242, try 1/2, request r1");
   });
@@ -653,7 +787,7 @@ describe("ContinuityServer", () => {
     const s = server();
     await cycles(s.srv, 46_500, 1_500);
     expect(s.write).toHaveBeenCalledTimes(4); // at 0, 15, 30 and 45 s
-    expect(beatFile()).toEqual({ v: 1, storage: STORAGE, version: "2.38.0", pid: 3203, ts: NOW_S + 45, enabled: true, gate: "ok", served: {} });
+    expect(beatFile()).toEqual({ v: 1, storage: STORAGE, version: "2.38.0", pid: 3203, ts: NOW_S + 45, enabled: true, gate: "ok", served: {}, viewed: {} });
   });
 
   it("a reloaded window brings back the results of its last heartbeat and does not serve them again", async () => {

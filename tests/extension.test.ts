@@ -440,6 +440,24 @@ const REQUIRED_COMMANDS = [
   "forgetOtherAccounts",
 ];
 
+/** Session `sid` stopped by the 5-hour limit: Claude Code's 429 error entry is the newest one of its transcript. It names no reset, so the gauge's decides. */
+function stopAtLimit(sid: string): void {
+  const now = Date.now() / 1000;
+  const dir = `${HOME}/.claude/projects/-repo`;
+  const mon = `${HOME}/.claude/session-monitor`;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(mon, { recursive: true });
+  const tx = `${dir}/${sid}.jsonl`;
+  const entry = {
+    type: "assistant", isApiErrorMessage: true, apiErrorStatus: 429, entrypoint: "claude-vscode", cwd: "/repo",
+    message: { content: [{ type: "text", text: "You've hit your 5-hour limit" }], stop_reason: "stop_sequence" },
+    timestamp: new Date((now - 20) * 1000).toISOString(),
+  };
+  fs.appendFileSync(tx, JSON.stringify(entry) + "\n");
+  fs.writeFileSync(`${mon}/${sid}.json`, JSON.stringify({ session_id: sid, provider: "claude", state: "idle", ts: now - 35, cwd: "/repo", transcript_path: tx }));
+  for (const file of [tx, `${mon}/${sid}.json`]) fs.utimesSync(file, now, now); // the test clock may be another year
+}
+
 describe("extension activate()", () => {
   it("creates private monitor dirs on a fresh activation without an automatic tab dump", () => {
     vi.useFakeTimers();
@@ -800,6 +818,7 @@ describe("extension activate()", () => {
         ts: now.getTime() / 1000,
       }),
     );
+    stopAtLimit("limited");
     rec.config.set("enableClaude", true);
     rec.config.set("autoResumeAfterReset", true);
     lastCtx = mkCtx();
@@ -1617,16 +1636,15 @@ describe("active login and Use this account", () => {
 
   it("auto-resume follows the active login's own 5h gauge, not the previous login's live poll", async () => {
     vi.useFakeTimers();
-    const reset = Date.now() + 600_000;
-    const s5 = (pct: number) => [{ key: "session", label: "Session (5h)", pct, resetMs: reset }];
-    const start = async (activePct: number, livePct: number): Promise<string> => {
+    const s5 = (resetInS: number) => [{ key: "session", label: "Session (5h)", pct: 99, resetMs: Date.now() + resetInS * 1000 }];
+    const start = async (activeResetS: number, liveResetS: number): Promise<string> => {
       disposeCtx(lastCtx);
       fs.rmSync(MON, { recursive: true, force: true });
-      fs.mkdirSync(MON, { recursive: true });
+      stopAtLimit("limited");
       const accounts = [{ id: UB, email: "b@x.com", lastSeenTs: 200 }, { id: UA, email: "a@x.com", lastSeenTs: 100 }];
       fs.writeFileSync(`${MON}/accounts.json`, JSON.stringify({ v: 1, activeId: UB, accounts }));
-      fs.writeFileSync(`${MON}/official-usage.json`, JSON.stringify({ gauges: s5(livePct), ts: Date.now() / 1000 - 30, acct: UA })); // still A's live poll
-      fs.writeFileSync(snapFile(UB), JSON.stringify({ gauges: s5(activePct), ts: Date.now() / 1000 - 60 }));
+      fs.writeFileSync(`${MON}/official-usage.json`, JSON.stringify({ gauges: s5(liveResetS), ts: Date.now() / 1000 - 30, acct: UA })); // still A's live poll
+      fs.writeFileSync(snapFile(UB), JSON.stringify({ gauges: s5(activeResetS), ts: Date.now() / 1000 - 60 }));
       lastCtx = mkCtx();
       ext.activate(lastCtx);
       await rec.commands.get("claudeSessionMonitor.refresh")!(); // the first refresh, started by activate()
@@ -1634,8 +1652,8 @@ describe("active login and Use this account", () => {
     };
     rec.config.set("enableClaude", true);
     rec.config.set("autoResumeAfterReset", true);
-    expect(await start(12, 99)).not.toContain("auto-resume scheduled");
-    expect(await start(99, 10)).toContain("auto-resume scheduled");
+    expect(await start(600, 1200)).toContain("auto-resume scheduled in 690s"); // 90 s after the reset
+    expect(await start(1200, 600)).toContain("auto-resume scheduled in 1290s");
   });
 
   it("without the claude-switch CLI a leftover panel.json is ignored: no block, badges, merged accounts or simplified cards, and nothing runs claude-switch", async () => {
@@ -2156,6 +2174,7 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     vi.useFakeTimers();
     seedSession("notes", NOTES);
     seedSession("auth", AUTH);
+    for (const sid of ["notes", "auth"]) stopAtLimit(sid);
     const gauge = { key: "session", label: "Session", pct: 99, resetMs: Date.now() + 10_000 };
     fs.writeFileSync(`${HOME}/.claude/session-monitor/official-usage.json`, JSON.stringify({ gauges: [gauge], ts: Date.now() / 1000 }));
     rec.config.set("autoResumeAfterReset", true);
@@ -2175,9 +2194,62 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     expect(typedInto).toEqual([NOTES_TAB]);
   });
 
+  /** Both sessions' tabs in this window, the notes session stopped by a limit that resets in 10 s, auto-resume on. */
+  function limitResetSetup() {
+    vi.useFakeTimers();
+    rec.config.set("resumeStaggerSeconds", 5);
+    seedSession("notes", NOTES);
+    seedSession("auth", AUTH);
+    stopAtLimit("notes");
+    const gauge = { key: "session", label: "Session", pct: 99, resetMs: Date.now() + 10_000 };
+    fs.writeFileSync(`${HOME}/.claude/session-monitor/official-usage.json`, JSON.stringify({ gauges: [gauge], ts: Date.now() / 1000 }));
+    rec.config.set("autoResumeAfterReset", true);
+  }
+
+  it("auto-resume types only into the session the limit stopped, never into one that finished its turn", async () => {
+    limitResetSetup();
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    const typedInto = recordTyping(fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]));
+    const ui = recordMessages();
+    await vi.advanceTimersByTimeAsync(160_000);
+    expect(typedInto).toEqual([NOTES_TAB]);
+    expect(ui.infos).toContain("Claude Sessions: resume done · typed 1, skipped 0.");
+  });
+
+  it("auto-resume with nobody limited starts no sweep, the 5h window at 99% or not", async () => {
+    limitResetSetup();
+    seedSession("notes", NOTES); // its turn ended normally after all
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    const typedInto = recordTyping(fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]));
+    const ui = recordMessages();
+    await vi.advanceTimersByTimeAsync(160_000);
+    expect(typedInto).toEqual([]);
+    expect(ui.infos.filter((m) => m.includes("auto resume"))).toEqual([]);
+  });
+
+  it("auto-resume skips a queued session that continued on its own before its turn", async () => {
+    limitResetSetup();
+    stopAtLimit("auth");
+    rec.config.set("resumeStaggerSeconds", 30);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    const typedInto = recordTyping(fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]));
+    const ui = recordMessages();
+    await vi.advanceTimersByTimeAsync(105_000); // the sweep starts 90 s after the reset
+    expect(typedInto).toHaveLength(1);
+    const [sid, title] = typedInto[0] === NOTES_TAB ? ["auth", AUTH] : ["notes", NOTES];
+    seedSession(sid, title); // continuity's message reached it first
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(typedInto).toHaveLength(1);
+    expect(ui.infos).toContain("Claude Sessions: resume done · typed 1, skipped 1.");
+  });
+
   it("auto-resume runs once per reset: a sweep still waiting for its confirmation is not re-armed every refresh", async () => {
     vi.useFakeTimers();
     seedSession("notes", NOTES);
+    stopAtLimit("notes");
     const gauge = { key: "session", label: "Session", pct: 99, resetMs: Date.now() + 10_000 };
     fs.writeFileSync(`${HOME}/.claude/session-monitor/official-usage.json`, JSON.stringify({ gauges: [gauge], ts: Date.now() / 1000 }));
     rec.config.set("autoResumeAfterReset", true);
@@ -2408,6 +2480,7 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     rec.config.set("resumeStaggerSeconds", 5);
     seedSession("notes", NOTES);
     seedSession("auth", AUTH);
+    for (const sid of ["notes", "auth"]) stopAtLimit(sid);
     const gauge = { key: "session", label: "Session", pct: 99, resetMs: Date.now() + 10_000 };
     fs.writeFileSync(`${HOME}/.claude/session-monitor/official-usage.json`, JSON.stringify({ gauges: [gauge], ts: Date.now() / 1000 }));
     rec.config.set("autoResumeAfterReset", true);
@@ -2882,6 +2955,7 @@ describe("observer mode in an Extension Development Host", () => {
     fs.mkdirSync(`${HOME}/.claude/projects/-repo`, { recursive: true });
     const turn = { type: "assistant", message: { content: [{ type: "text", text: "a" }], usage: { input_tokens: 1000, output_tokens: 0 } }, timestamp: new Date(now - 600_000).toISOString() };
     fs.writeFileSync(`${HOME}/.claude/projects/-repo/observer-tx.jsonl`, JSON.stringify(turn) + "\n");
+    stopAtLimit("limited"); // auto-resume is for a session the limit stopped
     for (const key of ["wakeDeadTabs", "continuityChannel", "autoResumeAfterReset"]) rec.config.set(key, true);
     return { [`csm.oauth.${UB}`]: JSON.stringify({ accessToken: "at-b", refreshToken: "rt-b", expiresAt: now + 3_600_000 }) };
   }

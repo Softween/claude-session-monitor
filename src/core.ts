@@ -347,7 +347,8 @@ function cleanTitle(s: string | undefined): string | undefined {
 
 export function classifyLimit(text: string, status?: number): LimitInfo | null {
   if (!text) return null;
-  if (/hit your session limit/i.test(text)) {
+  // Claude Code wrote "session limit" until 2026-12, "5-hour limit" since.
+  if (/hit your (?:session|5-hour) limit/i.test(text)) {
     const m = text.match(/resets\s+([^()]+?)(?:\s*\(|$)/i);
     return { kind: "session", text, resetText: m ? m[1].trim() : undefined, status };
   }
@@ -916,12 +917,12 @@ export function humanizeAge(seconds: number): string {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
-/** Parse a limit reset clock like "1:50pm" / "1:50am" / "13:50" to epoch sec. */
+/** Parse a limit reset clock like "1:50pm" / "1pm" / "13:50" to epoch sec: its next occurrence after `nowSec`. */
 export function parseResetToEpoch(resetText: string, nowSec: number): number | undefined {
-  const m = resetText.match(/(\d{1,2}):(\d{2})\s*(am|pm)?/i);
+  const m = resetText.match(/(\d{1,2}):(\d{2})\s*(am|pm)?/i) ?? resetText.match(/(\d{1,2})()\s*(am|pm)\b/i);
   if (!m) return undefined;
   let h = parseInt(m[1], 10);
-  const min = parseInt(m[2], 10);
+  const min = parseInt(m[2] || "0", 10);
   const ap = m[3]?.toLowerCase();
   if (ap === "pm" && h < 12) h += 12;
   if (ap === "am" && h === 12) h = 0;

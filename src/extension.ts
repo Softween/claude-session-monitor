@@ -53,7 +53,7 @@ import { IDLE_MIN_MS, OPEN_COMMAND, TabWaker, nodeProbes, ownSessions, readLiveS
 import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
 import { OTHER_PROJECT, projectOf, readProjectRules } from "./projects";
-import { OVERRIDES_KEY, limitedToResume, readOverrides, rowAutoResume, settledOverrides, sweepQueue, withOverride } from "./autoResume";
+import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepQueue, withOverride } from "./autoResume";
 import { submitAnswer } from "./answers";
 import { focusSkip, nothingTyped, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
 import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitForActive } from "./promptFocus";
@@ -2378,8 +2378,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let lastIdleRamWarn = 0;
   let focusCursor = "";
 
-  // Auto-resume: when sessions are limited (or the 5h window is pinned at 99%+),
-  // schedule one staggered resume sweep for just after the window resets. A limited
+  // Auto-resume: when sessions are limited, schedule one staggered resume sweep of
+  // those sessions for just after the window resets. A limited
   // session's own choice (remote `autoResume`, autoResume.ts) overrides the setting.
   function clearAutoResume(): void {
     if (autoResumeTimer) clearTimeout(autoResumeTimer);
@@ -2394,23 +2394,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (!allowed("autoResume")) return; // observer mode: no sweep is ever scheduled
     const all = autoResumeAll();
     const limitedViews = claudeEnabled() ? limitedToResume(views, autoResumeOverrides(), all) : [];
-    if (!claudeEnabled() || (!all && !limitedViews.length)) {
+    if (!limitedViews.length) {
       clearAutoResume();
       return;
     }
     const nowMs = Date.now();
     const g5 = activeUsage()?.gauges.find((g) => g.key === "session");
-    let target = 0;
-    if (limitedViews.length) {
-      for (const v of limitedViews) {
-        const e = v.resetText ? parseResetToEpoch(v.resetText, nowMs / 1000) : undefined;
-        if (e) target = target ? Math.min(target, e * 1000) : e * 1000;
-      }
-      if (!target && g5?.resetMs) target = g5.resetMs;
-    } else if (g5 && g5.pct >= 99 && g5.resetMs) {
-      target = g5.resetMs;
-    }
-    if (!target || target < nowMs - 10 * 60_000) {
+    const target = nextReset(limitedViews, g5?.resetMs, nowMs);
+    if (!target || target < nowMs - RESET_PAST_MS) {
       clearAutoResume();
       return;
     }
@@ -4188,6 +4179,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
         waitLogged = false;
       }
       const v = queue[i++];
+      if (feature === "autoResume" && !stillLimited(lastAllViews, v.sessionId)) {
+        skipped++;
+        log(`${opts.doneLabel} skip ${v.key}: it continued on its own`);
+        if (resumeActive) resumeTimer = setTimeout(runOne, 0); // nothing was shown or typed
+        return;
+      }
       const rivals = rivalLabels(v);
       const tab = findSessionTab(v, rivals);
       if (!tab) {

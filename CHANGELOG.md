@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.56.4
+- **The resume sweep after a limit reset types only into sessions the limit stopped.** With `autoResumeAfterReset` on it also typed `resume` into every other open Claude session, finished ones and ones waiting for an answer included, and each spent a turn on it. A session that continued on its own before its turn in the sweep is skipped, and a 5-hour window at 99% with no limited session no longer schedules a sweep. **Resume All** is unchanged: started by hand, it still covers every open session.
+- **A session stopped by the 5-hour limit shows as Limited again.** Claude Code now words the error "You've hit your 5-hour limit" where it said "session limit"; the monitor knew only the old wording, so no session was ever Limited and the sweep had no way to tell which ones to resume.
+- **The sweep runs at the reset the session names.** A reset time was read against the current clock, so a minute after it passed it counted as tomorrow's and the sweep due 90 s after the reset was cancelled. A time without minutes ("resets 1pm") is read too.
+
 ## 2.56.3
 - **A Codex Business Premium seat is named on its card.** Codex reports it as `self_serve_business_prolite`, which the Usage limits view printed as one raw word; the card now says "Business Premium" (a Standard seat still says "Team").
 - **A Codex card no longer borrows a Claude plan label.** The cards of additional Codex accounts looked their label up in `planLabels` by email. Those emails name Claude accounts, so a login used for both showed the Claude plan on its Codex card. The card now shows the plan Codex itself reports.

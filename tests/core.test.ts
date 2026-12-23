@@ -66,6 +66,11 @@ describe("classifyLimit", () => {
     expect(r?.kind).toBe("session");
     expect(r?.resetText).toBe("1:50pm");
   });
+  it("detects the 5-hour limit as Claude Code words it since 2026-12", () => {
+    const r = classifyLimit("You've hit your 5-hour limit · resets 1pm (Europe/Istanbul)", 429);
+    expect(r?.kind).toBe("session");
+    expect(r?.resetText).toBe("1pm");
+  });
   it("detects a rate limit", () => {
     const r = classifyLimit("API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited", 429);
     expect(r?.kind).toBe("rate");
@@ -88,6 +93,11 @@ describe("parseResetToEpoch", () => {
     expect(remain).toBeLessThanOrEqual(25 * 3600);
     // 24h form resolves to the same instant as the 12h pm form
     expect(parseResetToEpoch("13:50", NOW)).toBe(t);
+  });
+  it("reads a clock without minutes, never a bare number", () => {
+    expect(parseResetToEpoch("1pm", NOW)).toBe(parseResetToEpoch("13:00", NOW));
+    expect(parseResetToEpoch("12 am", NOW)).toBe(parseResetToEpoch("0:00", NOW));
+    expect(parseResetToEpoch("in 5 hours", NOW)).toBeUndefined();
   });
   it("rolls a passed time to the next day", () => {
     const t = parseResetToEpoch("1:50pm", NOW);

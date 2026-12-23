@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   autoResumeOn,
   limitedToResume,
+  nextReset,
   readOverrides,
   rowAutoResume,
   settledOverrides,
+  stillLimited,
   sweepQueue,
   withOverride,
 } from "../src/autoResume";
@@ -73,8 +75,8 @@ describe("who the auto-resume sweep is for", () => {
   const o = { on: { enabled: true, setAt: NOW }, off: { enabled: false, setAt: NOW } };
   const ids = (vs: SessionView[]) => vs.map((v) => v.sessionId);
 
-  it("with the setting on: everything open except the limited sessions switched off", () => {
-    expect(ids(sweepQueue(views, o, true))).toEqual(["on", "plain", "working", "done"]);
+  it("with the setting on: the limited sessions not switched off, never one the limit did not stop", () => {
+    expect(ids(sweepQueue(views, o, true))).toEqual(["on", "plain"]);
     expect(ids(limitedToResume(views, o, true))).toEqual(["on", "plain", "nobulk"]);
   });
 
@@ -82,6 +84,26 @@ describe("who the auto-resume sweep is for", () => {
     expect(ids(sweepQueue(views, o, false))).toEqual(["on"]);
     expect(ids(limitedToResume(views, o, false))).toEqual(["on"]);
     expect(autoResumeOn(limited("plain"), o, false)).toBe(false);
+  });
+
+  it("sweeps at the earliest reset the sessions name, read from when each stopped", () => {
+    const at = (h: number, m = 0) => new Date(2026, 11, 20, h, m).getTime();
+    const hit = (id: string, resetText: string | undefined, stoppedMs: number) => limited(id, { resetText, lastActivityMs: stoppedMs });
+    const two = [hit("a", "1:40pm", at(11, 12)), hit("b", "5pm", at(14, 42))];
+    expect(nextReset(two, at(18), at(12))).toBe(at(13, 40));
+    expect(nextReset(two, at(18), at(13, 42))).toBe(at(13, 40)); // just passed: still today's, not tomorrow's
+    expect(nextReset(two, at(18), at(14, 50))).toBe(at(17)); // long past: the next one
+    expect(nextReset([two[0]], at(18), at(14, 50))).toBe(0);
+    expect(nextReset([hit("c", undefined, at(11))], at(18), at(12))).toBe(at(18)); // names none: the gauge's
+    expect(nextReset([hit("c", undefined, at(11))], undefined, at(12))).toBe(0);
+  });
+
+  it("a queued session that continued, closed or left the list is no longer limited", () => {
+    expect(stillLimited(views, "plain")).toBe(true);
+    expect(stillLimited([row("plain")], "plain")).toBe(false);
+    expect(stillLimited(views, "done")).toBe(false);
+    expect(stillLimited(views, "gone")).toBe(false);
+    expect(stillLimited(views, "codex")).toBe(false);
   });
 
   it("puts {enabled, at} on limited Claude rows only, at = the scheduled sweep while on", () => {

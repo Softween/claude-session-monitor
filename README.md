@@ -36,6 +36,10 @@ differences instead of flattening them into misleading data.
   working, waiting, permission-request, and ended signals for each provider.
 - **Honest provider-specific usage** — Claude transcript usage and Anthropic account
   gauges stay Claude data; Codex rate-limit/account totals stay Codex data.
+- **Two Macs in one list** — with macpair linking two Macs, the other Mac's sessions
+  join the list, every row names its computer and a strip filters by computer. Each
+  window writes its rows to `~/.claude/session-monitor/panel/rows.json` for the other
+  Mac. Without macpair there is no such file and no strip.
 - **Provider-aware actions** — switch provider from the title bar, jump to matching
   tabs, move an idle session here from another window, open transcripts when
   available, or resume a selected session in a terminal.

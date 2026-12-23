@@ -151,6 +151,7 @@ export function fakeVscode({ pkg, rec, missing, workspaceDir }) {
       TabInputWebview,
       TabInputCustom,
       Uri: track({ file: fileUri }, "vscode.Uri", missing),
+      env: track({ remoteName: undefined }, "vscode.env", missing),
       commands: commands(rec, missing),
       window: window(rec, missing),
       workspace: track(

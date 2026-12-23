@@ -25,6 +25,7 @@ import {
   type TabRef,
 } from "../src/continuity";
 import type { LiveSession } from "../src/wakeTabs";
+import { WindowIdle, type WindowUse } from "../src/windowIdle";
 import type { Hold, WakeGate } from "../src/automationGate";
 
 const NOW = Date.UTC(2026, 10, 18, 11, 25, 0); // a whole second
@@ -400,6 +401,23 @@ describe("ContinuityServer", () => {
     s.srv.observe();
     await vi.advanceTimersByTimeAsync(0);
     expect(s.win.calls).toEqual(["reveal g0/c1"]);
+  });
+
+  it.each<[string, WindowUse]>([
+    ["focused, active false, the user typing in a tab", { focused: true, active: false }],
+    ["focused and active", { focused: true, active: true }],
+  ])("a remote window (%s): nothing acts until it loses the focus", async (_name, use) => {
+    let win = use;
+    const idle = new WindowIdle(() => win, () => Date.now());
+    const s = server({ windowFocused: () => win.focused, idleMs: async () => idle.idleMs() });
+    writeRequests(request("r1"));
+    await cycles(s.srv, 10 * 60_000);
+    expect(s.win.calls).toEqual([]);
+    expect(beatFile()).toMatchObject({ gate: "user-active", served: {} });
+    win = { focused: false, active: false };
+    idle.observe();
+    await cycles(s.srv, 20_000);
+    expect(s.win.calls[0]).toBe("reveal g0/c1");
   });
 
   it("skips the restore while the user types in this window (focused, input idle under 2 s)", async () => {

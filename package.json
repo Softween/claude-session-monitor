@@ -2,7 +2,7 @@
   "name": "claude-code-session-monitor",
   "displayName": "Agent Session Monitor: Claude + Codex",
   "description": "Monitor Claude Code and Codex sessions together: live state, attention, limits, provider-aware actions, CPU/RAM, and honest usage data.",
-  "version": "2.56.5",
+  "version": "2.56.6",
   "publisher": "softween",
   "license": "MIT",
   "icon": "icon.png",
@@ -550,7 +550,7 @@
           "default": 5,
           "minimum": 0,
           "scope": "application",
-          "markdownDescription": "How long keyboard and mouse must have been idle before `#claudeSessionMonitor.dailyReload#` reloads the window, in minutes (macOS HID idle time). The reload stops the window's Claude Code sessions; they come back as their tabs are shown."
+          "markdownDescription": "How long keyboard and mouse must have been idle before `#claudeSessionMonitor.dailyReload#` reloads the window, in minutes (macOS HID idle time; in a remote window, the time since this window was last used). The reload stops the window's Claude Code sessions; they come back as their tabs are shown."
         },
         "claudeSessionMonitor.crashReload": {
           "type": "boolean",

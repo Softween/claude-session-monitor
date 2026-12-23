@@ -429,6 +429,7 @@ function sessionsHtml(): string {
   .row { position:relative; display:grid; grid-template-columns: 14px minmax(0,1fr) auto auto;
     column-gap:8px; align-items:center; padding:3px 12px 4px; cursor:pointer; }
   .row.multi { grid-template-columns: 14px minmax(0,1fr) auto auto auto; }
+  .row.multi .right { min-width:24px; justify-content:flex-end; } /* the computer names line up */
   .mac { grid-row:1; min-width:54px; padding:0 5px; border:1px solid var(--vscode-widget-border, rgba(127,127,127,.35)); border-radius:3px;
     font-size:10px; line-height:15px; text-align:center; white-space:nowrap; color: var(--vscode-descriptionForeground); }
   .mac.away { color: var(--vscode-charts-orange, #d18616); border-color: currentColor; }

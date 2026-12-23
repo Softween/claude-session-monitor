@@ -79,12 +79,18 @@ function fromRow(r: unknown, machine: string): SessionView | undefined {
   };
 }
 
+/** Claude Code's own session states, as the monitor's groups. */
+const STATES: Record<string, { bucket: SessionBucket; sub: string }> = {
+  busy: { bucket: "working", sub: "working" },
+  idle: { bucket: "attention", sub: "your turn" },
+  waiting: { bucket: "attention", sub: "waiting for you" },
+};
+
 /** A session macpair itself lists: known by name, state and folder only (no monitor window wrote its row). */
 function fromSession(s: unknown, machine: string): SessionView | undefined {
   if (!isObject(s) || !str(s.sid)) return undefined;
   const cwd = str(s.cwd);
-  const busy = s.status === "busy";
-  const sub = busy ? "working" : s.status === "idle" ? "your turn" : "unknown";
+  const { bucket, sub } = STATES[String(s.status)] ?? { bucket: "unknown", sub: "unknown" };
   const title = str(s.name) ?? `session ${String(s.sid).slice(0, 8)}`;
   const tooltip = [title, "provider: Claude", `status: ${sub}`, str(s.intent) ? `last prompt: ${s.intent}` : "", cwd ? `cwd: ${cwd}` : "", `id: ${s.sid}`];
   return fromRow(
@@ -93,7 +99,7 @@ function fromSession(s: unknown, machine: string): SessionView | undefined {
       sessionId: s.sid,
       title,
       sub,
-      bucket: busy ? "working" : sub === "your turn" ? "attention" : "unknown",
+      bucket,
       tooltip: tooltip.filter(Boolean).join("\n"),
       cwd,
       cwdLabel: cwd && path.basename(cwd),

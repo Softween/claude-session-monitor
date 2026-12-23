@@ -33,11 +33,12 @@ describe("parsePeer", () => {
   });
 
   it("falls back to macpair's own list for a session no monitor window wrote", () => {
-    const p = parsePeer(snap({ sessions: [session(), session({ sid: "b2", name: "", status: "idle" }), session({ sid: "c3", status: "?" }), { name: "no id" }] }), NOW)!;
+    const p = parsePeer(snap({ sessions: [session(), session({ sid: "b2", name: "", status: "idle" }), session({ sid: "c3", status: "?" }), session({ sid: "d4", status: "waiting" }), { name: "no id" }] }), NOW)!;
     expect(p.views.map((v) => [v.title, v.bucket, v.sub])).toEqual([
       ["WEBSHOP s1 - checkout", "working", "working"],
       ["session b2", "attention", "your turn"],
       ["WEBSHOP s1 - checkout", "unknown", "unknown"],
+      ["WEBSHOP s1 - checkout", "attention", "waiting for you"],
     ]);
     expect(p.views[0].tooltip).toContain("last prompt: ship it");
   });

@@ -56,6 +56,8 @@ export const PRESSURE_WARN = 2; // kern.memorystatus_vm_pressure_level: 1 normal
 const PULSE_HOLD: readonly string[] = ["ORANGE", "RED"];
 export const PULSE_MAX_AGE_MS = 2 * 60_000;
 export const WAKE_BUDGET = 3; // wakes per window...
+export const BIG_WAKE_BUDGET = 10; // ...on a computer with BIG_MEMORY or more: one each 30 s, the daemon's own pace
+export const BIG_MEMORY = 48 * 2 ** 30;
 export const BUDGET_WINDOW_MS = 5 * 60_000; // ...in any 5 minutes
 export const BACKOFF_MS = 30_000; // after a refused wake, doubling with each refusal in a row...
 export const BACKOFF_MAX_MS = 10 * 60_000; // ...up to 10 minutes
@@ -96,6 +98,7 @@ export interface GateDeps {
   now(): number; // epoch ms
   masterOn(): boolean; // claudeSessionMonitor.tabAutomation
   featureOn(a: Automation): boolean; // the Claude provider and the automation's own setting
+  totalMemory?(): number; // bytes; absent: WAKE_BUDGET
   pressureLevel(): Promise<number | undefined>; // kern.memorystatus_vm_pressure_level; undefined: unavailable
   pulseStage(): Promise<string | undefined>; // readPulseStage
   claudeCode(): ClaudeCodeInfo | undefined; // undefined: not installed
@@ -268,7 +271,8 @@ export class AutomationGate {
     if (this.backoff && this.deps.now() < this.backoff.until) return this.backoff.hold;
     const memory = await this.memoryReason();
     if (memory) return { kind: "memory", reason: memory };
-    return this.recentWakes().length >= WAKE_BUDGET ? { kind: "budget", reason: `${WAKE_BUDGET} wakes in 5 min` } : undefined;
+    const budget = (this.deps.totalMemory?.() ?? 0) >= BIG_MEMORY ? BIG_WAKE_BUDGET : WAKE_BUDGET;
+    return this.recentWakes().length >= budget ? { kind: "budget", reason: `${budget} wakes in 5 min` } : undefined;
   }
 
   private async admit(a: Automation): Promise<Hold | undefined> {

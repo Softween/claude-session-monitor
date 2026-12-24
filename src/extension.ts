@@ -437,7 +437,7 @@ function sessionsHtml(): string {
   .mac { grid-row:1; min-width:54px; padding:0 5px; border:1px solid var(--vscode-widget-border, rgba(127,127,127,.35)); border-radius:3px;
     font-size:10px; line-height:15px; text-align:center; white-space:nowrap; color: var(--vscode-descriptionForeground); }
   .acct { grid-row:1; max-width:88px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; color: var(--vscode-descriptionForeground); }
-  .mac.away { color: var(--vscode-charts-orange, #d18616); border-color: currentColor; }
+  .mac.own { color: var(--vscode-charts-orange, #d18616); border-color: currentColor; }
   .row:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,.12)); }
   .row:focus { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: -1px; }
   .row.ended { opacity: .5; }
@@ -538,7 +538,7 @@ function rowHtml(r, gkey){
         : (r.canKill
             ? '<button class="act" data-act="kill" title="Kill process (SIGTERM)" aria-label="Kill process">⊘</button>'
             : (r.canResume?'<button class="act" data-act="resume" title="Resume in terminal" aria-label="Resume in terminal">↻</button>':'')));
-  const away = !!r.machine && !!last.machines && r.machine !== last.machines.names[0];
+  const own = !!last.machines && r.machine === last.machines.names[0];
   const who = r.who ? '<span class="ptag"'+(r.projectIdx>=0?' style="--pc:'+PCOLOR[r.projectIdx % PCOLOR.length]+'"':'')+'>'+esc(r.who)+'</span>' : '';
   return '<div class="row'+(r.ended?' ended':'')+(r.machine||last.accounts?' multi':'')+'" role="row" tabindex="0" data-id="'+esc(r.id)+'" title="'+esc(r.tip)+'">'
     + (r.closing
@@ -547,7 +547,7 @@ function rowHtml(r, gkey){
     + '<span class="title">'+who+esc(r.title.slice(r.who.length))+(meta?' <span class="meta">· '+meta+'</span>':'')+'</span>'
     + '<span class="tok num">'+(r.tokens ? '<b>'+esc(r.tokens)+'</b>'+(r.share>=1?' · '+r.share+'%':'') : '')+'</span>'
     + (last.accounts?'<span class="acct" data-testid="csm-row-account">'+esc(r.account)+'</span>':'')
-    + (r.machine?'<span class="mac'+(away?' away':'')+'" data-testid="csm-row-machine">'+esc(r.machine)+'</span>':'')
+    + (r.machine?'<span class="mac'+(own?' own':'')+'" data-testid="csm-row-machine">'+esc(r.machine)+'</span>':'')
     + '<span class="right"><span class="num age" data-last="'+r.lastMs+'">'+fmtAge(r.lastMs)+'</span><span class="acts">'+acts+'</span></span>'
     + (r.tokens?'<i class="tokbar'+(r.hog?' hog':'')+'" style="width:calc((100% - 24px) * '+Math.min(100,Math.max(2,r.share))/100+')"></i>':'')
     + '</div>';

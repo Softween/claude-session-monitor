@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.60.5
+- **The orange computer name marks the Mac this window runs on.** It marked the other Mac, so a Remote-SSH window on a second Mac showed the first one in orange and the first one's own window showed the second.
+
 ## 2.60.4
 - **Sessions no longer come and go in the other Mac's list or on the phone while two VS Code windows are open.** After a window reload a session has no process until its tab is shown, and only the window with that tab knew it was still open. Every window writes the list for the other Mac and for the phone in turn, so such sessions disappeared with one write and returned with the next. Each window now records these sessions in its health file (`~/.claude/session-monitor/health/`), and every window counts the tabs of all open windows in the list it hands over. The list inside each window is unchanged. It holds once every open window runs this version.
 

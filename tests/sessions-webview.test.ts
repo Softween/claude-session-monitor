@@ -35,13 +35,13 @@ const payload = (rows: object[], over: object = {}) => ({
 });
 
 describe("Sessions webview", () => {
-  it("shows who works on what on which computer, the other Mac's rows set apart", () => {
+  it("shows who works on what on which computer, this window's Mac in orange", () => {
     const h = mount();
     h.send(payload([row(), row({ id: "claude:b2", machine: "desk" })]));
     const html = h.root.innerHTML;
     expect(html).toContain('>WEBSHOP s1</span> - checkout &lt;b&gt;'); // the name in the project color, then the topic, escaped
-    expect(html).toContain('<span class="mac" data-testid="csm-row-machine">rack</span>');
-    expect(html).toContain('<span class="mac away" data-testid="csm-row-machine">desk</span>');
+    expect(html).toContain('<span class="mac own" data-testid="csm-row-machine">rack</span>');
+    expect(html).toContain('<span class="mac" data-testid="csm-row-machine">desk</span>');
     expect(html).toContain('data-testid="csm-row-account">ann</span>');
     expect(html).toContain('data-machine="all" aria-pressed="true">All Macs 2<');
     expect(html).toContain("rack CPU 12%");

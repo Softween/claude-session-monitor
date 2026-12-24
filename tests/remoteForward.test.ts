@@ -13,6 +13,7 @@ vi.mock("os", async (orig) => {
 });
 
 vi.mock("vscode", () => ({
+  env: { remoteName: undefined },
   workspace: {
     getConfiguration: () => ({
       inspect: (key: string) => (settings.has(key) ? { globalValue: settings.get(key) } : undefined),

@@ -13,6 +13,7 @@ import * as os from "os";
 import * as vscode from "vscode";
 import { liveMarkers } from "./answers";
 import { GitInfo } from "./gitInfo";
+import { machineHost, readPinnedHost } from "./machineHost";
 import type { PeerSendResult } from "./peerSend";
 import type { SessionView } from "./providers/types";
 import {
@@ -144,6 +145,8 @@ export interface RemoteBridgeDeps {
   forward?: ForwardDeps;
   /** the sessions this window holds changed (remoteForward.ts): its health file should list them now */
   holdsChanged?: () => void;
+  /** the name pinned for this machine (machineHost.ts), read at every bridge start */
+  pinnedHost?: () => string | undefined;
   /** folders a remote newSession may use (remoteCwds.ts), sent with every snapshot */
   allowedCwds?: () => string[];
   /** a limited row's auto-resume state (autoResume.ts), sent on limited rows */
@@ -223,7 +226,7 @@ export class RemoteBridge implements vscode.Disposable {
     const seq = ++this.restartSeq;
     this.halt();
     const rawUrl = remoteSetting("remote.url");
-    const host = (remoteSetting("remote.host") || os.hostname()).slice(0, 64);
+    const host = machineHost(this.deps.pinnedHost?.(), vscode.env.remoteName, remoteSetting("remote.host"), os.hostname());
     const stored = parseStoredToken(await this.ctx.secrets.get(REMOTE_TOKEN_KEY));
     if (seq !== this.restartSeq) return; // a newer restart won
     if (!rawUrl || !stored) return;
@@ -563,7 +566,7 @@ export function remoteAllowedCommands(): readonly string[] {
 
 /** Register the bridge, its two commands and its lifecycle hooks; returns the bridge for the poll cycle. */
 export function registerRemoteBridge(ctx: vscode.ExtensionContext, deps: RemoteBridgeDeps): RemoteBridge {
-  const bridge = new RemoteBridge(ctx, { ...deps, devices: deps.devices ?? createDeviceGate(deps.log), nonces: deps.nonces ?? nodeNonces() });
+  const bridge = new RemoteBridge(ctx, { ...deps, pinnedHost: deps.pinnedHost ?? readPinnedHost, devices: deps.devices ?? createDeviceGate(deps.log), nonces: deps.nonces ?? nodeNonces() });
   ctx.subscriptions.push(
     bridge,
     vscode.commands.registerCommand("claudeSessionMonitor.setRemoteToken", async () => {

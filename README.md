@@ -276,7 +276,7 @@ Off by default. When you run a relay that implements the `/fleet/*` routes, the 
 
 1. Set `claudeSessionMonitor.remote.url` in your **user** settings to the relay's base URL, without a trailing `/fleet` (for example `https://<your-relay>/`). It must be `https://` (plain `http://` only for `localhost` / `127.0.0.1`). Workspace settings are ignored for `remote.url` and `remote.host`, so a repository cannot redirect the bridge.
 2. Run **Agent Sessions: Set remote bridge token** and paste the relay's bridge token. It is kept in VS Code Secret Storage, bound to the URL's origin: if you later point `remote.url` at another origin the bridge stays off until you set the token again. An empty input clears it.
-3. Optional: `claudeSessionMonitor.remote.host` names this machine (default: the OS host name).
+3. Optional: `claudeSessionMonitor.remote.host` names this machine (default: the OS host name). Each machine needs its own name: two under one name overwrite each other's list. In a Remote-SSH window VS Code hands over the setting of the computer in front of you, so a machine you reach over SSH takes its name from the first line of `~/.claude/state/fleet-chat/host`, or its OS host name. Where that file exists it wins over the setting.
 4. Optional: set `claudeSessionMonitor.remote.acceptCommands` to `true` in your user settings (off by default) to let the bridge run commands. `claudeSessionMonitor.remote.allowedCommands` lists the command types that run (by default every type but `send`, `newSession` and `switchAccount`); `claudeSessionMonitor.remote.typeFallback` (off by default) lets a `send` or `resume` type into a tab.
 
 With both the URL and the token set, the extension:

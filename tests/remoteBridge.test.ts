@@ -8,6 +8,7 @@ const settings = vi.hoisted(() => new Map<string, unknown>()); // user (global) 
 const workspaceSettings = vi.hoisted(() => new Map<string, unknown>()); // a workspace's .vscode/settings.json
 
 vi.mock("vscode", () => ({
+  env: { remoteName: undefined },
   workspace: {
     getConfiguration: () => ({
       inspect: (key: string) =>

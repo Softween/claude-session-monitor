@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.60.2
+- **A computer reached over Remote-SSH reports to the remote bridge under its own name.** Its window used the `remote.host` of the computer in front of you, so both computers wrote one session list in turn and a session disappeared from the phone whenever the other one reported. The name now comes from `~/.claude/state/fleet-chat/host` on that computer, else its OS host name.
+
 ## 2.60.1
 - **A session cut in the middle of its work is no longer listed as Your turn.** A window reload ends the process of every Claude Code tab, and each session with an open tab then moved to Your turn, also those that were running a tool. Opened, such a session asked for nothing, went on by itself and moved to Working. Its row now reads `interrupted`. With `continuityChannel` on, it is listed under In background while the continuity daemon is bringing it back, and returns to Your turn if the daemon gives up. A finished turn, a 🟡 line and a question that was open at the reload stay in Your turn.
 - **A late ⏳ row the continuity daemon follows is listed under In background too,** with its `watched · next HH:MM` label.

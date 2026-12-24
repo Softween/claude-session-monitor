@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.60.3
+- **Waiting sessions resume in a remote window that was left in front.** The extension host of a Remote-SSH window cannot read the keyboard of the computer in front of you, so such a window counted as in use for as long as it had the focus, and every session waiting for its tab stayed cut (53 of 62 minutes in one night). With `continuityChannel` on, the continuity daemon now writes that keyboard's idle time into `requests.json`. A reading of at least a minute, at most 45 s old, counts as nobody at the window. Local windows and the other automations are unchanged.
+- **Ten tab wakes per 5 minutes on a computer with 48 GB of memory or more,** 3 elsewhere as before. The holds for memory pressure and refused wakes still apply.
+
 ## 2.60.2
 - **A computer reached over Remote-SSH reports to the remote bridge under its own name.** Its window used the `remote.host` of the computer in front of you, so both computers wrote one session list in turn and a session disappeared from the phone whenever the other one reported. The name now comes from `~/.claude/state/fleet-chat/host` on that computer, else its OS host name.
 

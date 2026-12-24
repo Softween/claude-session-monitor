@@ -5093,6 +5093,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     now: () => Date.now(),
     masterOn: () => cfg().get<boolean>("tabAutomation", true) !== false,
     featureOn: (a) => claudeEnabled() && automationOn[a](),
+    totalMemory: () => os.totalmem(),
     pressureLevel: probes.pressureLevel,
     pulseStage: () => readPulseStage(Date.now()),
     claudeCode: () => {
@@ -5174,6 +5175,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     reveal: revealTab,
     focusGroup: focusTabGroup,
     closeTab: (tab) => vscode.window.tabGroups.close(tab, true),
+    remote: vscode.env.remoteName !== undefined,
     // A remote window's extension host cannot read the keyboard: there only VS Code's own activity flag counts.
     userPresent: async () => {
       if (vscode.env.remoteName) return (vscode.window.state as { active?: boolean }).active === true;

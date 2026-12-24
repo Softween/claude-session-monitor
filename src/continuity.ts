@@ -42,6 +42,8 @@ const MAX_SERVED = 50; // results kept in the heartbeat
 const MAX_DETAIL = 200; // characters of an error
 const POLL_EVERY_MS = 10_000; // requests.json
 const BEAT_EVERY_MS = 15_000;
+const FAR_IDLE_FRESH_S = 45; // a daemon tick is 30 s
+const FAR_IDLE_MIN_MS = 60_000;
 const TYPING_MS = 2_000; // focused window and input this fresh: the user is typing, the tabs stay
 const UNTITLED = "Claude Code"; // the tab label of a session without a title
 const AMBIGUOUS = "ambiguous title";
@@ -156,6 +158,18 @@ export function servable(raw: unknown, storage: string, nowMs: number, served: R
     out.push({ id: r.id, sid: r.sid, title: r.title });
   }
   return out;
+}
+
+/**
+ * The keyboard's idle time the daemon wrote into requests.json as `idle: {ms, ts}`, for a remote window: its extension
+ * host runs on another computer than the keyboard. Undefined when absent, older than FAR_IDLE_FRESH_S, or under
+ * FAR_IDLE_MIN_MS (the reading is up to a daemon tick old, so a short pause does not count).
+ */
+export function farIdleMs(raw: unknown, nowMs: number): number | undefined {
+  const idle = isRecord(raw) ? raw.idle : undefined;
+  if (!isRecord(idle) || typeof idle.ms !== "number" || typeof idle.ts !== "number") return undefined;
+  const age = nowMs / 1000 - idle.ts;
+  return age >= -5 && age <= FAR_IDLE_FRESH_S && idle.ms >= FAR_IDLE_MIN_MS ? idle.ms : undefined;
 }
 
 /** The try a request is on: the second after a no-process result. */
@@ -279,6 +293,7 @@ export interface ServerDeps<G, T> {
   liveSessions(): LiveSession[];
   windowFocused(): boolean;
   idleMs(): Promise<number | undefined>; // undefined: unreadable
+  remote: boolean; // a remote window: idleMs is only how long it has been without the focus (windowIdle.ts)
   othersBusy(): boolean; // a limit-stopped tab wake (wakeTabs.ts) is running
   tabs(): Array<TabRef<G, T>>; // this window's tabs in tab order
   activeGroup(): G;
@@ -296,6 +311,7 @@ export class ContinuityServer<G, T> {
   private closing: OpenRequest[] = []; // finished tabs to close, after every show
   private readonly views = new ViewLog();
   private gate: Gate | undefined; // unknown until the first gate check
+  private requests: unknown; // requests.json at the last poll
   private lastPollMs = -Infinity;
   private lastBeatMs = -Infinity;
   private lastStepMs = -Infinity;
@@ -376,7 +392,7 @@ export class ContinuityServer<G, T> {
     this.lastPollMs = this.deps.now();
     const storage = this.deps.storage;
     if (storage === undefined) return;
-    const raw = parseJson(this.deps.read(path.join(this.deps.dir, REQUESTS_FILE)));
+    const raw = (this.requests = parseJson(this.deps.read(path.join(this.deps.dir, REQUESTS_FILE))));
     this.queue = servable(raw, storage, this.lastPollMs, this.results);
     this.closing = servable(raw, storage, this.lastPollMs, this.results, "close");
   }
@@ -494,10 +510,17 @@ export class ContinuityServer<G, T> {
     }
   }
 
+  /** How long nobody has used this window: a remote one keeps the focus while its user is away, so there the keyboard's own idle time counts too. */
+  private async idle(): Promise<number | undefined> {
+    const own = await this.deps.idleMs();
+    const far = this.deps.remote && !(await this.deps.userPresent()) ? farIdleMs(this.requests, this.deps.now()) : undefined;
+    return far === undefined ? own : Math.max(own ?? 0, far);
+  }
+
   /** Right before a show: the window may have got focus; input not idle for 20 s is user-active (logged, in the heartbeat), no try used. */
   private async userAway(): Promise<boolean> {
     if (!this.deps.windowFocused()) return true;
-    if (gateOf(true, await this.deps.idleMs(), undefined) === "ok") return true;
+    if (gateOf(true, await this.idle(), undefined) === "ok") return true;
     this.setGate("user-active");
     return false;
   }
@@ -508,7 +531,7 @@ export class ContinuityServer<G, T> {
    */
   private async restore(memo: RevealMemo<G, T>, signal: AbortSignal): Promise<void> {
     if (this.deps.windowFocused()) {
-      const idle = await this.deps.idleMs();
+      const idle = await this.idle();
       if (idle !== undefined && idle < TYPING_MS) {
         this.deps.log("continuity: tab restore skipped, the user is typing");
         return;
@@ -532,7 +555,7 @@ export class ContinuityServer<G, T> {
   /** The gate right now, then the heartbeat; `attempt`: a show follows, so a memory or budget hold backs the next try off. */
   private async beat(attempt = false): Promise<Gate> {
     const focused = this.deps.windowFocused();
-    const idle = focused ? await this.deps.idleMs() : undefined;
+    const idle = focused ? await this.idle() : undefined;
     const held = attempt ? await this.deps.gate.admit() : await this.deps.gate.hold();
     const gate = gateOf(focused, idle, held?.kind);
     if (this.views.dwelling(this.deps.now()) && (await this.deps.userPresent())) this.views.mark(this.deps.now());

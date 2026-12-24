@@ -329,6 +329,7 @@ describe("ContinuityServer", () => {
       liveSessions: () => win.state.live,
       windowFocused: () => false,
       idleMs: async () => 0,
+      remote: false,
       othersBusy: () => false,
       tabs: win.tabs,
       activeGroup: win.activeGroup,
@@ -606,6 +607,24 @@ describe("ContinuityServer", () => {
       "continuity: gate ok (was user-active)",
       "continuity: 0b563428 opened after 0.5s pid=4242, try 1/2, request r1",
     ]);
+  });
+
+  const withIdle = (ms: number, ageS: number): void =>
+    fs.writeFileSync(path.join(dir, "requests.json"), JSON.stringify({ ...file(request("r1")), idle: { ms, ts: Math.floor(Date.now() / 1000) - ageS } }));
+
+  it.each<[string, boolean, boolean, number, number, boolean]>([
+    ["a remote window left focused, nobody at the keyboard for 5 min: shows", true, false, 300_000, 20, true],
+    ["a pause under a minute does not count", true, false, 59_000, 20, false],
+    ["a reading older than 45 s does not count", true, false, 300_000, 60, false],
+    ["a click or key in the workbench within the last minute wins", true, true, 300_000, 20, false],
+    ["a local window reads its own keyboard only", false, false, 300_000, 20, false],
+  ])("the keyboard's idle time from the daemon: %s", async (_name, remote, present, ms, ageS, shows) => {
+    const s = server({ remote, windowFocused: () => true, idleMs: async () => 0, userPresent: async () => present });
+    withIdle(ms, ageS);
+    s.srv.observe();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(s.win.calls[0]).toBe(shows ? "reveal g0/c1" : undefined);
+    expect(beatFile().gate).toBe(shows ? "ok" : "user-active");
   });
 
   it("an untitled request answers no-tab (untitled) when not exactly one tab carries the default label", async () => {

@@ -24,7 +24,7 @@ const PANEL = "mainThreadWebview-claudeVSCodePanel";
 const MISSING = `Claude Code ${CHECKED_CLAUDE_CODE} has no ${OPEN_COMMAND} or claude-vscode.focus command`;
 
 /** A gate over settings, memory, tabs and a Claude Code the test changes as it goes. */
-function harness() {
+function harness(over: Partial<GateDeps> = {}) {
   const env = {
     master: true,
     features: new Set<Automation>(ALL),
@@ -51,6 +51,7 @@ function harness() {
     commands,
     tabViews: () => env.tabs,
     claudeTitles: () => env.titles,
+    ...over,
   };
   return { env, logs, pressure, commands, gate: new AutomationGate(deps) };
 }
@@ -255,6 +256,17 @@ describe("spawn budget", () => {
     expect(await continuity.hold()).toEqual({ kind: "budget", reason: "3 wakes in 5 min" });
     await vi.advanceTimersByTimeAsync(270_000); // 5 minutes after the first wake
     expect(await wake.admit()).toBeUndefined();
+  });
+
+  it("a computer with 48 GB or more wakes 10 tabs per 5 minutes", async () => {
+    const h = harness({ totalMemory: () => 64 * 2 ** 30 });
+    await h.gate.checkCompat();
+    const wake = h.gate.wakeGate("wake");
+    for (let i = 0; i < 10; i++) {
+      expect(await wake.admit()).toBeUndefined();
+      wake.spend();
+    }
+    expect(await wake.admit()).toEqual({ kind: "budget", reason: "10 wakes in 5 min" });
   });
 
   it("each refusal in a row doubles the wait before the next try, from 30 s up to 10 min, without reading memory meanwhile; a wake resets it", async () => {

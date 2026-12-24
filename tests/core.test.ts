@@ -1067,6 +1067,21 @@ describe("resolve / collectSessions branch coverage", () => {
     expect(v?.pid).toBeUndefined(); // no process until the tab is shown
   });
 
+  it("an ended session whose tab another window has is open for the shared list, with this window's own row beside it", () => {
+    const p = writeTranscript("ew.jsonl", [
+      { type: "ai-title", aiTitle: "Checkout form", timestamp: iso(NOW - 90) },
+      { type: "assistant", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "done" }], stop_reason: "end_turn" }, timestamp: iso(NOW - 80) },
+    ]);
+    const ended: HookStatus = { session_id: "ew", state: "ended", ts: NOW - 60, cwd: "/repo", transcript_path: p };
+    const row = (hook: HookStatus, opts: object) => collect([hook], { openElsewhere: new Set(["ew"]), ...opts }).find((x) => x.sessionId === "ew");
+    expect(row(ended, {})).toMatchObject({ bucket: "attention", sub: "your turn", here: null });
+    expect(row(ended, { showEnded: true })).toMatchObject({ bucket: "attention", here: { bucket: "ended" } });
+    expect(row(ended, { showEnded: true, hideEndedOlderThanSec: 10 })).toMatchObject({ bucket: "attention", here: null });
+    expect(row(ended, { hasOpenTab: () => true })?.here).toBeUndefined(); // its tab is here too: this window's own row
+    expect(row({ ...ended, state: "idle" }, {})?.here).toBeUndefined(); // it runs: every window sees that by itself
+    expect(row({ ...ended, reason: "clear" }, {})).toBeUndefined();
+  });
+
   describe("a session whose process went away in the middle of a turn", () => {
     const use = (dt: number, name = "Bash") => ({ type: "assistant", entrypoint: "claude-vscode", cwd: "/repo", timestamp: iso(NOW + dt), message: { content: [{ type: "tool_use", id: "t1", name, input: {} }], stop_reason: "tool_use" } });
     const result = (dt: number) => ({ type: "user", timestamp: iso(NOW + dt), message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } });

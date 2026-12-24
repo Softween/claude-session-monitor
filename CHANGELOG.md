@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.60.4
+- **Sessions no longer come and go in the other Mac's list or on the phone while two VS Code windows are open.** After a window reload a session has no process until its tab is shown, and only the window with that tab knew it was still open. Every window writes the list for the other Mac and for the phone in turn, so such sessions disappeared with one write and returned with the next. Each window now records these sessions in its health file (`~/.claude/session-monitor/health/`), and every window counts the tabs of all open windows in the list it hands over. The list inside each window is unchanged. It holds once every open window runs this version.
+
 ## 2.60.3
 - **Waiting sessions resume in a remote window that was left in front.** The extension host of a Remote-SSH window cannot read the keyboard of the computer in front of you, so such a window counted as in use for as long as it had the focus, and every session waiting for its tab stayed cut (53 of 62 minutes in one night). With `continuityChannel` on, the continuity daemon now writes that keyboard's idle time into `requests.json`. A reading of at least a minute, at most 45 s old, counts as nobody at the window. Local windows and the other automations are unchanged.
 - **Ten tab wakes per 5 minutes on a computer with 48 GB of memory or more,** 3 elsewhere as before. The holds for memory pressure and refused wakes still apply.

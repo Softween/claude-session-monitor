@@ -92,6 +92,8 @@ export interface SessionView {
   account?: string;
   /** The computer it runs on, when that is not this one (machines.ts): it is shown here, but only that Mac can open or stop it. */
   machine?: string;
+  /** Set when only another window of this computer has its tab: what this window's own list shows for it (null: nothing). */
+  here?: SessionView | null;
   /** Plan folder names (docs/workspace/plans/<name>/) its tool calls named, oldest first (works.ts). */
   planRefs?: string[];
 }

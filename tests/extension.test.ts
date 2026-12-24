@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterAll, afterEach } from "vites
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
-import { env as vscodeEnv, window as vscodeWindow, workspace as vscodeWorkspace } from "vscode";
+import { TabInputWebview, env as vscodeEnv, window as vscodeWindow, workspace as vscodeWorkspace } from "vscode";
 
 // Isolate the extension from the real home: core derives its dirs from os.homedir().
 const HOME = "/tmp/csm-ext-test";
@@ -3643,7 +3643,7 @@ describe("a window that closes during a refresh", () => {
 describe("sessions of a second Mac (macpair)", () => {
   const PEER = `${HOME}/.claude/state/macpair/peer.json`;
   const ROWS = `${HOME}/.claude/session-monitor/panel/rows.json`;
-  function seedOwn(): void {
+  function seedOwn(state = "idle", ago = 35): void {
     const now = Date.now() / 1000;
     const iso = (s: number) => new Date(s * 1000).toISOString();
     fs.mkdirSync(`${HOME}/.claude/projects/-repo`, { recursive: true });
@@ -3655,7 +3655,7 @@ describe("sessions of a second Mac (macpair)", () => {
       { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" }, timestamp: iso(now - 30) },
     ];
     fs.writeFileSync(tx, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
-    fs.writeFileSync(`${HOME}/.claude/session-monitor/own.json`, JSON.stringify({ session_id: "own", provider: "claude", state: "idle", ts: now - 35, cwd: "/repo", transcript_path: tx }));
+    fs.writeFileSync(`${HOME}/.claude/session-monitor/own.json`, JSON.stringify({ session_id: "own", provider: "claude", state, ts: now - ago, cwd: "/repo", transcript_path: tx }));
   }
   function seedPeer(): void {
     fs.mkdirSync(`${HOME}/.claude/state/macpair`, { recursive: true });
@@ -3690,6 +3690,47 @@ describe("sessions of a second Mac (macpair)", () => {
     await vi.waitFor(() => expect(rowsOf(panel.last()).map((r) => r.id)).toEqual(["claude:far"]));
 
     await vi.waitFor(() => expect(JSON.parse(fs.readFileSync(ROWS, "utf8")).rows.map((r: any) => r.key)).toEqual(["claude:own"]));
+  });
+
+  describe("a session whose process a window reload ended", () => {
+    const HEALTH = `${HOME}/.claude/session-monitor/health`;
+    const otherWindow = (pid: number) => {
+      fs.mkdirSync(HEALTH, { recursive: true });
+      const h = { v: 1, win: "00112233445566aa", pid, version: "9.9.9", ts: Date.now() / 1000, features: {}, refreshP95Ms: null, refreshSamples: 0, guardArmed: false, openTabs: ["own"] };
+      fs.writeFileSync(`${HEALTH}/${h.win}.json`, JSON.stringify(h));
+    };
+    const written = () => vi.waitFor(() => JSON.parse(fs.readFileSync(ROWS, "utf8")).rows.map((r: any) => r.key));
+
+    it("goes to the other Mac while another window has its tab, and stays out of this window's own list", async () => {
+      seedOwn("ended", 20);
+      seedPeer();
+      otherWindow(process.pid);
+      const panel = await open();
+      expect(await written()).toEqual(["claude:own"]);
+      expect(rowsOf(panel.last()).map((r) => r.id)).toEqual(["claude:far"]);
+    });
+
+    it("does not go there once that window is gone", async () => {
+      seedOwn("ended", 20);
+      seedPeer();
+      otherWindow(2 ** 30); // no such process
+      await open();
+      expect(await written()).toEqual([]);
+    });
+
+    it("is named in this window's health file while this window has its tab", async () => {
+      seedOwn("ended", 20);
+      const groups = vscodeWindow.tabGroups as unknown as { all: unknown[] };
+      const saved = groups.all;
+      groups.all = [{ tabs: [{ label: "WEBSHOP s2 - checkout", input: new TabInputWebview("mainThreadWebview-claudeVSCodePanel") }] }];
+      try {
+        const panel = await open();
+        expect(rowsOf(panel.last()).map((r) => r.id)).toEqual(["claude:own"]);
+        expect(JSON.parse(fs.readFileSync(`${HEALTH}/empty-${process.pid}.json`, "utf8")).openTabs).toEqual(["own"]);
+      } finally {
+        groups.all = saved;
+      }
+    });
   });
 
   it("names the account each session runs on: the recorded one, not the active login", async () => {

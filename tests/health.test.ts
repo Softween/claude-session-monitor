@@ -148,6 +148,13 @@ describe("the health file", () => {
     expect(parseHealth(JSON.stringify({ ...JSON.parse(text), features: { wake: "broken" } }))).toBeUndefined();
   });
 
+  it("lists the ended sessions still open in a tab of the window, and parseHealth checks that list", () => {
+    expect("openTabs" in buildHealth(deps({ openTabs: () => [] }))).toBe(false);
+    const text = JSON.stringify(buildHealth(deps({ openTabs: () => ["s1"] })));
+    expect(parseHealth(text)?.openTabs).toEqual(["s1"]);
+    expect(parseHealth(JSON.stringify({ ...JSON.parse(text), openTabs: ["s1", 2] }))).toBeUndefined();
+  });
+
   it("lists the sessions the window holds while its remote bridge runs, and parseHealth checks that list", () => {
     expect("holds" in buildHealth(deps())).toBe(false);
     expect("holds" in buildHealth(deps({ holds: () => undefined }))).toBe(false); // the bridge is off

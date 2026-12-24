@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.60.6
+- **Costs use the newest models' own list price.** Opus 5.6, Fable 5.2 and Sonnet 5.5 and later were counted at the price of an older model of their family, so their sessions looked more expensive than they are.
+
 ## 2.60.5
 - **The orange computer name marks the Mac this window runs on.** It marked the other Mac, so a Remote-SSH window on a second Mac showed the first one in orange and the first one's own window showed the second.
 

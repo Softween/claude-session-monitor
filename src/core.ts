@@ -1090,7 +1090,8 @@ export interface CollectOpts {
   phantomGraceSec?: number; // default 600
   pidAlive?: (pid?: number) => boolean | undefined; // injectable for tests
   resumePids?: Map<string, number>; // session id -> pid of the live terminal this window resumed it in
-  hasOpenTab?: (labels: string[]) => boolean; // a Claude Code tab with one of these titles is open in this window
+  hasOpenTab?: (labels: string[], sessionId: string) => boolean; // a Claude Code tab with one of these titles is open in this window
+  openElsewhere?: ReadonlySet<string>; // ended sessions whose tab another window has (health.ts openTabs): listed as open, with `here`
   hostedSessions?: ReadonlySet<string>; // session ids the Cockpit panel holds (providers/cockpit.ts): shown whatever their entrypoint, never "ended" while held
   onError?: (sessionId: string, error: unknown) => void; // a candidate that throws is dropped and reported here; the others still show
 }
@@ -1175,6 +1176,18 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
   const named = new Set(candidates.values());
   for (const txPath of txCache.keys()) if (!named.has(txPath)) txCache.delete(txPath);
 
+  const maxAge = opts.maxAgeSec ?? 6 * 3600;
+  const hideEnded = opts.hideEndedOlderThanSec ?? 30 * 60;
+  const showEnded = opts.showEnded ?? false;
+  const wsCwd = opts.workspaceCwd;
+  const listed = (v: SessionView): boolean => {
+    if (wsCwd && v.cwd !== wsCwd) return false;
+    if (v.bucket === "ended" && !showEnded) return false; // closed sessions hidden by default
+    const ageSec = v.lastActivityMs ? now - v.lastActivityMs / 1000 : Infinity;
+    if (v.bucket === "ended" && ageSec > hideEnded) return false;
+    return ageSec <= maxAge;
+  };
+
   const views: SessionView[] = [];
   for (const [sid, txPath] of candidates) {
     try {
@@ -1216,27 +1229,18 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // interrupted when the reload cut a turn.
       // The same holds while the Cockpit panel holds it (its CLI asleep or ended, the next message starts it).
       // A /clear end (reason "clear") is over: the same tab and process go on as a new session id.
-      if (status && view.bucket === "ended" && status.state === "ended" && status.reason !== "clear" && (hosted || opts.hasOpenTab?.(view.matchLabels)))
-        view = resolve(sid, { ...status, state: "idle" }, tx, resolveOpts);
+      if (status && view.bucket === "ended" && status.state === "ended" && status.reason !== "clear") {
+        const asOpen = () => resolve(sid, { ...status, state: "idle" }, tx, resolveOpts);
+        if (hosted || opts.hasOpenTab?.(view.matchLabels, sid)) view = asOpen();
+        else if (opts.openElsewhere?.has(sid)) view = { ...asOpen(), here: listed(view) ? view : null };
+      }
       views.push(view);
     } catch (error) {
       opts.onError?.(sid, error); // a malformed record or transcript drops only its own session
     }
   }
 
-  const maxAge = opts.maxAgeSec ?? 6 * 3600;
-  const hideEnded = opts.hideEndedOlderThanSec ?? 30 * 60;
-  const showEnded = opts.showEnded ?? false;
-  const wsCwd = opts.workspaceCwd;
-
-  const filtered = views.filter((v) => {
-    if (wsCwd && v.cwd !== wsCwd) return false;
-    if (v.bucket === "ended" && !showEnded) return false; // closed sessions hidden by default
-    const ageSec = v.lastActivityMs ? now - v.lastActivityMs / 1000 : Infinity;
-    if (v.bucket === "ended" && ageSec > hideEnded) return false;
-    if (ageSec > maxAge) return false;
-    return true;
-  });
+  const filtered = views.filter(listed);
 
   filtered.sort((a, b) => {
     const bd = BUCKET_ORDER[a.bucket] - BUCKET_ORDER[b.bucket];

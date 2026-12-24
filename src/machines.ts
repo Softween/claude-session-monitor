@@ -2,8 +2,8 @@
  * machines.ts - the sessions of a second Mac in the Agent Sessions list. macpair
  * (a separate tool that links two Macs) keeps the other Mac's last snapshot in
  * PEER_FILE: its live Claude sessions and, under "panel", the rows the monitor
- * there shows. For that every window writes its own rows to ROWS_FILE, which
- * macpair carries over. Without PEER_FILE the list stays that of one computer
+ * there shows. For that every window writes the sessions open in any window of its
+ * Mac to ROWS_FILE, which macpair carries over. Without PEER_FILE the list stays that of one computer
  * and nothing is written. No vscode import.
  */
 import * as fs from "fs";

@@ -2,10 +2,11 @@
  * health.ts - this window's health file, ~/.claude/session-monitor/health/<win>.json,
  * rewritten atomically every 30 s: the extension version, each feature's status
  * (ok, error or disabled), the 95th percentile of the recent refresh durations,
- * whether the restart guard is armed and, while the remote bridge runs, the
- * sessions whose tab or terminal the window holds. <win> is the window key of the
- * debug log and the continuity heartbeat (continuity.ts windowKey). overseerBeat.ts
- * and remoteForward.ts read the files of all live windows. No vscode import.
+ * whether the restart guard is armed, the ended sessions that are still open in a
+ * tab of the window and, while the remote bridge runs, the sessions whose tab or
+ * terminal the window holds. <win> is the window key of the debug log and the
+ * continuity heartbeat (continuity.ts windowKey). overseerBeat.ts, remoteForward.ts
+ * and the refresh loop read the files of all live windows. No vscode import.
  */
 import * as path from "path";
 import { performance } from "perf_hooks";
@@ -28,6 +29,7 @@ export interface WindowHealth {
   refreshSamples: number;
   guardArmed: boolean;
   holds?: string[]; // while the remote bridge runs: the sessions whose tab or terminal this window holds (remoteForward.ts)
+  openTabs?: string[]; // the sessions without a process that this window lists as open because it has their tab (core.ts hasOpenTab)
 }
 
 /** A feature's stages in the stage guard: `start` runs once at activation; a refresh stage also matches "<stage> <detail>". */
@@ -126,6 +128,7 @@ export interface HealthDeps {
   refresh: DurationRing;
   guardArmed(): boolean;
   holds?(): string[] | undefined; // the sessions this window holds while the remote bridge runs, else undefined
+  openTabs?(): string[];
   shared(): boolean; // false in observer mode (observerMode.ts sharedFiles): the file is neither written nor removed
   write(file: string, text: string): void; // atomic
   remove(file: string): void;
@@ -139,6 +142,7 @@ export function buildHealth(deps: HealthDeps): WindowHealth {
   const now = deps.nowMs();
   const p95 = deps.refresh.p95();
   const holds = deps.holds?.();
+  const openTabs = deps.openTabs?.() ?? [];
   return {
     v: HEALTH_VERSION,
     win: deps.win,
@@ -150,6 +154,7 @@ export function buildHealth(deps: HealthDeps): WindowHealth {
     refreshSamples: deps.refresh.count,
     guardArmed: deps.guardArmed(),
     ...(holds ? { holds } : {}),
+    ...(openTabs.length ? { openTabs } : {}),
   };
 }
 
@@ -166,6 +171,7 @@ export function removeHealth(deps: HealthDeps): void {
 }
 
 const STATUSES: readonly string[] = ["ok", "error", "disabled"];
+const idsOrNone = (x: unknown): boolean => x === undefined || (Array.isArray(x) && x.every((id) => typeof id === "string"));
 
 /** A health file's content, or undefined for anything else. */
 export function parseHealth(text: string | undefined): WindowHealth | undefined {
@@ -188,6 +194,7 @@ export function parseHealth(text: string | undefined): WindowHealth | undefined 
     (h.refreshP95Ms === null || typeof h.refreshP95Ms === "number") &&
     typeof h.refreshSamples === "number" &&
     typeof h.guardArmed === "boolean" &&
-    (h.holds === undefined || (Array.isArray(h.holds) && h.holds.every((id) => typeof id === "string")));
+    idsOrNone(h.holds) &&
+    idsOrNone(h.openTabs);
   return ok ? (h as WindowHealth) : undefined;
 }

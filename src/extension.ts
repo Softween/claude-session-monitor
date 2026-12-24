@@ -35,7 +35,7 @@ import { DebugLog } from "./debugLog";
 import { readIfThere, saveErrors } from "./errorRegistry";
 import { SUMMARY_EVERY_SEC, SessionDrops, liveKeys, sessionSummary } from "./sessionLog";
 import { BusyClock, DurationRing, HEALTH_EVERY_MS, removeHealth, writeHealth, type HealthDeps } from "./health";
-import { OverseerBeat, nodeBeatDeps, overseerBin } from "./overseerBeat";
+import { OverseerBeat, liveWindows, nodeBeatDeps, overseerBin } from "./overseerBeat";
 import { REFRESH_GAP_MS, codexSignature, monitorEventMatters, projectsEventMatters, singleFlight, throttle } from "./refreshGate";
 import { SessionCollector } from "./sessionCollector";
 import { sendToSession } from "./peerSend";
@@ -2346,6 +2346,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let lastResourceSample = 0;
   let lastTokenScan = Date.now() / 1000; // the first token scan waits a minute: activation is when Claude Code restores its tabs
   let lastSessLog = 0;
+  let openTabs: string[] = []; // ended sessions this window lists as open because it has their tab: the other windows read them in its health file
+  let healthNow: (() => void) | undefined; // writes this window's health file now; set once its deps exist
+  const beatDeps = nodeBeatDeps(HEALTH_DIR, overseerBin(), () => allowed("sharedFiles"), log);
   const sessionDrops = new SessionDrops(); // one log line when 5+ live sessions are gone within 60 s
   let lastRefreshMs = 0; // start of the last refresh from any path; timer, watcher and Codex poll refreshes wait REFRESH_GAP_MS after it
   const refreshMs = new DurationRing(); // the main-thread time of the recent refreshes, for the health file's p95
@@ -3813,6 +3816,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (claudeEnabled()) {
       try {
         const tabLabels = vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab).map((t) => t.label));
+        const tabsHere: string[] = [];
         const cockpit = await clock.wait(cockpitState.read()); // the sessions the Cockpit panel holds (providers/cockpit.ts)
         claudeViews = await collector.collect({
           now,
@@ -3824,11 +3828,20 @@ export function activate(ctx: vscode.ExtensionContext): void {
           showEnded: c.get<boolean>("showEnded", false),
           closingMarkers: c.get<boolean>("closingStatusMarkers", false),
           resumePids: resumeTerminals.livePids(),
-          hasOpenTab: (labels) => labels.some((title) => tabLabels.some((label) => labelsMatchStrict(label, title))),
+          hasOpenTab: (labels, sid) => {
+            const open = labels.some((title) => tabLabels.some((label) => labelsMatchStrict(label, title)));
+            if (open) tabsHere.push(sid);
+            return open;
+          },
+          openElsewhere: new Set(liveWindows(beatDeps, Date.now()).flatMap((w) => (w.win === win ? [] : w.openTabs ?? []))),
           hostedSessions: new Set(cockpit.sessions.map((s) => s.sessionId)),
           onError: (sid, e) => stages.fail(`collect ${sid}`, e),
         }, clock);
         claudeViews = mergeCockpitSessions(claudeViews, cockpit, { now, workspaceCwd: wsOnly ? workspaceCwd() : undefined });
+        if (tabsHere.sort().join() !== openTabs.join()) {
+          openTabs = tabsHere;
+          healthNow?.();
+        }
       } catch (e) {
         claudeViews = [];
         collected = false;
@@ -3843,7 +3856,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     );
     // A failed collect or another provider or workspace filter starts the drop watch over (sessionLog.ts).
     const listScope = collected ? JSON.stringify([enabledProviders(), wsOnly && workspaceCwd()]) : "collect failed";
-    const dropped = stages.safe("session drops", () => sessionDrops.observe(liveKeys(allViews), listScope, Date.now()));
+    const dropped = stages.safe("session drops", () => sessionDrops.observe(liveKeys(allViews.filter((v) => v.here === undefined)), listScope, Date.now()));
     if (dropped) log(dropped);
     let dismissalsChanged = false;
     for (const v of allViews) {
@@ -3883,11 +3896,15 @@ export function activate(ctx: vscode.ExtensionContext): void {
         ? parseWatch(readText(path.join(continuityDir(), "status.json")), now)
         : null;
     allViews = markFollowed(allViews, continuityWatch);
+    // What leaves this computer (the other Mac, the phone) is one list that every window writes in turn, so it counts
+    // the tabs of all windows. This window's own list, and everything that acts on a session, keeps to its own tabs.
+    const shared = allViews;
+    allViews = shared.flatMap((v) => (v.here === undefined ? [v] : v.here ? [{ ...v.here, project: v.project, account: v.account }] : []));
     lastAllViews = allViews;
     peer = claudeEnabled() && !wsOnly ? await clock.wait(machineLink.read(now)) : null;
     if (disposed) return;
     if (peer && allowed("sharedFiles")) {
-      void machineLink.write(allViews, Date.now()).catch((e: unknown) => stages.fail("machine rows", e));
+      void machineLink.write(shared, Date.now()).catch((e: unknown) => stages.fail("machine rows", e));
     }
     const away = (peer?.views ?? [])
       .filter((v) => enabledProviders().includes(v.provider))
@@ -3935,7 +3952,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       stages.safe("works", () => limitsView.updateWorks(worksReader.build(workInputs(allViews), folders, Date.now())));
     }
     pushUsagePayload(); // reports its own errors (stage "limits")
-    stages.safe("remote bridge", () => remoteBridge?.onRows(allViews));
+    stages.safe("remote bridge", () => remoteBridge?.onRows(shared));
 
     stages.safe("auto-resume", () => maybeScheduleAutoResume(allViews));
     stages.safe("continuity", () => continuity?.observe());
@@ -4170,6 +4187,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   /** This window holds the session for a tab-bound remote command (remoteForward.ts): a live terminal it started or registered, or its one matching tab. */
   function holdsSession(v: SessionView): boolean {
+    if (v.here !== undefined) return false; // another window has its tab
     if (resumeTerminals.liveTerminalFor(v.sessionId)) return true;
     return v.provider === "claude" && groupOf(v) !== "ended" && findSessionTab(v, rivalLabels(v)) !== null;
   }
@@ -5064,7 +5082,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   // Each feature start below fails alone: the others and the first refresh still run.
   // Observer mode (observerMode.ts) skips the bridge and the restart guard and keeps wakes and continuity disabled.
-  let healthNow: (() => void) | undefined; // writes this window's health file now; set below, once its deps exist
   remoteBridge = allowed("remoteBridge") ? stages.safe("remote bridge start", () => registerRemoteBridge(ctx, {
     log,
     accounts: remoteAccounts,
@@ -5244,12 +5261,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
     refresh: refreshMs,
     guardArmed: () => restartGuard?.armed() === true,
     holds: () => remoteBridge?.held(),
+    openTabs: () => openTabs,
     shared: () => allowed("sharedFiles"),
     write: writePrivateTextAtomic,
     remove: (file) => fs.rmSync(file, { force: true }),
   };
   healthNow = () => stages.safe("health", () => writeHealth(health));
-  const overseer = new OverseerBeat(nodeBeatDeps(HEALTH_DIR, overseerBin(), () => allowed("sharedFiles"), log));
+  const overseer = new OverseerBeat(beatDeps);
   const observe = (): void => {
     stages.safe("error registry", saveStageErrors);
     stages.safe("health", () => writeHealth(health));

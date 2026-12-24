@@ -98,10 +98,12 @@ const price = (input: number, output: number, cacheWrite5m: number, cacheWrite1h
   Object.freeze({ input, output, cacheWrite5m, cacheWrite1h, cacheRead });
 
 const FABLE_MINOR = price(10, 50, 12.5, 20, 0.25);
+const FABLE_5_2 = price(8, 40, 10, 16, 0.2);
 const FABLE_BASE = price(10, 50, 12.5, 20, 1);
 const OPUS_5_5 = price(4, 20, 5, 8, 0.2);
 const OPUS = price(5, 25, 6.25, 10, 0.5);
 const SONNET_5 = price(2, 10, 2.5, 4, 0.2);
+const SONNET_5_5 = price(2, 10, 2.5, 4, 0.1);
 const SONNET = price(3, 15, 3.75, 6, 0.3);
 const HAIKU_5 = price(0.1, 0.5, 0.125, 0.2, 0.01);
 const HAIKU_5_LONG = price(0.5, 2.5, 0.625, 1, 0.05);
@@ -117,10 +119,11 @@ const FABLE_MINOR_RE = /(?:fable|mythos)-5-(\d{1,2})(?!\d)/;
 export function priceFor(model: string, promptTokens: number): ModelPrice {
   const m = model.toLowerCase();
   const minor = FABLE_MINOR_RE.exec(m);
-  if (minor && Number(minor[1]) >= 1) return FABLE_MINOR;
+  if (minor && Number(minor[1]) >= 1) return Number(minor[1]) >= 2 ? FABLE_5_2 : FABLE_MINOR;
   if (/(?:fable|mythos)-5(?!\d)/.test(m)) return FABLE_BASE;
-  if (/opus-5-5(?!\d)/.test(m)) return OPUS_5_5;
+  if (/opus-5-[5-9](?!\d)/.test(m)) return OPUS_5_5;
   if (m.includes("opus")) return OPUS;
+  if (/sonnet-5-[5-9](?!\d)/.test(m)) return SONNET_5_5;
   if (/sonnet-5(?!\d)/.test(m)) return SONNET_5;
   if (m.includes("sonnet")) return SONNET;
   if (/haiku-5(?!\d)/.test(m)) return promptTokens <= HAIKU_5_TIER_TOKENS ? HAIKU_5 : HAIKU_5_LONG;

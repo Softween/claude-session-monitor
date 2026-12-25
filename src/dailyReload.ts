@@ -237,8 +237,10 @@ export class DailyReloader {
       this.deps.log(`daily reload: Claude Code tabs at ${m.gb.toFixed(1)} GB ${minutes(up)} min after the start`);
     }
     if (memoryGate({ memory: { ...m, limitGb: Math.max(NOTICE_GB, limitGb) }, uptimeMs: up }).state === "due") this.nearGb = m.gb;
-    const heldBack = !m.first && m.gb !== undefined && m.gb >= limitGb && up >= MEMORY_GAP_MS;
-    this.waitingSince = heldBack ? this.waitingSince ?? this.deps.now() : undefined;
+    if (m.gb !== undefined) { // an unreadable minute keeps the turn
+      const heldBack = !m.first && m.gb >= limitGb && up >= MEMORY_GAP_MS;
+      this.waitingSince = heldBack ? this.waitingSince ?? this.deps.now() : undefined;
+    }
     const waited = this.waitingSince !== undefined && this.deps.now() - this.waitingSince >= TURN_MS;
     return { ...m, first: m.first || waited, limitGb };
   }

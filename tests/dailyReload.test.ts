@@ -342,6 +342,19 @@ describe("DailyReloader", () => {
       h.reloader.dispose();
     });
 
+    it("a minute with unreadable memory does not start the 30 min again", async () => {
+      const h = over();
+      h.st.upAtStart = 5 * H;
+      h.st.readMemory = async () => ({ ...OVER, first: false });
+      await vi.advanceTimersByTimeAsync(20 * MIN);
+      h.st.readMemory = async () => ({ ...OVER, gb: undefined, first: false });
+      await vi.advanceTimersByTimeAsync(TICK_MS);
+      h.st.readMemory = async () => ({ ...OVER, first: false });
+      await vi.advanceTimersByTimeAsync(14 * TICK_MS); // the rest of the 30 min, 2 quiet minutes, 20 s
+      expect(h.reloads()).toBe(1);
+      h.reloader.dispose();
+    });
+
     it("the hours rule reloads before those 4 h", async () => {
       const h = over();
       h.st.afterHours = 1;

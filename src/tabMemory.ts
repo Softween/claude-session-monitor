@@ -23,6 +23,7 @@ import { runTool } from "./remote";
 export const MEMORY_GAP_MS = 4 * 3_600_000;
 export const STALE_MS = 3 * 60_000; // three missed notes
 const FORGET_MS = 24 * 3_600_000; // the note of a window long closed is removed
+const READ_MS = 12_000; // top took over 5 s at a load of 170 (0.6 s else); below the 15 s the reload waits for the memory
 const MAX_GB = 32; // the process died at 9.6 GB (2026-12-25): three times that is a misread, not a footprint
 const GB_PER: Readonly<Record<string, number>> = { B: 1 / 1024 ** 3, K: 1 / 1024 ** 2, M: 1 / 1024, G: 1 };
 
@@ -54,8 +55,8 @@ export function parseTabGb(renderers: string | null, top: string | null): number
 export async function readTabGb(mainPid: number, run: typeof runTool = runTool): Promise<number | undefined> {
   if (process.platform !== "darwin") return undefined;
   const [renderers, top] = await Promise.all([
-    run("pgrep", ["-P", String(mainPid), "-f", "--", "--type=renderer"], 5000),
-    run("top", ["-l", "1", "-o", "mem", "-stats", "pid,mem,command"], 5000),
+    run("pgrep", ["-P", String(mainPid), "-f", "--", "--type=renderer"], READ_MS),
+    run("top", ["-l", "1", "-o", "mem", "-stats", "pid,mem,command"], READ_MS),
   ]);
   return parseTabGb(renderers, top);
 }

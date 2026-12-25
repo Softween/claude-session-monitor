@@ -89,6 +89,12 @@ describe("readTabGb", () => {
     expect(await readTabGb(42548, run)).toBeCloseTo(9.04, 2);
     expect(calls).toEqual(["pgrep -P 42548 -f -- --type=renderer", "top -l 1 -o mem -stats pid,mem,command"]);
   });
+
+  it.runIf(process.platform === "darwin")("waits for a top that a loaded computer slows down to 10 s", async () => {
+    const run = async (cmd: string, _args: string[] = [], timeoutMs = 1000): Promise<string | null> =>
+      cmd === "pgrep" ? RENDERERS : timeoutMs > 10_000 ? TOP : null;
+    expect(await readTabGb(42548, run)).toBeCloseTo(9.04, 2);
+  });
 });
 
 describe("parseNote", () => {

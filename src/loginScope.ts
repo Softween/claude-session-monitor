@@ -23,7 +23,8 @@ export const vaultOriginKey = (id: string): string => `csm.origin.${id}`;
 
 /**
  * What a window's login keys end in: nothing in a local window, the extension host's
- * computer in a remote one. The full host name: macOS changes it with the network, which
+ * computer in a remote one: its pinned name (machineHost.ts), because a router may call two Macs
+ * the same ("Mac.home"), else the full host name. macOS changes that with the network, which
  * only starts an empty store, while a shortened one could be shared by two computers.
  */
 export function loginKeySuffix(remoteName: string | undefined, hostname: string): string {

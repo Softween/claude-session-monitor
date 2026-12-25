@@ -54,7 +54,7 @@ import { moveHere, startedIn, whereabouts, type Whereabouts } from "./openHere";
 import { WindowIdle } from "./windowIdle";
 import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
-import { MachineLink, type Peer } from "./machines";
+import { MachineLink, type Peers } from "./machines";
 import { SessionAccounts } from "./sessionAccounts";
 import { CodexAccounts } from "./codexAccounts";
 import { OTHER_PROJECT, projectOf, readProjectRules, tabOwner } from "./projects";
@@ -98,6 +98,7 @@ import {
   type UsageFail,
 } from "./resets";
 import { isOwnLogin, loginKeySuffix, loginStore, vaultOriginKey } from "./loginScope";
+import { readPinnedHost } from "./machineHost";
 import {
   KEYCHAIN_SERVICE,
   REFRESH_MARGIN_MS,
@@ -351,7 +352,7 @@ interface SessionsPayload {
   providerFilter: AgentProvider | "all";
   projects: ProjectStrip | null; // null when no project rules are set
   machines: MachineStrip | null; // null while only one computer is known
-  machineNote: string; // why the other Mac's sessions are missing ("" when they are not)
+  machineNote: string; // why another Mac's sessions are missing ("" when they are not)
   accounts: boolean; // two or more accounts are known: every row names its own
   health: ProviderHealth[];
   emptyMessage: string;
@@ -359,7 +360,7 @@ interface SessionsPayload {
 
 /** The computer filter strip: this Mac first, sessions per computer, the active filter. */
 interface MachineStrip {
-  names: [string, string];
+  names: string[];
   counts: Record<string, number>;
   filter: string; // "all" or one of the names
 }
@@ -1879,7 +1880,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const showTokenStats = (): boolean => cfg().get<boolean>("showTokenStats", false);
   const workspaceCwd = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const trackAllAccounts = () => cfg().get<boolean>("trackAllAccounts", true);
-  const logins = loginStore(ctx.secrets, loginKeySuffix(vscode.env.remoteName, os.hostname())); // every stored Claude login (loginScope.ts)
+  const logins = loginStore(ctx.secrets, loginKeySuffix(vscode.env.remoteName, readPinnedHost() ?? os.hostname())); // every stored Claude login (loginScope.ts)
   // planLabels: { "<email>" | "claude" | "codex": "$200 Max" } — manual override
   // for the plan shown on each usage card (keys are case-insensitive).
   const planLabels = (): Record<string, string> => {
@@ -1903,8 +1904,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const machineLink = new MachineLink();
   const sessionAccounts = new SessionAccounts();
   const codexAccounts = new CodexAccounts();
-  let peer: Peer | null = null; // the second Mac, read once per refresh
-  let machineFilter = ctx.globalState.get<string>("machineFilter", "all"); // "all" or a computer's name, which means the same in the windows of both Macs
+  let peer: Peers | null = null; // the other Macs, read once per refresh
+  let machineFilter = ctx.globalState.get<string>("machineFilter", "all"); // "all" or a computer's name, which means the same in the windows of all Macs
   let machineStrip: MachineStrip | null = null; // set by refreshOnce, read by pushSessions
   let continuityWatch: Map<string, WatchEntry> | null = null; // continuity's status.json watch map, read once per refresh while the channel is on
   const stages = stageGuard(log); // a refresh stage or feature start that throws is logged and skipped (safeStage.ts)
@@ -3934,7 +3935,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const away = (peer?.views ?? [])
       .filter((v) => enabledProviders().includes(v.provider))
       .map((v) => ({ ...v, project: v.project ?? projectOf(projectRules, { cwd: v.cwd, title: v.title }) }));
-    const shown = away.length ? mergeProviderSessions(away, allViews) : allViews; // a session both Macs know (moved over) shows once, where it was active last
+    const shown = away.length ? mergeProviderSessions(away, allViews) : allViews; // a session two Macs know (moved over) shows once, where it was active last
     lastShownViews = shown;
     const known = projectFilter === OTHER_PROJECT || projectRules.some((r) => r.name === projectFilter) || shown.some((v) => v.project === projectFilter);
     if (projectFilter !== "all" && !known) {
@@ -3947,10 +3948,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     let views = filterProvider(shown, providerFilter);
     machineStrip = null;
     if (peer) {
-      const { own, other } = peer;
-      const onOther = views.filter((v) => v.machine).length;
-      const filter = machineFilter === own || machineFilter === other ? machineFilter : "all";
-      machineStrip = { names: [own, other], counts: { [own]: views.length - onOther, [other]: onOther }, filter };
+      const { own, others } = peer;
+      const names = [own, ...others];
+      const filter = names.includes(machineFilter) ? machineFilter : "all";
+      machineStrip = { names, counts: Object.fromEntries(names.map((n) => [n, views.filter((v) => (v.machine ?? own) === n).length])), filter };
       if (filter !== "all") views = views.filter((v) => (v.machine ?? own) === filter);
     }
     projectStrip = null;

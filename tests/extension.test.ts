@@ -2067,8 +2067,13 @@ describe("active login and Use this account", () => {
     }
   }
 
-  it("a remote window leaves the client's own logins alone: it polls with its Mac's claude-switch login and keeps that one under its own keys", async () => {
+  // A router calls two Macs the same name, and their remote windows share the client's SecretStorage: the pinned name tells them apart.
+  it.each([["host", undefined], ["pinned", "m3"]])("a remote window leaves the client's own logins alone: it polls with its Mac's claude-switch login and keeps that one under its own keys (%s name)", async (_name, pinned) => {
     installSwitchCli();
+    if (pinned) {
+      fs.mkdirSync(`${HOME}/.claude/state/fleet-chat`, { recursive: true });
+      fs.writeFileSync(`${HOME}/.claude/state/fleet-chat/host`, `${pinned}\n`);
+    }
     const here = loginOf("here", 3_600_000);
     const other = loginOf("other", 6 * 3_600_000); // the client Mac's, with the later expiry
     const file = cliVaultHolds(UB, here);
@@ -2081,7 +2086,7 @@ describe("active login and Use this account", () => {
     expect(tokensUsed).toContain("at-here");
     expect(tokensUsed).not.toContain("at-other");
     for (const [k, v] of storedAs(other, UB)) expect(secrets.get(k)).toBe(v);
-    expect(JSON.parse(secrets.get(`csm.oauth.${UB}@${os.hostname().toLowerCase()}`)!)).toEqual(here);
+    expect(JSON.parse(secrets.get(`csm.oauth.${UB}@${pinned ?? os.hostname().toLowerCase()}`)!)).toEqual(here);
   });
 
   it.each([["with", true], ["without", false]])("a remote window whose Mac has no login of an account neither seeds nor refreshes the client's (%s claude-switch)", async (_name, cli) => {
@@ -3720,6 +3725,20 @@ describe("sessions of a second Mac (macpair)", () => {
     await vi.waitFor(() => expect(rowsOf(panel.last()).map((r) => r.id)).toEqual(["claude:far"]));
 
     await vi.waitFor(() => expect(JSON.parse(fs.readFileSync(ROWS, "utf8")).rows.map((r: any) => r.key)).toEqual(["claude:own"]));
+  });
+
+  it("counts and filters each of three Macs", async () => {
+    seedOwn();
+    seedPeer();
+    const desk = JSON.parse(fs.readFileSync(PEER, "utf8"));
+    const far = (sid: string, name: string) => ({ sid, name, status: "busy", cwd: "/repo", intent: "" });
+    fs.mkdirSync(`${HOME}/.claude/state/macpair/peers`, { recursive: true });
+    fs.writeFileSync(`${HOME}/.claude/state/macpair/peers/main.json`, JSON.stringify(desk));
+    fs.writeFileSync(`${HOME}/.claude/state/macpair/peers/m3.json`, JSON.stringify({ ...desk, machine: "m3", label: "m3", sessions: [far("x", "SHED s1 - roof"), far("y", "SHED s2 - door")] }));
+    const panel = await open();
+    expect(panel.last().machines).toEqual({ names: ["rack", "m3", "desk"], counts: { rack: 1, m3: 2, desk: 1 }, filter: "all" });
+    panel.send({ type: "filterMachine", id: "m3" });
+    await vi.waitFor(() => expect(rowsOf(panel.last()).map((r) => [r.id, r.machine]).sort()).toEqual([["claude:x", "m3"], ["claude:y", "m3"]]));
   });
 
   describe("a session whose process a window reload ended", () => {

@@ -1,9 +1,10 @@
 /**
- * machines.ts - the sessions of a second Mac in the Agent Sessions list. macpair
- * (a separate tool that links two Macs) keeps the other Mac's last snapshot in
+ * machines.ts - the sessions of other Macs in the Agent Sessions list. macpair
+ * (a separate tool that links Macs) keeps the last snapshot of each in a file of the folder "peers" beside
  * PEER_FILE: its live Claude sessions and, under "panel", the rows the monitor
  * there shows. For that every window writes the sessions open in any window of its
- * Mac to ROWS_FILE, which macpair carries over. Without PEER_FILE the list stays that of one computer
+ * Mac to ROWS_FILE, which macpair carries over. PEER_FILE is one of them again; a macpair that knows
+ * one other Mac writes only this. Without any the list stays that of one computer
  * and nothing is written. No vscode import.
  */
 import * as fs from "fs";
@@ -20,7 +21,7 @@ const FRESH_SEC = 120; // macpair sends a snapshot every 15 s
 const GONE_SEC = 24 * 3600; // a Mac silent for a day is no longer part of the list
 const WRITE_EVERY_MS = 10_000;
 
-/** What a row needs on the other Mac; the process, the transcript and the tab stay here. */
+/** What a row needs on another Mac; the process, the transcript and the tab stay here. */
 const SHARED = [
   "key", "provider", "sessionId", "title", "bucket", "sub", "tooltip", "lastActivityMs", "stale",
   "resetText", "closing", "closingTiming", "followed", "model", "effort", "cwd", "cwdLabel", "project", "account",
@@ -32,10 +33,15 @@ export function sharedRow(v: SessionView): SharedRow {
 }
 
 export interface Peer {
-  own: string; // the name of this Mac
   other: string;
   views: SessionView[]; // the other Mac's sessions, each with `machine` set
   note: string; // why there are none ("" while the link works)
+}
+
+/** All other Macs together. */
+export interface Peers extends Omit<Peer, "other"> {
+  own: string; // the name of this Mac
+  others: string[];
 }
 
 type Raw = Record<string, unknown>;
@@ -110,28 +116,31 @@ function fromSession(s: unknown, machine: string): SessionView | undefined {
   );
 }
 
-/** The other Mac as macpair last saw it; null without macpair, or when that Mac was silent for a day. */
-export function parsePeer(text: string, nowSec: number): Peer | null {
-  let snap: unknown;
+function parseSnap(text: string): Raw {
   try {
-    snap = JSON.parse(text);
+    const snap: unknown = JSON.parse(text);
+    return isObject(snap) ? snap : {};
   } catch {
-    return null;
+    return {};
   }
-  const ts = isObject(snap) ? num(snap.ts) : undefined;
-  if (!isObject(snap) || ts === undefined || !Array.isArray(snap.sessions) || nowSec - ts > GONE_SEC) return null;
+}
+
+/** Another Mac as macpair last saw it; null when there is no snapshot, or that Mac was silent for a day. */
+export function parsePeer(text: string, nowSec: number): Peer | null {
+  const snap = parseSnap(text);
+  const ts = num(snap.ts);
+  if (ts === undefined || !Array.isArray(snap.sessions) || nowSec - ts > GONE_SEC) return null;
   const other = str(snap.label) ?? str(snap.machine) ?? "other Mac";
-  const own = str(snap.other_label) ?? "this Mac";
-  if (nowSec - ts > FRESH_SEC) return { own, other, views: [], note: `${other}: no data since ${fmtClock(ts * 1000)}, macpair has no connection` };
+  if (nowSec - ts > FRESH_SEC) return { other, views: [], note: `${other}: no data since ${fmtClock(ts * 1000)}, macpair has no connection` };
 
   const panel = isObject(snap.panel) && snap.panel.v === ROWS_VERSION && Array.isArray(snap.panel.rows) ? snap.panel.rows : [];
   const rows = panel.map((r) => fromRow(r, other)).filter((v): v is SessionView => !!v);
   const listed = new Set(rows.map((v) => v.key));
   const rest = snap.sessions.map((s) => fromSession(s, other)).filter((v): v is SessionView => !!v && !listed.has(v.key));
-  return { own, other, views: [...rows, ...rest], note: "" };
+  return { other, views: [...rows, ...rest], note: "" };
 }
 
-/** Reads the peer snapshot and writes this window's rows, both off the main thread. */
+/** Reads the snapshots of the other Macs and writes this window's rows, both off the main thread. */
 export class MachineLink {
   private writtenMs = 0;
   private writing = false;
@@ -141,12 +150,23 @@ export class MachineLink {
     private readonly rowsFile = ROWS_FILE,
   ) {}
 
-  async read(nowSec: number): Promise<Peer | null> {
-    const text = await fs.promises.readFile(this.peerFile, "utf8").catch(() => "");
-    return text ? parsePeer(text, nowSec) : null;
+  async read(nowSec: number): Promise<Peers | null> {
+    const text = (file: string): Promise<string> => fs.promises.readFile(file, "utf8").catch(() => "");
+    const folder = path.join(path.dirname(this.peerFile), "peers");
+    const files = (await fs.promises.readdir(folder).catch(() => [] as string[])).filter((f) => f.endsWith(".json")).sort();
+    const first = await text(this.peerFile); // only this one says what this Mac is called
+    const texts = files.length ? await Promise.all(files.map((f) => text(path.join(folder, f)))) : [first];
+    const peers = texts.map((t) => parsePeer(t, nowSec)).filter((p): p is Peer => !!p);
+    if (!peers.length) return null;
+    return {
+      own: str(parseSnap(first).other_label) ?? "this Mac",
+      others: peers.map((p) => p.other),
+      views: peers.flatMap((p) => p.views),
+      note: peers.map((p) => p.note).filter(Boolean).join(" · "),
+    };
   }
 
-  /** The rows for the other Mac, at most every 10 s. Ended sessions stay out: they are history, not work. */
+  /** The rows for the other Macs, at most every 10 s. Ended sessions stay out: they are history, not work. */
   async write(views: readonly SessionView[], nowMs: number): Promise<void> {
     if (this.writing || nowMs - this.writtenMs < WRITE_EVERY_MS) return;
     this.writing = true;

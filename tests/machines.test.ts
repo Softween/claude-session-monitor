@@ -28,7 +28,7 @@ describe("parsePeer", () => {
 
   it("shows the rows of the other Mac's monitor with its name, and no action that needs its processes", () => {
     const p = parsePeer(snap({ panel: { v: 1, ts: NOW - 8, rows: [sharedRow(view())] } }), NOW)!;
-    expect(p).toMatchObject({ own: "rack", other: "desk", note: "" });
+    expect(p).toMatchObject({ other: "desk", note: "" });
     expect(p.views).toHaveLength(1); // the same session in `sessions` is not a second row
     expect(p.views[0]).toMatchObject({
       key: "claude:a1", title: "WEBSHOP s1 - checkout", machine: "desk", bucket: "attention", model: "claude-opus-5-6", project: "webshop", account: "ann@example.com",
@@ -51,8 +51,8 @@ describe("parsePeer", () => {
     expect(p.views[0].tooltip).toContain("last prompt: ship it");
   });
 
-  it("names the Macs without labels from an older macpair", () => {
-    expect(parsePeer(snap({ label: undefined, other_label: undefined }), NOW)).toMatchObject({ own: "this Mac", other: "main" });
+  it("names a Mac without a label from an older macpair", () => {
+    expect(parsePeer(snap({ label: undefined }), NOW)).toMatchObject({ other: "main" });
   });
 
   it("says that the link is down instead of showing old rows, and forgets a Mac silent for a day", () => {
@@ -79,6 +79,33 @@ describe("MachineLink", () => {
 
   it("reads nothing without a peer file", async () => {
     expect(await new MachineLink(path.join(dir, "none.json"), path.join(dir, "rows.json")).read(NOW)).toBeNull();
+  });
+
+  const link = () => new MachineLink(path.join(dir, "peer.json"), path.join(dir, "rows.json"));
+  const put = (file: string, text: string): void => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  };
+
+  it("shows the one Mac of a macpair that writes only peer.json", async () => {
+    put("peer.json", snap());
+    expect(await link().read(NOW)).toMatchObject({ own: "rack", others: ["desk"], note: "", views: [{ sessionId: "a1", machine: "desk" }] });
+    put("peer.json", snap({ other_label: undefined }));
+    expect((await link().read(NOW))!.own).toBe("this Mac");
+  });
+
+  it("lists every Mac of the peers folder under its own name; one that is away hides nobody", async () => {
+    put("peer.json", snap());
+    put("peers/main.json", snap({ other_label: undefined }));
+    put("peers/m3.json", snap({ machine: "m3", label: "m3", other_label: undefined, sessions: [session({ sid: "b2" })] }));
+    put("peers/m4.json", snap({ machine: "m4", label: "m4", other_label: undefined, ts: NOW - 600 }));
+    put("peers/gone.json", snap({ machine: "gone", label: "gone", ts: NOW - 25 * 3600 }));
+    put("peers/broken.json", "{");
+    put("peers/x1.tmp", snap({ label: "half written" }));
+    const p = (await link().read(NOW))!;
+    expect(p).toMatchObject({ own: "rack", others: ["m3", "m4", "desk"] });
+    expect(p.views.map((v) => [v.sessionId, v.machine])).toEqual([["b2", "m3"], ["a1", "desk"]]);
+    expect(p.note).toMatch(/^m4: no data since \d\d:\d\d, macpair has no connection$/);
   });
 
   it("writes this Mac's open sessions at most every 10 s, readable by the owner only", async () => {

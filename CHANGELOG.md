@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.62.1
+- **The calm reload reads the memory of the Claude Code tabs on a heavily loaded computer too.** The reading gave up after 5 seconds; at a load of about 170 it takes longer than that, and a check without a value never reloads. It now has 12 seconds. A check that finds no value also no longer restarts the 30 minutes a window waits for one with more tabs.
+
 ## 2.62.0
 - **One notice before the Claude Code tabs turn grey.** The calm reload may find no calm moment in a busy window. With `claudeSessionMonitor.dailyReload` on, the window that would reload first now says once per start that the tabs hold 8.5 GB or more (or `dailyReloadMemoryGB`, when that is higher). Its **Reload window** button reloads right away when none of the window's sessions works, else at the first check, one a minute, that finds none working. The text is Turkish with `closingStatusMarkers` on.
 

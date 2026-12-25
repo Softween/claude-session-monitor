@@ -28,7 +28,7 @@ import {
   type SessionHookStatus,
   type SessionView,
 } from "./providers/types";
-import { INTERRUPTED, pendingTiming, timingNote } from "./closingBuckets";
+import { INTERRUPTED, MOVED, pendingTiming, timingNote } from "./closingBuckets";
 import { planNames } from "./works";
 
 export type { AgentProvider, ClosingKind, ClosingStatus, SessionView } from "./providers/types";
@@ -770,6 +770,16 @@ export interface ResolveOpts {
   txPath?: string; // fallback transcript path (when no hook file)
   effort?: EffortSettings; // settings.json effort keys (see effectiveEffort)
   closingMarkers?: boolean; // surface the closing status line on "your turn" sessions (default off)
+  movedDir?: string; // relay's marks of sessions whose work went to a new tab
+}
+
+/** Whether relay moved the session's work to a new tab at or after `sinceSec`; a later limit stop is a new one. */
+function movedSince(sessionId: string, sinceSec: number, dir = path.join(HOME, ".claude", "state", "relay", "rescued")): boolean {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, `${sessionId}.json`), "utf8")).ts >= sinceSec;
+  } catch {
+    return false; // no mark: nothing was moved
+  }
 }
 
 function resolve(
@@ -828,7 +838,10 @@ function resolve(
 
   // 1) "limited" wins only when the api-error is at least as new as the newest
   //    hook event (a resumed session writes a newer hook event and stays out).
-  if (tx?.limit && convTs >= hookTs) {
+  if (tx?.limit && convTs >= hookTs && movedSince(sessionId, convTs, opts.movedDir)) {
+    bucket = "attention";
+    sub = MOVED;
+  } else if (tx?.limit && convTs >= hookTs) {
     bucket = "limited";
     sub = tx.limit.label;
     resetText = tx.limit.resetText;
@@ -1087,6 +1100,7 @@ export interface CollectOpts {
   showEnded?: boolean; // default false: closed/ended sessions are hidden entirely
   effortSettings?: EffortSettings; // injectable for tests; default readEffortSettings()
   closingMarkers?: boolean; // default false: no closing status line (claudeSessionMonitor.closingStatusMarkers)
+  movedDir?: string; // ResolveOpts.movedDir
   phantomGraceSec?: number; // default 600
   pidAlive?: (pid?: number) => boolean | undefined; // injectable for tests
   resumePids?: Map<string, number>; // session id -> pid of the live terminal this window resumed it in
@@ -1222,7 +1236,7 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
         hook && hook.pid === undefined && resumedPid
           ? { ...hook, pid: resumedPid, state: hook.state === "ended" ? "idle" : hook.state }
           : hook;
-      const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers };
+      const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers, movedDir: opts.movedDir };
       let view = resolve(sid, status, tx, resolveOpts);
       // A window reload ends every tab's process (SessionEnd) and Claude Code starts it again only
       // when the tab is shown: while its tab is open the session is not closed but the user's turn, or

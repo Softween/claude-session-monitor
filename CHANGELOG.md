@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.63.1
+- **A limited session whose work already went on in a new tab is no longer listed under Limited.** It is under In background as "moved to a new tab", without the red dot or a limit alert. If it stops at a limit again later, it is back under Limited.
+
 ## 2.63.0
 - **Every linked Mac has its place in the list.** With macpair linking more than two Macs, the strip counts and filters the sessions of each, and one that is away hides nobody else's. With two Macs nothing changes.
 - **Two Macs that a router calls the same keep separate logins.** Remote-SSH windows of both store their logins in the same place; a Mac with a pinned name now keeps them under that name.

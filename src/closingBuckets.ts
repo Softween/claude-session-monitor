@@ -11,6 +11,9 @@ import type { ClosingTiming, SessionView } from "./providers/types";
 /** `sub` of a session whose process ended in the middle of a turn: it asked nothing, it has to go on. */
 export const INTERRUPTED = "interrupted";
 
+/** `sub` of a session stopped by a limit whose work already goes on in another tab: it needs nothing from you. */
+export const MOVED = "moved to a new tab";
+
 export const OVERDUE_GRACE_SEC = 5 * 60;
 export const NO_DUE_IDLE_SEC = 90 * 60;
 
@@ -43,8 +46,9 @@ export function pendingTiming(text: string, endedSec: number, nowSec: number): C
   return { dueMs: dueSec * 1000, overdue: nowSec > dueSec + OVERDUE_GRACE_SEC };
 }
 
-/** In background: an on-time ⏳ row or one the continuity daemon brings on, unless it asks you something (a 🟡 inside the line). */
+/** In background: a moved session, an on-time ⏳ row or one the continuity daemon brings on, unless it asks you something (a 🟡 inside the line). */
 export function isBackground(v: SessionView): boolean {
+  if (v.sub === MOVED) return true;
   return (v.followed === true || (!!v.closingTiming && !v.closingTiming.overdue)) && !v.closing?.text.includes("🟡");
 }
 

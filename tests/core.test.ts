@@ -347,6 +347,22 @@ describe("collectSessions", () => {
     });
   }
 
+  it("lists a limited session whose work went to a new tab in background, until it hits a limit again", () => {
+    const file = writeTranscript("m.jsonl", [
+      { type: "user", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "q" }] }, timestamp: iso(NOW - 40) },
+      { type: "assistant", isApiErrorMessage: true, apiErrorStatus: 429, error: "rate_limit", message: { content: [{ type: "text", text: "You've hit your 5-hour limit · resets 1:30am (Europe/Istanbul)" }] }, timestamp: iso(NOW - 20) },
+    ]);
+    const hook: HookStatus = { session_id: "m", state: "working", ts: NOW - 41, cwd: "/repo", transcript_path: file };
+    const group = (mark?: string) => {
+      const movedDir = fs.mkdtempSync(path.join(tmp, "moved-"));
+      if (mark !== undefined) fs.writeFileSync(path.join(movedDir, "m.json"), mark);
+      const [v] = collectSessions({ now: NOW, hookStatuses: new Map([["m", hook]]), extraTranscripts: [], maxAgeSec: 86400, hideEndedOlderThanSec: 86400, movedDir });
+      return [groupOf(v), v.sub];
+    };
+    expect(group(JSON.stringify({ ts: NOW - 5, to_name: "new tab" }))).toEqual(["background", "moved to a new tab"]);
+    for (const mark of [undefined, "{", "null", "{}", JSON.stringify({ ts: NOW - 30 })]) expect(group(mark)[0]).toBe("limited");
+  });
+
   it("resolves your-turn, waiting, limited, working and filters sdk/observer", () => {
     const yourTurn = writeTranscript("a.jsonl", [
       { type: "user", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "q" }] }, timestamp: iso(NOW - 40) },

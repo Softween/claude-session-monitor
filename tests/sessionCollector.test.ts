@@ -62,6 +62,15 @@ const notTranscriptReads = () => syncCalls.filter((c) => !TRANSCRIPT_READS.inclu
 const opened = () => syncCalls.filter((c) => c === "openSync").length;
 
 describe("SessionCollector", () => {
+  it("reads relay's mark of a moved session without a synchronous read", async () => {
+    const movedDir = path.join(root, "rescued");
+    fs.mkdirSync(movedDir);
+    fs.writeFileSync(path.join(movedDir, "s2.json"), JSON.stringify({ ts: NOW - 45, to_name: "new tab" }));
+    const views = await new SessionCollector({ monitorDir: mon, settings, movedDir }).collect(opts());
+    expect(views.filter((v) => v.sub === "moved to a new tab").map((v) => v.sessionId)).toEqual(["s2"]);
+    expect(notTranscriptReads()).toEqual([]);
+  });
+
   it("lists what collectSessions lists; only the transcript parses read synchronously, and an unchanged refresh reads nothing synchronously", async () => {
     const collector = new SessionCollector({ monitorDir: mon, settings });
     const views = await collector.collect(opts());

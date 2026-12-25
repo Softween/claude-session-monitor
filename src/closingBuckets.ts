@@ -11,7 +11,7 @@ import type { ClosingTiming, SessionView } from "./providers/types";
 /** `sub` of a session whose process ended in the middle of a turn: it asked nothing, it has to go on. */
 export const INTERRUPTED = "interrupted";
 
-/** `sub` of a session stopped by a limit whose work already goes on in another tab: it needs nothing from you. */
+/** `sub` of a session whose work already goes on in another tab: it needs nothing from you. */
 export const MOVED = "moved to a new tab";
 
 export const OVERDUE_GRACE_SEC = 5 * 60;

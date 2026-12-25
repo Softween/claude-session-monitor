@@ -13,6 +13,7 @@ import {
   isPhantom,
   pidAlive,
   readHookStatuses,
+  readMoves,
   cleanupEndedMonitorFiles,
   readEffortSettings,
   effectiveEffort,
@@ -347,20 +348,51 @@ describe("collectSessions", () => {
     });
   }
 
-  it("lists a limited session whose work went to a new tab in background, until it hits a limit again", () => {
-    const file = writeTranscript("m.jsonl", [
-      { type: "user", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "q" }] }, timestamp: iso(NOW - 40) },
-      { type: "assistant", isApiErrorMessage: true, apiErrorStatus: 429, error: "rate_limit", message: { content: [{ type: "text", text: "You've hit your 5-hour limit · resets 1:30am (Europe/Istanbul)" }] }, timestamp: iso(NOW - 20) },
-    ]);
-    const hook: HookStatus = { session_id: "m", state: "working", ts: NOW - 41, cwd: "/repo", transcript_path: file };
-    const group = (mark?: string) => {
+  it("lists a limited session whose work went to a new tab in background, until the work is its own again", async () => {
+    const user = (text: string, at: number, origin?: string) => ({ type: "user", entrypoint: "claude-vscode", cwd: "/repo", ...(origin ? { origin: { kind: origin } } : {}), message: { content: [{ type: "text", text }] }, timestamp: iso(at) });
+    const reply = (at: number) => ({ type: "assistant", message: { model: "claude-opus-5-6", content: [{ type: "text", text: "done" }], stop_reason: "end_turn" }, timestamp: iso(at) });
+    const limit = (at: number) => ({ type: "assistant", isApiErrorMessage: true, apiErrorStatus: 429, error: "rate_limit", message: { model: "<synthetic>", content: [{ type: "text", text: "You've hit your 5-hour limit · resets 1:30am (Europe/Istanbul)" }] }, timestamp: iso(at) });
+    let n = 0;
+    const group = async (lines: object[], mark?: string, takenBackAt?: number, status?: Partial<HookStatus>) => {
+      const file = writeTranscript(`m${n++}.jsonl`, lines);
+      const hook: HookStatus = { session_id: "m", state: "working", ts: NOW - 71, cwd: "/repo", transcript_path: file, ...status };
       const movedDir = fs.mkdtempSync(path.join(tmp, "moved-"));
       if (mark !== undefined) fs.writeFileSync(path.join(movedDir, "m.json"), mark);
-      const [v] = collectSessions({ now: NOW, hookStatuses: new Map([["m", hook]]), extraTranscripts: [], maxAgeSec: 86400, hideEndedOlderThanSec: 86400, movedDir });
+      if (takenBackAt !== undefined) {
+        fs.writeFileSync(path.join(movedDir, "m.back"), "");
+        fs.utimesSync(path.join(movedDir, "m.back"), takenBackAt, takenBackAt);
+      }
+      const [v] = collectSessions({ now: NOW, hookStatuses: new Map([["m", hook]]), extraTranscripts: [], maxAgeSec: 86400, hideEndedOlderThanSec: 86400, showEnded: true, moved: await readMoves(["m"], movedDir) });
       return [groupOf(v), v.sub];
     };
-    expect(group(JSON.stringify({ ts: NOW - 5, to_name: "new tab" }))).toEqual(["background", "moved to a new tab"]);
-    for (const mark of [undefined, "{", "null", "{}", JSON.stringify({ ts: NOW - 30 })]) expect(group(mark)[0]).toBe("limited");
+    const moved = ["background", "moved to a new tab"];
+    const mark = JSON.stringify({ ts: NOW - 50, to_name: "new tab" });
+    const stopped = [user("q", NOW - 70, "human"), limit(NOW - 60)];
+    expect(await group(stopped, mark)).toEqual(moved);
+    for (const bad of [undefined, "{", "null", "{}", JSON.stringify({ ts: NOW - 80 })]) expect((await group(stopped, bad))[0]).toBe("limited");
+
+    // What other sessions and timers still send to the old tab stops at the same limit: the work stays in the new one.
+    const woken = [...stopped, user("<task-notification>", NOW - 40, "task-notification"), limit(NOW - 39), user("Another Claude session sent a message: hi", NOW - 30), limit(NOW - 29)];
+    expect(await group(woken, mark)).toEqual(moved);
+    expect(await group(woken, mark, NOW - 55)).toEqual(moved); // taken back before this move
+    expect((await group(woken, mark, NOW - 45))[0]).toBe("limited"); // `continuity resume` after it
+
+    // The user wrote in the old tab: nobody read it until relay passed it on (`passed`).
+    const written = [...stopped, user("one more thing", NOW - 40, "human"), limit(NOW - 39)];
+    expect((await group(written, mark))[0]).toBe("limited");
+    expect(await group(written, JSON.stringify({ ts: NOW - 50, to_name: "new tab", passed: NOW - 35 }))).toEqual(moved);
+
+    // It went on by itself and stopped again.
+    expect((await group([...stopped, user("go", NOW - 40, "peer"), reply(NOW - 30), limit(NOW - 20)], mark))[0]).toBe("limited");
+
+    // A window reload after the move, or a turn left open: the old tab is neither interrupted nor working.
+    const reloaded: Partial<HookStatus> = { state: "idle", event: "SessionStart", ts: NOW - 5 };
+    const cut = [...stopped, user("<task-notification>", NOW - 40, "task-notification")];
+    expect((await group(cut, undefined, undefined, reloaded))[1]).toBe("interrupted");
+    expect(await group(cut, mark, undefined, reloaded)).toEqual(moved);
+    expect(await group(cut, mark)).toEqual(moved);
+    // A closed one stays closed.
+    expect(await group(stopped, mark, undefined, { state: "ended", event: "SessionEnd", ts: NOW - 5 })).toEqual(["ended", "ended"]);
   });
 
   it("resolves your-turn, waiting, limited, working and filters sdk/observer", () => {

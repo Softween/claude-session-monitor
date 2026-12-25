@@ -17,6 +17,7 @@ import {
   parseEffortSettings,
   parseTranscriptTail,
   readHookStatuses,
+  readMoves,
   sessionCandidates,
   type CollectOpts,
   type HookCache,
@@ -28,11 +29,12 @@ import { BusyClock } from "./health";
 const SLICE_MS = 8;
 
 /** collectSessions' options, less the state and reads the collector owns. */
-export type CollectInput = Omit<CollectOpts, "hookStatuses" | "txCache" | "effortSettings" | "readTx" | "exists">;
+export type CollectInput = Omit<CollectOpts, "hookStatuses" | "moved" | "txCache" | "effortSettings" | "readTx" | "exists">;
 
 export interface CollectorFiles {
   monitorDir: string;
   settings: string;
+  movedDir?: string; // default: relay's
 }
 
 export class SessionCollector {
@@ -46,8 +48,15 @@ export class SessionCollector {
     const [hooks, settings] = await clock.wait(
       Promise.all([readHookStatuses(this.files.monitorDir, this.hookCache), fs.promises.readFile(this.files.settings, "utf8").catch(() => "")]),
     );
-    const paths = [...new Set(sessionCandidates(hooks, opts.extraTranscripts).values())].filter((p): p is string => !!p);
-    const stats = new Map(await clock.wait(Promise.all(paths.map(async (p) => [p, await fs.promises.stat(p).catch(() => null)] as const))));
+    const candidates = sessionCandidates(hooks, opts.extraTranscripts);
+    const paths = [...new Set(candidates.values())].filter((p): p is string => !!p);
+    const [statted, moved] = await clock.wait(
+      Promise.all([
+        Promise.all(paths.map(async (p) => [p, await fs.promises.stat(p).catch(() => null)] as const)),
+        readMoves(candidates.keys(), this.files.movedDir),
+      ]),
+    );
+    const stats = new Map(statted);
     let slice = performance.now();
     for (const [p, st] of stats) {
       const prev = this.txCache.get(p);
@@ -65,6 +74,7 @@ export class SessionCollector {
     return collectSessions({
       ...opts,
       hookStatuses: hooks,
+      moved,
       txCache: this.txCache,
       effortSettings: parseEffortSettings(settings),
       readTx: (p, prev) => parseTranscriptTail(p, prev, stats.get(p) ?? null),

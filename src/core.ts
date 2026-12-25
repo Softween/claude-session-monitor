@@ -75,6 +75,7 @@ export interface TxInfo {
   convTs: number; // epoch seconds of newest user/assistant line
   convKind: ConvKind;
   convType?: "user" | "assistant";
+  ownTs?: number; // epoch seconds of the newest real reply or prompt the user typed: work done here, not in a new tab
   limit?: LimitInfo; // set only when convKind === "api_error" AND status 429
   activityTs: number; // newest ts across all lines (incl. hook/meta attachments)
   mtimeMs: number;
@@ -439,6 +440,14 @@ function turnOpen(obj: any, kind: ConvKind): boolean | undefined {
   return !text.startsWith("[Request interrupted by user");
 }
 
+/** Whether the user typed this line; relay's is_human_prompt, so both agree on who wrote in a moved tab. */
+function typedByUser(obj: any): boolean {
+  if (obj.type !== "user" || obj.isMeta === true) return false;
+  if (obj.origin?.kind) return obj.origin.kind === "human";
+  const text = extractText(obj);
+  return classifyConvLine(obj).kind === "user_text" && text.trim() !== "" && !text.startsWith("Another Claude session");
+}
+
 const MAX_TOOL_REFS = 40;
 const MAX_REF_CHARS = 300;
 const MAX_PLAN_REFS = 40; // plan names kept apart from toolRefs, so a session that has not touched its plan lately keeps it
@@ -524,10 +533,13 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
       const m = obj.message.model.trim();
       if (m && !m.startsWith("<")) {
         info.model = m;
+        info.ownTs = ts;
         // Real turns also carry the session's effective effort (e.g. after /effort max).
         if (typeof obj.effort === "string" && obj.effort.trim()) info.effort = obj.effort.trim();
       }
     }
+
+    if (typedByUser(obj)) info.ownTs = ts;
 
     // queueTranscriptOnly: a notification Claude Code only records when it reopens a session; no turn starts on it.
     if ((type === "user" || type === "assistant") && obj.queueTranscriptOnly !== true) {
@@ -770,16 +782,28 @@ export interface ResolveOpts {
   txPath?: string; // fallback transcript path (when no hook file)
   effort?: EffortSettings; // settings.json effort keys (see effectiveEffort)
   closingMarkers?: boolean; // surface the closing status line on "your turn" sessions (default off)
-  movedDir?: string; // relay's marks of sessions whose work went to a new tab
+  moved?: ReadonlyMap<string, number>; // readMoves
 }
 
-/** Whether relay moved the session's work to a new tab at or after `sinceSec`; a later limit stop is a new one. */
-function movedSince(sessionId: string, sinceSec: number, dir = path.join(HOME, ".claude", "state", "relay", "rescued")): boolean {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(dir, `${sessionId}.json`), "utf8")).ts >= sinceSec;
-  } catch {
-    return false; // no mark: nothing was moved
-  }
+/**
+ * The sessions among `ids` whose work relay moved to a new tab, each with the time up to which what was written in it
+ * went along: the move, or when relay passed a later message of the user on (`passed`). One that `continuity resume`
+ * took back since (`.back`) is left out.
+ */
+export async function readMoves(ids: Iterable<string>, dir = path.join(HOME, ".claude", "state", "relay", "rescued")): Promise<Map<string, number>> {
+  const names = new Set(await fs.promises.readdir(dir).catch((): string[] => []));
+  const moves = new Map<string, number>();
+  const read = async (id: string): Promise<void> => {
+    try {
+      const mark = JSON.parse(await fs.promises.readFile(path.join(dir, `${id}.json`), "utf8"));
+      const back = names.has(`${id}.back`) ? (await fs.promises.stat(path.join(dir, `${id}.back`))).mtimeMs / 1000 : 0;
+      if (back <= mark.ts) moves.set(id, Math.max(mark.ts, mark.passed ?? 0));
+    } catch {
+      // unreadable or malformed: nothing was moved
+    }
+  };
+  await Promise.all([...ids].filter((id) => names.has(`${id}.json`)).map(read));
+  return moves;
 }
 
 function resolve(
@@ -838,10 +862,7 @@ function resolve(
 
   // 1) "limited" wins only when the api-error is at least as new as the newest
   //    hook event (a resumed session writes a newer hook event and stays out).
-  if (tx?.limit && convTs >= hookTs && movedSince(sessionId, convTs, opts.movedDir)) {
-    bucket = "attention";
-    sub = MOVED;
-  } else if (tx?.limit && convTs >= hookTs) {
+  if (tx?.limit && convTs >= hookTs) {
     bucket = "limited";
     sub = tx.limit.label;
     resetText = tx.limit.resetText;
@@ -898,6 +919,16 @@ function resolve(
         }
         break;
     }
+  }
+
+  // Whatever stopped it (a limit, a reload in the middle of a turn), a session whose work goes on in another tab waits for
+  // nothing. What other sessions and timers still send to it changes nothing; its own reply or the user's prompt does.
+  const movedTs = opts.moved?.get(sessionId);
+  if (bucket !== "ended" && bucket !== "unknown" && movedTs !== undefined && movedTs >= (tx?.ownTs ?? 0)) {
+    bucket = "attention";
+    sub = MOVED;
+    resetText = limitKind = undefined;
+    stale = false;
   }
 
   const closing = opts.closingMarkers && bucket === "attention" && sub === "your turn" ? tx?.closing : undefined;
@@ -1100,7 +1131,7 @@ export interface CollectOpts {
   showEnded?: boolean; // default false: closed/ended sessions are hidden entirely
   effortSettings?: EffortSettings; // injectable for tests; default readEffortSettings()
   closingMarkers?: boolean; // default false: no closing status line (claudeSessionMonitor.closingStatusMarkers)
-  movedDir?: string; // ResolveOpts.movedDir
+  moved?: ReadonlyMap<string, number>; // ResolveOpts.moved
   phantomGraceSec?: number; // default 600
   pidAlive?: (pid?: number) => boolean | undefined; // injectable for tests
   resumePids?: Map<string, number>; // session id -> pid of the live terminal this window resumed it in
@@ -1236,7 +1267,7 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
         hook && hook.pid === undefined && resumedPid
           ? { ...hook, pid: resumedPid, state: hook.state === "ended" ? "idle" : hook.state }
           : hook;
-      const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers, movedDir: opts.movedDir };
+      const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers, moved: opts.moved };
       let view = resolve(sid, status, tx, resolveOpts);
       // A window reload ends every tab's process (SessionEnd) and Claude Code starts it again only
       // when the tab is shown: while its tab is open the session is not closed but the user's turn, or

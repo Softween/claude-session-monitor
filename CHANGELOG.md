@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.63.2
+- **A session whose work went on in a new tab stays "moved to a new tab".** A message from another session or a timer that reached the old tab stopped at the same limit and put it back under Limited, and after a window reload it was listed as interrupted or working. It is listed by its own state again once it answers, you write in it, or its work is taken back.
+
 ## 2.63.1
 - **A limited session whose work already went on in a new tab is no longer listed under Limited.** It is under In background as "moved to a new tab", without the red dot or a limit alert. If it stops at a limit again later, it is back under Limited.
 

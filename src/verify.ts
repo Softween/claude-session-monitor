@@ -13,6 +13,8 @@ import {
   findRecentTranscripts,
   parseTranscriptTail,
   readHookStatuses,
+  readMoves,
+  sessionCandidates,
   humanizeAge,
   DEFAULT_ENTRYPOINTS,
 } from "./core";
@@ -48,9 +50,11 @@ async function main(): Promise<void> {
   console.log(`  entrypoint distribution: ${JSON.stringify(epCount)}`);
 
   section("3) collectSessions() — DEFAULT filter (claude-vscode + cli)");
+  const hookStatuses = await readHookStatuses();
   const views = collectSessions({
     now,
-    hookStatuses: await readHookStatuses(),
+    hookStatuses,
+    moved: await readMoves(sessionCandidates(hookStatuses, recent).keys()),
     extraTranscripts: recent,
     maxAgeSec: 24 * 3600,
     hideEndedOlderThanSec: 24 * 3600,

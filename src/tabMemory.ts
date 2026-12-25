@@ -87,8 +87,15 @@ export function tabMemoryProbe(
   const at = (p: string): vscode.Uri => vscode.Uri.from({ scheme: remote ? "vscode-local" : "file", path: p });
   const { fs: disk } = vscode.workspace;
   const shown: Pick<LocalFs, "readDirectory"> = { readDirectory: (p) => disk.readDirectory(at(p)) };
-  const storage = ctx.globalStorageUri.path;
-  let base = remote ? undefined : storage;
+  let base: string | undefined;
+
+  /** The folder that holds the notes; a remote window that finds none, or one in several homes, cannot tell whose it is. */
+  const findBase = async (): Promise<string | undefined> => {
+    const storage = ctx.globalStorageUri.path;
+    if (!remote) return storage;
+    const found = await shownFolders(shown, vscode.env.appName, `User/globalStorage/${path.posix.basename(storage)}`);
+    return found.length === 1 ? found[0] : undefined;
+  };
 
   /** The other windows' fresh notes in `dir`; one a day old is removed. */
   const readOthers = async (dir: string): Promise<WindowNote[]> => {
@@ -103,7 +110,7 @@ export function tabMemoryProbe(
   };
 
   return async () => {
-    base ??= (await shownFolders(shown, vscode.env.appName, `User/globalStorage/${path.posix.basename(storage)}`))[0];
+    base ??= await findBase();
     const dir = base && `${base}/tab-memory`;
     const [measured, loaded, others] = await Promise.all([remote ? undefined : measure(), loadedTabs(), dir ? readOthers(dir) : []]);
     // An unreadable count is written as none: this window will not go, so it must not hold the others back.

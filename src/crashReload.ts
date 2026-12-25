@@ -130,14 +130,15 @@ export interface LocalFs {
 /**
  * `sub` in this VS Code's user data folder on the computer that shows a remote
  * window. Nothing tells the extension the home folder there, so it takes each
- * /Users/<name> where it may read that folder (macOS; other homes are closed to it).
+ * /Users/<name> where it may read that folder (macOS; other homes are closed to it),
+ * except /Users/Shared, where any account of that computer could have put one.
  */
 export async function shownFolders(fs: Pick<LocalFs, "readDirectory">, appName: string, sub: string): Promise<string[]> {
   const userData = appName.replace(/^Visual Studio /, ""); // "Code", "Code - Insiders"
   const found: string[] = [];
   for (const [user] of await fs.readDirectory("/Users").then((all) => all, (): [string, unknown][] => [])) {
     const dir = `/Users/${user}/Library/Application Support/${userData}/${sub}`;
-    if (await fs.readDirectory(dir).then(() => true, () => false)) found.push(dir);
+    if (user !== "Shared" && await fs.readDirectory(dir).then(() => true, () => false)) found.push(dir);
   }
   return found;
 }

@@ -286,6 +286,13 @@ describe("a remote window (shownOnDisk)", () => {
     expect(await shownOnDisk(fs, "Visual Studio Code - Insiders").dirs()).toEqual([`${of("me", "Code - Insiders")}/completed`, `${of("me", "Code - Insiders")}/pending`]);
   });
 
+  it("never looks in /Users/Shared, where every account may write", async () => {
+    const files = new Map(["Shared", "me"].map((user) => [`/Users/${user}/Library/Application Support/Code/Crashpad/completed/a.dmp`, RENDERER_OOM]));
+    const { fs, calls } = shownOn(files);
+    expect(await shownOnDisk(fs, "Visual Studio Code").dirs()).toEqual([`${CRASHPAD}/completed`, `${CRASHPAD}/pending`]);
+    expect(calls.filter((c) => c.includes("Shared"))).toEqual([]);
+  });
+
   it("lists a folder again only once it changed", async () => {
     const files = new Map([[`${CRASHPAD}/completed/a.dmp`, RENDERER_OOM]]);
     const { fs, calls } = shownOn(files);

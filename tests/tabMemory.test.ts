@@ -184,6 +184,19 @@ describe("tabMemoryProbe", () => {
     expect((await local("b", 1, 9.1)).first).toBe(true);
   });
 
+  it("a remote window that finds the folder in two homes reads, writes and removes nothing", async () => {
+    await local("here", 22, 9.1);
+    env.files.set(`${NOTES.replace("/Users/me/", "/Users/other/")}/planted.json`, JSON.stringify({ ts: Date.now() - 25 * H, upMs: 5 * H, loaded: 1, gb: 20 }));
+    const before = new Map(env.files);
+    expect(await remote("far", 59)).toEqual({ gb: undefined, loaded: 59, first: true });
+    expect(env.files).toEqual(before);
+  });
+
+  it("a storage folder that cannot be told fails the read, not the start of the reload", async () => {
+    const probe = tabMemoryProbe({} as any, "a", async () => 1, async () => 9.1);
+    await expect(probe()).rejects.toThrow();
+  });
+
   it("removes a note a day old", async () => {
     env.files.set(`${NOTES}/gone.json`, JSON.stringify({ ts: Date.now() - 25 * H, upMs: H, loaded: 3 }));
     await local("a", 1, 9.1);

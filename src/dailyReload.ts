@@ -18,6 +18,8 @@
  * Checked every minute; when due, a notification gives 20 s and a "Not now"
  * button (an hour's snooze), and the window reloads only if the moment is still
  * calm after them.
+ * A window may never be calm: from 8.5 GB the window that goes first says so once
+ * per start, with a button that reloads as soon as none of its sessions works.
  */
 import * as vscode from "vscode";
 import { withTimeout } from "./remote";
@@ -34,7 +36,22 @@ const FIRST_VALUE_MS = 5 * 60_000; // up this long, the memory a reload left beh
 const TURN_MS = 30 * 60_000; // how long a window with more tabs goes first: it may never be calm (one was due for 5 h before the crash of 2026-12-25)
 const MEMORY_READ_MS = 15_000; // longest wait for the memory: the hours rule goes on without it
 // 7 GB is 73 % of the 9.6 GB at which the process that draws the tabs died (2026-12-25).
-const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 7 };
+const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 7, turkish: false };
+const NOTICE_GB = 8.5; // 89 % of it: the user is told, in case no calm moment comes
+
+/** The notice near the crash size, its button, and the answer while sessions work. */
+const TEXTS = {
+  en: {
+    notice: (gb: string): string => `The Claude Code tabs hold ${gb} GB of memory. Around 9.6 GB they can all turn grey. Reloading the window frees the memory; the sessions continue when you return to their tabs.`,
+    button: "Reload window",
+    waiting: (n: number): string => `Sessions still working: ${n}. The window will reload on its own once they are done.`,
+  },
+  tr: {
+    notice: (gb: string): string => `Claude sekmeleri ${gb.replace(".", ",")} GB bellek tutuyor. 9,6 GB civarında hepsi griye dönebilir. Pencereyi yenilersen bellek boşalır, oturumlar sekmelerine dönünce sürer.`,
+    button: "Pencereyi yenile",
+    waiting: (n: number): string => `${n} oturum çalışıyor. Bitince pencere kendiliğinden yenilenecek.`,
+  },
+} as const;
 
 export type ReloadAction = "off" | "young" | "snoozed" | "busy" | "user-active" | "idle-unknown" | "reload";
 
@@ -69,7 +86,7 @@ const hours = (ms: number): string => (ms / HOUR_MS).toFixed(1);
 const minutes = (ms: number): number => Math.floor(ms / 60_000);
 
 /** The memory limit's answer, in words for the log; anything unknown is not due. */
-function memoryGate({ memory: m, uptimeMs }: TimeInput): { state: MemoryState; text: string } {
+function memoryGate({ memory: m, uptimeMs }: Pick<TimeInput, "memory" | "uptimeMs">): { state: MemoryState; text: string } {
   if (!m) return { state: "off", text: "" };
   if (m.gb === undefined) return { state: "unreadable", text: "memory of the Claude Code tabs unreadable" };
   const text = `Claude Code tabs at ${m.gb.toFixed(1)} GB, limit ${m.limitGb} GB`;
@@ -145,6 +162,7 @@ export interface ReloadSettings {
   afterHours: number;
   idleMinutes: number;
   memoryGb: number; // 0: no limit
+  turkish: boolean; // closingStatusMarkers, the switch for Turkish conventions
 }
 
 /** What the reload needs from extension.ts. */
@@ -161,7 +179,7 @@ export interface ReloaderDeps extends DailyReloadDeps {
   settings(): ReloadSettings;
   uptimeMs(): number;
   now(): number;
-  warn(text: string, button: string): Thenable<string | undefined>;
+  warn(text: string, ...buttons: string[]): Thenable<string | undefined>;
   reload(): Thenable<unknown>;
 }
 
@@ -172,6 +190,10 @@ export class DailyReloader {
   private waitingSince: number | undefined; // when a window with more tabs first held this one back
   private quietSince: number | undefined; // when `working` was last seen go to 0
   private snoozedUntil = 0;
+  private nearGb: number | undefined; // the memory, while it is close to the crash size and this window goes first
+  private noticeShown = false; // once per window start: a reload starts a new extension host
+  private asked = false; // the notice's button was pressed and the window has not reloaded yet
+  private waitingTold = false;
   private running = false; // a check or a countdown is in progress
   private disposed = false;
   private interval: ReturnType<typeof setInterval> | undefined;
@@ -195,7 +217,9 @@ export class DailyReloader {
     this.running = true;
     try {
       const d = await this.check();
-      if (d.action === "reload") await this.countdown(d);
+      if (d.action === "reload" && !this.asked) await this.countdown(d);
+      else if (this.nearGb !== undefined && !this.noticeShown) this.showNotice(this.nearGb);
+      if (this.asked) await this.reloadAsked();
     } catch (e: unknown) {
       this.deps.log(`daily reload: check failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -212,6 +236,7 @@ export class DailyReloader {
       this.firstValueLogged = true;
       this.deps.log(`daily reload: Claude Code tabs at ${m.gb.toFixed(1)} GB ${minutes(up)} min after the start`);
     }
+    if (memoryGate({ memory: { ...m, limitGb: Math.max(NOTICE_GB, limitGb) }, uptimeMs: up }).state === "due") this.nearGb = m.gb;
     const heldBack = !m.first && m.gb !== undefined && m.gb >= limitGb && up >= MEMORY_GAP_MS;
     this.waitingSince = heldBack ? this.waitingSince ?? this.deps.now() : undefined;
     const waited = this.waitingSince !== undefined && this.deps.now() - this.waitingSince >= TURN_MS;
@@ -221,6 +246,7 @@ export class DailyReloader {
   /** The decision now; the sessions and the idle time are read only once the reload is due. */
   private async check(): Promise<Decision> {
     const s = this.deps.settings();
+    this.nearGb = undefined;
     const memory = s.enabled && s.memoryGb > 0 ? await this.memory(s.memoryGb) : undefined;
     const time: TimeInput = { enabled: s.enabled, uptimeMs: this.deps.uptimeMs(), afterMs: s.afterHours * HOUR_MS, snoozedUntil: this.snoozedUntil, nowMs: this.deps.now(), memory };
     const early = timeGate(time);
@@ -261,7 +287,44 @@ export class DailyReloader {
     if (this.disposed) return;
     const again = await this.check();
     if (again.action !== "reload" || this.disposed) return;
-    this.deps.log(`daily reload: reloading window (${again.detail})`);
+    await this.reload(again.detail);
+  }
+
+  /** Tells the user once; the button's reload runs through the minute check. */
+  private showNotice(gb: number): void {
+    this.noticeShown = true;
+    const { notice, button } = this.texts();
+    this.deps.log(`daily reload: Claude Code tabs at ${gb.toFixed(1)} GB, close to the size at which they turn grey: notice shown`);
+    void Promise.resolve(this.deps.warn(notice(gb.toFixed(1)), button)).then(
+      (choice) => {
+        if (choice !== button) return;
+        this.deps.log("daily reload: reload button pressed");
+        this.asked = true;
+        void this.tick(); // a check already running acts on it at its end
+      },
+      () => undefined,
+    );
+  }
+
+  /** The reload the user asked for: neither quiet minutes nor an idle keyboard, but never while a session works. */
+  private async reloadAsked(): Promise<void> {
+    const working = await this.deps.working();
+    if (working > 0 && !this.waitingTold) {
+      this.waitingTold = true;
+      this.deps.log(`daily reload: reload asked for, waiting (${working} working)`);
+      void Promise.resolve(this.deps.warn(this.texts().waiting(working))).catch(() => undefined);
+    }
+    if (working > 0 || this.deps.busy() || this.disposed) return;
+    this.asked = false;
+    await this.reload(`asked for, ${working} working`);
+  }
+
+  private texts(): (typeof TEXTS)["en" | "tr"] {
+    return TEXTS[this.deps.settings().turkish ? "tr" : "en"];
+  }
+
+  private async reload(why: string): Promise<void> {
+    this.deps.log(`daily reload: reloading window (${why})`);
     await this.deps.reload();
     // Still here: the reload did not happen (a dialog was cancelled, say). The next try is an hour away, not a minute.
     this.snoozedUntil = this.deps.now() + SNOOZE_MS;
@@ -280,6 +343,7 @@ export function readReloadSettings(get: (key: string) => unknown): ReloadSetting
     afterHours: num(get("dailyReloadAfterHours"), DEFAULTS.afterHours, 0.01),
     idleMinutes: num(get("dailyReloadIdleMinutes"), DEFAULTS.idleMinutes, 0),
     memoryGb: num(get("dailyReloadMemoryGB"), DEFAULTS.memoryGb, 0),
+    turkish: get("closingStatusMarkers") === true,
   };
 }
 
@@ -293,7 +357,7 @@ export function activateDailyReload(ctx: vscode.ExtensionContext, deps: DailyRel
     },
     uptimeMs: () => process.uptime() * 1000,
     now: () => Date.now(),
-    warn: (text, button) => vscode.window.showWarningMessage(text, button),
+    warn: (text, ...buttons) => vscode.window.showWarningMessage(text, ...buttons),
     reload: () => vscode.commands.executeCommand(RELOAD_COMMAND),
   });
   reloader.start();

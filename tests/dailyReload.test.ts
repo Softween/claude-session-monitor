@@ -317,6 +317,30 @@ describe("DailyReloader", () => {
       second.reloader.dispose();
     });
 
+    it("waits 30 min for a window with more tabs, which may never be calm, then goes itself", async () => {
+      const h = over();
+      h.st.upAtStart = 5 * H;
+      h.st.readMemory = async () => ({ ...OVER, first: false });
+      await vi.advanceTimersByTimeAsync(30 * MIN);
+      expect([h.warnings, h.reloads()]).toEqual([[], 0]);
+      await vi.advanceTimersByTimeAsync(5 * TICK_MS); // its turn, 2 quiet minutes, 20 s
+      expect(h.reloads()).toBe(1);
+      h.reloader.dispose();
+    });
+
+    it("the 30 min start again once the memory was under the limit", async () => {
+      const h = over();
+      h.st.upAtStart = 5 * H;
+      h.st.readMemory = async () => ({ ...OVER, first: false });
+      await vi.advanceTimersByTimeAsync(20 * MIN);
+      h.st.readMemory = async () => ({ ...OVER, gb: 4, first: false });
+      await vi.advanceTimersByTimeAsync(2 * TICK_MS);
+      h.st.readMemory = async () => ({ ...OVER, first: false });
+      await vi.advanceTimersByTimeAsync(25 * MIN);
+      expect([h.warnings, h.reloads()]).toEqual([[], 0]);
+      h.reloader.dispose();
+    });
+
     it("the hours rule reloads before those 4 h", async () => {
       const h = over();
       h.st.afterHours = 1;

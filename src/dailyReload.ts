@@ -13,7 +13,8 @@
  * been idle dailyReloadIdleMinutes. An unreadable idle time never reloads.
  * It is also due, before those hours, once the process that draws the Claude
  * Code tabs of all windows holds dailyReloadMemoryGB (tabMemory.ts): at least 4 h
- * after this window's last reload, and the window with more loaded tabs first.
+ * after this window's last reload, and the window with more loaded tabs first,
+ * for 30 minutes.
  * Checked every minute; when due, a notification gives 20 s and a "Not now"
  * button (an hour's snooze), and the window reloads only if the moment is still
  * calm after them.
@@ -30,6 +31,7 @@ export const NOT_NOW = "Not now";
 export const RELOAD_COMMAND = "workbench.action.reloadWindow";
 const HOUR_MS = 3_600_000;
 const FIRST_VALUE_MS = 5 * 60_000; // up this long, the memory a reload left behind is logged once
+const TURN_MS = 30 * 60_000; // how long a window with more tabs goes first: it may never be calm (one was due for 5 h before the crash of 2026-12-25)
 const MEMORY_READ_MS = 15_000; // longest wait for the memory: the hours rule goes on without it
 // 7 GB is 73 % of the 9.6 GB at which the process that draws the tabs died (2026-12-25).
 const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 7 };
@@ -167,6 +169,7 @@ export interface ReloaderDeps extends DailyReloadDeps {
 export class DailyReloader {
   private lastAction = "off"; // a decision is logged when its action changes, a young window's also when its memory state does
   private firstValueLogged = false;
+  private waitingSince: number | undefined; // when a window with more tabs first held this one back
   private quietSince: number | undefined; // when `working` was last seen go to 0
   private snoozedUntil = 0;
   private running = false; // a check or a countdown is in progress
@@ -209,7 +212,10 @@ export class DailyReloader {
       this.firstValueLogged = true;
       this.deps.log(`daily reload: Claude Code tabs at ${m.gb.toFixed(1)} GB ${minutes(up)} min after the start`);
     }
-    return { ...m, limitGb };
+    const heldBack = !m.first && m.gb !== undefined && m.gb >= limitGb && up >= MEMORY_GAP_MS;
+    this.waitingSince = heldBack ? this.waitingSince ?? this.deps.now() : undefined;
+    const waited = this.waitingSince !== undefined && this.deps.now() - this.waitingSince >= TURN_MS;
+    return { ...m, first: m.first || waited, limitGb };
   }
 
   /** The decision now; the sessions and the idle time are read only once the reload is due. */

@@ -2,7 +2,7 @@
   "name": "claude-code-session-monitor",
   "displayName": "Agent Session Monitor: Claude + Codex",
   "description": "Monitor Claude Code and Codex sessions together: live state, attention, limits, provider-aware actions, CPU/RAM, and honest usage data.",
-  "version": "2.60.6",
+  "version": "2.61.0",
   "publisher": "softween",
   "license": "MIT",
   "icon": "icon.png",
@@ -328,7 +328,9 @@
         },
         "claudeSessionMonitor.codexExtraHomes": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": [],
           "scope": "machine",
           "description": "More Codex logins to show in Usage Limits: each entry is a CODEX_HOME folder logged in with `CODEX_HOME=<folder> codex login` (an absolute path or one starting with `~/`, for example `~/.codex-work`; user settings only). Each gets its own card with that login's email and usage; its sessions are not listed."
@@ -557,7 +559,7 @@
           "default": 7,
           "minimum": 0,
           "scope": "application",
-          "markdownDescription": "How much memory the Claude Code tabs may hold before `#claudeSessionMonitor.dailyReload#` reloads the window ahead of `#claudeSessionMonitor.dailyReloadAfterHours#`, in GB; `0` switches this limit off. VS Code draws the Claude Code tabs of all its windows in one process, and the limit applies to that process's memory footprint (macOS), read once a minute by a local window; a remote window uses the value a local window of the same VS Code read, so it needs one open. It counts from 4 hours after the window's last start or reload. The window with more loaded Claude Code tabs (tabs with a running session) reloads first, another one only if the memory is still over the limit afterwards. A value that cannot be read never reloads. The reload stops the window's Claude Code sessions; they come back as their tabs are shown."
+          "markdownDescription": "How much memory the Claude Code tabs may hold before `#claudeSessionMonitor.dailyReload#` reloads the window ahead of `#claudeSessionMonitor.dailyReloadAfterHours#`, in GB; `0` switches this limit off. VS Code draws the Claude Code tabs of all its windows in one process, and the limit applies to that process's memory footprint (macOS), read once a minute by a local window; a remote window uses the value a local window of the same VS Code read, so it needs one open. It counts from 4 hours after the window's last start or reload. The window with more loaded Claude Code tabs (tabs with a running session) reloads first; another one goes if the memory is still over the limit afterwards, or once it has waited 30 minutes. A value that cannot be read never reloads. The reload stops the window's Claude Code sessions; they come back as their tabs are shown."
         },
         "claudeSessionMonitor.crashReload": {
           "type": "boolean",

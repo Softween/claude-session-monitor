@@ -128,25 +128,30 @@ export interface LocalFs {
 }
 
 /**
- * The disk of the computer that shows a remote window. Nothing tells the
- * extension the home folder there, so it takes each /Users/<name> whose
- * Crashpad folder it may read (macOS; other homes are closed to it). A folder
- * is listed again only once it changed: it holds thousands of reports, and the
- * poll crosses the network.
+ * `sub` in this VS Code's user data folder on the computer that shows a remote
+ * window. Nothing tells the extension the home folder there, so it takes each
+ * /Users/<name> where it may read that folder (macOS; other homes are closed to it).
+ */
+export async function shownFolders(fs: Pick<LocalFs, "readDirectory">, appName: string, sub: string): Promise<string[]> {
+  const userData = appName.replace(/^Visual Studio /, ""); // "Code", "Code - Insiders"
+  const found: string[] = [];
+  for (const [user] of await fs.readDirectory("/Users").then((all) => all, (): [string, unknown][] => [])) {
+    const dir = `/Users/${user}/Library/Application Support/${userData}/${sub}`;
+    if (await fs.readDirectory(dir).then(() => true, () => false)) found.push(dir);
+  }
+  return found;
+}
+
+/**
+ * The disk of the computer that shows a remote window. A folder is listed
+ * again only once it changed: it holds thousands of reports, and the poll
+ * crosses the network.
  */
 export function shownOnDisk(fs: LocalFs, appName: string): ReportDisk {
   const listed = new Map<string, { mtime: number; names: string[] }>();
   const names = async (dir: string): Promise<string[]> => (await fs.readDirectory(dir)).map(([name]) => name);
-  const userData = appName.replace(/^Visual Studio /, ""); // "Code", "Code - Insiders"
   return {
-    async dirs() {
-      const found: string[] = [];
-      for (const user of await names("/Users").catch((): string[] => [])) {
-        const root = `/Users/${user}/Library/Application Support/${userData}/Crashpad`;
-        if (await fs.readDirectory(root).then(() => true, () => false)) found.push(`${root}/completed`, `${root}/pending`);
-      }
-      return found;
-    },
+    dirs: async () => (await shownFolders(fs, appName, "Crashpad")).flatMap((root) => [`${root}/completed`, `${root}/pending`]),
     async list(dir) {
       try {
         const { mtime } = await fs.stat(dir);

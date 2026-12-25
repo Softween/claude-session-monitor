@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+- **The calm reload also watches the memory of the Claude Code tabs.** One process draws the Claude Code tabs of all windows, and once it holds too much they turn grey. With `claudeSessionMonitor.dailyReload` on, a window is now also due when that process holds `dailyReloadMemoryGB` (7 GB by default, 0 for no limit), before its hours are up. Everything the reload waits for stays the same. The limit counts from 4 hours after the window's last start or reload, the window with more loaded Claude Code tabs goes first, and a Remote-SSH window uses the value a local window measured. The log and the notification say whether the hours or the memory called for the reload; five minutes after a start the log also gets the first value read.
+
 ## 2.60.6
 - **Costs use the newest models' own list price.** Opus 5.6, Fable 5.2 and Sonnet 5.5 and later were counted at the price of an older model of their family, so their sessions looked more expensive than they are.
 

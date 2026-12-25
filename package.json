@@ -536,7 +536,7 @@
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "markdownDescription": "Run **Developer: Reload Window** on its own once the window has been open `#claudeSessionMonitor.dailyReloadAfterHours#` hours, to give back the memory a long-open window collects. A reload stops every Claude Code session in the window, because each session's process runs inside the extension host; each comes back when its tab is shown. So it waits for a calm moment: none of this window's sessions has had work in flight (a running turn, or background agents that outlive it) for 2 minutes, no tab wake or resume sweep runs, and keyboard and mouse have been idle `#claudeSessionMonitor.dailyReloadIdleMinutes#` minutes (when the idle time cannot be read, it never reloads). Checked every minute; when due, a notification gives 20 s and a **Not now** button, which waits an hour. The window reloads only if the moment is still calm after the 20 s. User settings only."
+          "markdownDescription": "Run **Developer: Reload Window** on its own once the window has been open `#claudeSessionMonitor.dailyReloadAfterHours#` hours, or the Claude Code tabs hold `#claudeSessionMonitor.dailyReloadMemoryGB#` GB, to give back the memory a long-open window collects. A reload stops every Claude Code session in the window, because each session's process runs inside the extension host; each comes back when its tab is shown. So it waits for a calm moment: none of this window's sessions has had work in flight (a running turn, or background agents that outlive it) for 2 minutes, no tab wake or resume sweep runs, and keyboard and mouse have been idle `#claudeSessionMonitor.dailyReloadIdleMinutes#` minutes (when the idle time cannot be read, it never reloads). Checked every minute; when due, a notification gives 20 s and a **Not now** button, which waits an hour. The window reloads only if the moment is still calm after the 20 s. User settings only."
         },
         "claudeSessionMonitor.dailyReloadAfterHours": {
           "type": "number",
@@ -551,6 +551,13 @@
           "minimum": 0,
           "scope": "application",
           "markdownDescription": "How long keyboard and mouse must have been idle before `#claudeSessionMonitor.dailyReload#` reloads the window, in minutes (macOS HID idle time; in a remote window, the time since this window was last used). The reload stops the window's Claude Code sessions; they come back as their tabs are shown."
+        },
+        "claudeSessionMonitor.dailyReloadMemoryGB": {
+          "type": "number",
+          "default": 7,
+          "minimum": 0,
+          "scope": "application",
+          "markdownDescription": "How much memory the Claude Code tabs may hold before `#claudeSessionMonitor.dailyReload#` reloads the window ahead of `#claudeSessionMonitor.dailyReloadAfterHours#`, in GB; `0` switches this limit off. VS Code draws the Claude Code tabs of all its windows in one process, and the limit applies to that process's memory footprint (macOS), read once a minute by a local window; a remote window uses the value a local window of the same VS Code read, so it needs one open. It counts from 4 hours after the window's last start or reload. The window with more loaded Claude Code tabs (tabs with a running session) reloads first, another one only if the memory is still over the limit afterwards. A value that cannot be read never reloads. The reload stops the window's Claude Code sessions; they come back as their tabs are shown."
         },
         "claudeSessionMonitor.crashReload": {
           "type": "boolean",

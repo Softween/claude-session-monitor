@@ -65,6 +65,7 @@ import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitFo
 import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "./accountSwitch";
 import { activateRestartGuard } from "./restartGuard";
 import { activateDailyReload, inFlight } from "./dailyReload";
+import { tabMemoryProbe } from "./tabMemory";
 import { activateCrashReload } from "./crashReload";
 import { observerMode } from "./observerMode";
 import { AutomationGate, CLAUDE_CODE_ID, readPulseStage, type Automation } from "./automationGate";
@@ -5209,18 +5210,23 @@ export function activate(ctx: vscode.ExtensionContext): void {
     focusGroup: focusTabGroup,
     idleMs: machine.idleMs, // also in a remote window: windowIdleMs stays 0 while it has the focus, and the guard would wait for that to end
   })) : undefined;
-  // Reload the window at a calm moment once it has been open dailyReloadAfterHours (dailyReload.ts).
+  /** The running sessions and which of them this window's Claude Code tabs host; `own` undefined: unreadable. */
+  const tabSessions = async () => {
+    const live = probes.liveSessions();
+    const parents = await probes.parentPids();
+    return { live, own: parents ? new Set(ownSessions(live, parents, process.pid)) : undefined };
+  };
+  // Reload the window at a calm moment once it has been open dailyReloadAfterHours or the Claude Code tabs hold dailyReloadMemoryGB (dailyReload.ts).
   if (allowed("dailyReload")) stages.safe("daily reload start", () => activateDailyReload(ctx, {
     log,
     idleMs: probes.idleMs,
     // This window's sessions with work in flight (inFlight); every session when ownership cannot be read.
     working: async () => {
-      const live = probes.liveSessions();
-      const parents = await probes.parentPids();
-      const own = parents ? new Set(ownSessions(live, parents, process.pid)) : undefined;
+      const { live, own } = await tabSessions();
       return inFlight(live, lastAllViews.filter((v) => groupOf(v) === "working").map((v) => v.sessionId), own);
     },
     busy: () => tabWaker?.isBusy() === true || resumeActive,
+    tabMemory: tabMemoryProbe(ctx, win, async () => (await tabSessions()).own?.size),
   }));
   // Reload the window when the renderer that draws its Claude Code tabs crashed and left them grey (crashReload.ts).
   if (allowed("crashReload")) stages.safe("crash reload start", () => activateCrashReload(ctx, {

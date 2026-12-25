@@ -1,6 +1,6 @@
 /**
- * dailyReload.ts - reload the window once it has been open a long time
- * (claudeSessionMonitor.dailyReload, off by default).
+ * dailyReload.ts - reload the window once it has been open a long time, or the
+ * Claude Code tabs hold too much memory (claudeSessionMonitor.dailyReload, off by default).
  *
  * A window that holds many Claude Code tabs grows: after 17 hours one held
  * 10 GB in its renderer and extension host, 3 GB when fresh. A reload gives the
@@ -11,11 +11,16 @@
  * (a running turn or background agents) for 2 minutes, the monitor runs no tab
  * automation, and keyboard and mouse have
  * been idle dailyReloadIdleMinutes. An unreadable idle time never reloads.
+ * It is also due, before those hours, once the process that draws the Claude
+ * Code tabs of all windows holds dailyReloadMemoryGB (tabMemory.ts): at least 4 h
+ * after this window's last reload, and the window with more loaded tabs first.
  * Checked every minute; when due, a notification gives 20 s and a "Not now"
  * button (an hour's snooze), and the window reloads only if the moment is still
  * calm after them.
  */
 import * as vscode from "vscode";
+import { withTimeout } from "./remote";
+import { MEMORY_GAP_MS, type TabMemory } from "./tabMemory";
 
 export const TICK_MS = 60_000;
 export const QUIET_MS = 2 * 60_000; // no working session for this long
@@ -24,13 +29,21 @@ export const SNOOZE_MS = 60 * 60_000; // "Not now", and a reload that did not ha
 export const NOT_NOW = "Not now";
 export const RELOAD_COMMAND = "workbench.action.reloadWindow";
 const HOUR_MS = 3_600_000;
-const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5 };
+const FIRST_VALUE_MS = 5 * 60_000; // up this long, the memory a reload left behind is logged once
+const MEMORY_READ_MS = 15_000; // longest wait for the memory: the hours rule goes on without it
+// 7 GB is 73 % of the 9.6 GB at which the process that draws the tabs died (2026-12-25).
+const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 7 };
 
 export type ReloadAction = "off" | "young" | "snoozed" | "busy" | "user-active" | "idle-unknown" | "reload";
+
+/** Whether the memory limit makes a reload due, or why not. */
+export type MemoryState = "off" | "unreadable" | "below" | "early" | "no-tabs" | "not-first" | "due";
 
 export interface Decision {
   action: ReloadAction;
   detail: string;
+  memory?: MemoryState; // of a young window
+  notice?: string; // why the window reloads, when not for its hours
 }
 
 /** What the decision reads. */
@@ -45,18 +58,42 @@ export interface DecisionInput {
   busy: boolean; // the monitor runs a tab automation
   idleMs: number | undefined; // since the last keyboard or mouse input; undefined: unreadable
   idleMinMs: number; // dailyReloadIdleMinutes
+  memory?: TabMemory & { limitGb: number }; // dailyReloadMemoryGB; undefined: no limit
 }
 
-type TimeInput = Pick<DecisionInput, "enabled" | "uptimeMs" | "afterMs" | "snoozedUntil" | "nowMs">;
+type TimeInput = Pick<DecisionInput, "enabled" | "uptimeMs" | "afterMs" | "snoozedUntil" | "nowMs" | "memory">;
 
 const hours = (ms: number): string => (ms / HOUR_MS).toFixed(1);
 const minutes = (ms: number): number => Math.floor(ms / 60_000);
 
-/** off, young or snoozed, from the settings and the clocks alone; undefined once the reload is due. */
+/** The memory limit's answer, in words for the log; anything unknown is not due. */
+function memoryGate({ memory: m, uptimeMs }: TimeInput): { state: MemoryState; text: string } {
+  if (!m) return { state: "off", text: "" };
+  if (m.gb === undefined) return { state: "unreadable", text: "memory of the Claude Code tabs unreadable" };
+  const text = `Claude Code tabs at ${m.gb.toFixed(1)} GB, limit ${m.limitGb} GB`;
+  if (m.gb < m.limitGb) return { state: "below", text };
+  if (uptimeMs < MEMORY_GAP_MS) return { state: "early", text: `${text}, which counts from ${MEMORY_GAP_MS / HOUR_MS} h up` };
+  if (!m.loaded) return { state: "no-tabs", text: `${text}, ${m.loaded === 0 ? "none loaded in this window" : "this window's share unreadable"}` };
+  if (!m.first) return { state: "not-first", text: `${text}, a window with more of them goes first` };
+  return { state: "due", text };
+}
+
+/** Why a reload is due, the hours first; undefined when it is not. */
+function dueReason(i: TimeInput): string | undefined {
+  if (i.uptimeMs >= i.afterMs) return `up ${hours(i.uptimeMs)} h`;
+  const m = memoryGate(i);
+  return m.state === "due" ? `up ${hours(i.uptimeMs)} h, ${m.text}` : undefined;
+}
+
+/** off, young or snoozed, from the settings, the clocks and the memory alone; undefined once the reload is due. */
 export function timeGate(i: TimeInput): Decision | undefined {
   if (!i.enabled) return { action: "off", detail: "off" };
-  if (i.uptimeMs < i.afterMs) return { action: "young", detail: `not due yet (up ${hours(i.uptimeMs)} h, due at ${hours(i.afterMs)} h)` };
-  if (i.nowMs < i.snoozedUntil) return { action: "snoozed", detail: `due, snoozed for ${Math.ceil((i.snoozedUntil - i.nowMs) / 60_000)} min` };
+  const why = dueReason(i);
+  if (why === undefined) {
+    const m = memoryGate(i);
+    return { action: "young", memory: m.state, detail: `not due yet (up ${hours(i.uptimeMs)} h, due at ${hours(i.afterMs)} h${m.text && `; ${m.text}`})` };
+  }
+  if (i.nowMs < i.snoozedUntil) return { action: "snoozed", detail: `due (${why}), snoozed for ${Math.ceil((i.snoozedUntil - i.nowMs) / 60_000)} min` };
   return undefined;
 }
 
@@ -64,12 +101,15 @@ export function timeGate(i: TimeInput): Decision | undefined {
 export function decide(i: DecisionInput): Decision {
   const gate = timeGate(i);
   if (gate) return gate;
-  if (i.busy) return { action: "busy", detail: "due, waiting (tab automation running)" };
-  if (i.working > 0) return { action: "busy", detail: `due, waiting (${i.working} working)` };
-  if (i.quietMs < QUIET_MS) return { action: "busy", detail: `due, waiting (no session working for ${Math.floor(i.quietMs / 1000)} s of ${QUIET_MS / 1000})` };
-  if (i.idleMs === undefined) return { action: "idle-unknown", detail: "due, waiting (keyboard and mouse idle time unreadable)" };
-  if (i.idleMs < i.idleMinMs) return { action: "user-active", detail: `due, waiting (input ${minutes(i.idleMs)} min ago, needs ${minutes(i.idleMinMs)} min)` };
-  return { action: "reload", detail: `up ${hours(i.uptimeMs)} h, idle ${minutes(i.idleMs)} min, ${i.working} working` };
+  const why = dueReason(i);
+  if (i.busy) return { action: "busy", detail: `due (${why}), waiting (tab automation running)` };
+  if (i.working > 0) return { action: "busy", detail: `due (${why}), waiting (${i.working} working)` };
+  if (i.quietMs < QUIET_MS) return { action: "busy", detail: `due (${why}), waiting (no session working for ${Math.floor(i.quietMs / 1000)} s of ${QUIET_MS / 1000})` };
+  if (i.idleMs === undefined) return { action: "idle-unknown", detail: `due (${why}), waiting (keyboard and mouse idle time unreadable)` };
+  if (i.idleMs < i.idleMinMs) return { action: "user-active", detail: `due (${why}), waiting (input ${minutes(i.idleMs)} min ago, needs ${minutes(i.idleMinMs)} min)` };
+  const detail = `${why}, idle ${minutes(i.idleMs)} min, ${i.working} working`;
+  if (i.uptimeMs >= i.afterMs || !i.memory) return { action: "reload", detail };
+  return { action: "reload", detail, notice: `the Claude Code tabs hold ${i.memory.gb?.toFixed(1)} GB of memory, limit ${i.memory.limitGb} GB` };
 }
 
 /** A running Claude process as ~/.claude/sessions/<pid>.json records it. */
@@ -102,6 +142,7 @@ export interface ReloadSettings {
   enabled: boolean;
   afterHours: number;
   idleMinutes: number;
+  memoryGb: number; // 0: no limit
 }
 
 /** What the reload needs from extension.ts. */
@@ -110,6 +151,7 @@ export interface DailyReloadDeps {
   idleMs(): Promise<number | undefined>; // since the last keyboard or mouse input; undefined: unreadable
   working(): Promise<number>; // this window's sessions in the panel's working group
   busy(): boolean; // a tab wake or a resume sweep runs
+  tabMemory(): Promise<TabMemory>; // tabMemory.ts
 }
 
 /** DailyReloadDeps plus the editor and the clocks; activateDailyReload fills them in. */
@@ -123,7 +165,8 @@ export interface ReloaderDeps extends DailyReloadDeps {
 
 /** The minute check, the 20 s countdown and the reload. */
 export class DailyReloader {
-  private lastAction: ReloadAction = "off"; // a decision is logged when its action changes
+  private lastAction = "off"; // a decision is logged when its action changes, a young window's also when its memory state does
+  private firstValueLogged = false;
   private quietSince: number | undefined; // when `working` was last seen go to 0
   private snoozedUntil = 0;
   private running = false; // a check or a countdown is in progress
@@ -157,10 +200,23 @@ export class DailyReloader {
     }
   }
 
+  /** The memory with its limit; read on every check, because the other windows need this one's note. */
+  private async memory(limitGb: number): Promise<DecisionInput["memory"]> {
+    const none: TabMemory = { first: false };
+    const m = await withTimeout(() => this.deps.tabMemory(), MEMORY_READ_MS, none).catch(() => none);
+    const up = this.deps.uptimeMs();
+    if (!this.firstValueLogged && m.gb !== undefined && up >= FIRST_VALUE_MS) {
+      this.firstValueLogged = true;
+      this.deps.log(`daily reload: Claude Code tabs at ${m.gb.toFixed(1)} GB ${minutes(up)} min after the start`);
+    }
+    return { ...m, limitGb };
+  }
+
   /** The decision now; the sessions and the idle time are read only once the reload is due. */
   private async check(): Promise<Decision> {
     const s = this.deps.settings();
-    const time: TimeInput = { enabled: s.enabled, uptimeMs: this.deps.uptimeMs(), afterMs: s.afterHours * HOUR_MS, snoozedUntil: this.snoozedUntil, nowMs: this.deps.now() };
+    const memory = s.enabled && s.memoryGb > 0 ? await this.memory(s.memoryGb) : undefined;
+    const time: TimeInput = { enabled: s.enabled, uptimeMs: this.deps.uptimeMs(), afterMs: s.afterHours * HOUR_MS, snoozedUntil: this.snoozedUntil, nowMs: this.deps.now(), memory };
     const early = timeGate(time);
     if (early) {
       this.quietSince = undefined; // sessions are not watched meanwhile: the quiet starts again
@@ -174,17 +230,18 @@ export class DailyReloader {
     return this.note(decide({ ...time, nowMs: now, working, quietMs, busy: this.deps.busy(), idleMs, idleMinMs: s.idleMinutes * 60_000 }));
   }
 
-  /** Logs `d` when its action differs from the last one; the reload logs its own lines. */
+  /** Logs `d` when its action or memory state differs from the last one; the reload logs its own lines. */
   private note(d: Decision): Decision {
-    if (d.action !== this.lastAction && d.action !== "reload") this.deps.log(`daily reload: ${d.detail}`);
-    this.lastAction = d.action;
+    const action = d.memory ? `${d.action} ${d.memory}` : d.action;
+    if (action !== this.lastAction && d.action !== "reload") this.deps.log(`daily reload: ${d.detail}`);
+    this.lastAction = action;
     return d;
   }
 
   /** The notice, 20 s, a second check, then the reload if that check still says so. */
   private async countdown(d: Decision): Promise<void> {
     this.deps.log(`daily reload: due, reloading in ${COUNTDOWN_MS / 1000} s unless "${NOT_NOW}" (${d.detail})`);
-    const text = `Agent Session Monitor will reload this window in ${COUNTDOWN_MS / 1000} s (daily reload, open ${hours(this.deps.uptimeMs())} h).`;
+    const text = `Agent Session Monitor will reload this window in ${COUNTDOWN_MS / 1000} s (${d.notice ?? `daily reload, open ${hours(this.deps.uptimeMs())} h`}).`;
     void Promise.resolve(this.deps.warn(text, NOT_NOW)).then(
       (choice) => {
         if (choice !== NOT_NOW) return;
@@ -210,12 +267,13 @@ function num(v: unknown, def: number, min: number): number {
   return typeof v === "number" && Number.isFinite(v) ? Math.max(min, v) : def;
 }
 
-/** Reads the three settings each check, so a change applies within a minute without a restart. */
+/** Reads the settings each check, so a change applies within a minute without a restart. */
 export function readReloadSettings(get: (key: string) => unknown): ReloadSettings {
   return {
     enabled: get("dailyReload") === true,
     afterHours: num(get("dailyReloadAfterHours"), DEFAULTS.afterHours, 0.01),
     idleMinutes: num(get("dailyReloadIdleMinutes"), DEFAULTS.idleMinutes, 0),
+    memoryGb: num(get("dailyReloadMemoryGB"), DEFAULTS.memoryGb, 0),
   };
 }
 

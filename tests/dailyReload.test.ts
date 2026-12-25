@@ -37,6 +37,7 @@ import {
   readReloadSettings,
   type DecisionInput,
 } from "../src/dailyReload";
+import { MEMORY_GAP_MS, type TabMemory } from "../src/tabMemory";
 import { readLiveSessions } from "../src/wakeTabs";
 import { WindowIdle, type WindowUse } from "../src/windowIdle";
 import * as fs from "node:fs";
@@ -87,20 +88,72 @@ describe("decide", () => {
   });
 
   it("says why it waits", () => {
-    expect(decide({ ...CALM, working: 2 }).detail).toBe("due, waiting (2 working)");
-    expect(decide({ ...CALM, idleMs: 60_000 }).detail).toBe("due, waiting (input 1 min ago, needs 5 min)");
+    expect(decide({ ...CALM, working: 2 }).detail).toBe("due (up 21.0 h), waiting (2 working)");
+    expect(decide({ ...CALM, idleMs: 60_000 }).detail).toBe("due (up 21.0 h), waiting (input 1 min ago, needs 5 min)");
+  });
+});
+
+describe("decide by memory", () => {
+  const FULL = { limitGb: 7, gb: 9.1, loaded: 30, first: true };
+  const HELD: DecisionInput = { ...CALM, uptimeMs: 5 * H, memory: FULL }; // 5 h up: far from the 20 h rule
+
+  it("reloads at the limit, and says how much the tabs hold", () => {
+    expect(decide(HELD)).toMatchObject({
+      action: "reload",
+      detail: "up 5.0 h, Claude Code tabs at 9.1 GB, limit 7 GB, idle 7 min, 0 working",
+      notice: "the Claude Code tabs hold 9.1 GB of memory, limit 7 GB",
+    });
+    expect(decide({ ...HELD, memory: { ...FULL, gb: 7 } }).action).toBe("reload");
+  });
+
+  it.each([
+    ["snoozed", { snoozedUntil: CALM.nowMs + 1 }],
+    ["busy", { busy: true }],
+    ["busy", { working: 2 }],
+    ["busy", { quietMs: QUIET_MS - 1 }],
+    ["user-active", { idleMs: 5 * MIN - 1 }],
+    ["idle-unknown", { idleMs: undefined }],
+    ["off", { enabled: false }],
+  ] as const)("keeps every calm condition: %s for %o", (action, over) => {
+    expect(decide({ ...HELD, ...over }).action).toBe(action);
+  });
+
+  it.each([
+    ["off", undefined, "not due yet (up 5.0 h, due at 20.0 h)"],
+    ["unreadable", { ...FULL, gb: undefined }, "not due yet (up 5.0 h, due at 20.0 h; memory of the Claude Code tabs unreadable)"],
+    ["below", { ...FULL, gb: 6.9 }, "not due yet (up 5.0 h, due at 20.0 h; Claude Code tabs at 6.9 GB, limit 7 GB)"],
+    ["no-tabs", { ...FULL, loaded: 0 }, "not due yet (up 5.0 h, due at 20.0 h; Claude Code tabs at 9.1 GB, limit 7 GB, none loaded in this window)"],
+    ["no-tabs", { ...FULL, loaded: undefined }, "not due yet (up 5.0 h, due at 20.0 h; Claude Code tabs at 9.1 GB, limit 7 GB, this window's share unreadable)"],
+    ["not-first", { ...FULL, first: false }, "not due yet (up 5.0 h, due at 20.0 h; Claude Code tabs at 9.1 GB, limit 7 GB, a window with more of them goes first)"],
+  ] as const)("is not due when %s", (memory, input, detail) => {
+    expect(decide({ ...HELD, memory: input })).toEqual({ action: "young", memory, detail });
+  });
+
+  it("needs 4 h since the last reload, which the hours rule does not", () => {
+    expect(MEMORY_GAP_MS).toBe(4 * H);
+    expect(decide({ ...HELD, uptimeMs: 4 * H - 1 })).toMatchObject({ action: "young", memory: "early" });
+    expect(decide({ ...HELD, uptimeMs: 4 * H }).action).toBe("reload");
+    expect(decide({ ...HELD, uptimeMs: H, afterMs: H }).detail).toBe("up 1.0 h, idle 7 min, 0 working");
+  });
+
+  it("the hours rule stands whatever the memory reads", () => {
+    for (const memory of [undefined, { ...FULL, gb: undefined }, { ...FULL, gb: 1 }, { ...FULL, first: false }]) {
+      expect(decide({ ...CALM, memory })).toEqual({ action: "reload", detail: "up 21.0 h, idle 7 min, 0 working" });
+    }
   });
 });
 
 describe("readReloadSettings", () => {
   it("takes the defaults for missing or broken values and keeps the minimums", () => {
-    expect(readReloadSettings(() => undefined)).toEqual({ enabled: false, afterHours: 20, idleMinutes: 5 });
-    const set: Record<string, unknown> = { dailyReload: true, dailyReloadAfterHours: 0, dailyReloadIdleMinutes: -3 };
-    expect(readReloadSettings((k) => set[k])).toEqual({ enabled: true, afterHours: 0.01, idleMinutes: 0 });
-    const broken: Record<string, unknown> = { dailyReload: "yes", dailyReloadAfterHours: NaN };
-    expect(readReloadSettings((k) => broken[k])).toEqual({ enabled: false, afterHours: 20, idleMinutes: 5 });
+    expect(readReloadSettings(() => undefined)).toEqual({ enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 7 });
+    const set: Record<string, unknown> = { dailyReload: true, dailyReloadAfterHours: 0, dailyReloadIdleMinutes: -3, dailyReloadMemoryGB: -1 };
+    expect(readReloadSettings((k) => set[k])).toEqual({ enabled: true, afterHours: 0.01, idleMinutes: 0, memoryGb: 0 });
+    const broken: Record<string, unknown> = { dailyReload: "yes", dailyReloadAfterHours: NaN, dailyReloadMemoryGB: "8" };
+    expect(readReloadSettings((k) => broken[k])).toEqual({ enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 7 });
   });
 });
+
+const OVER: TabMemory = { gb: 9.1, loaded: 30, first: true };
 
 /** A reloader on fake deps; `st` is read on every check. */
 function harness() {
@@ -113,6 +166,9 @@ function harness() {
     idle: 10 * MIN as number | undefined,
     busy: false,
     choice: undefined as string | undefined,
+    memoryGb: 0,
+    readMemory: async (): Promise<TabMemory> => OVER,
+    memoryReads: 0,
   };
   const logs: string[] = [];
   const warnings: string[] = [];
@@ -123,7 +179,11 @@ function harness() {
     idleMs: async () => st.idle,
     working: async () => st.working,
     busy: () => st.busy,
-    settings: () => ({ enabled: st.enabled, afterHours: st.afterHours, idleMinutes: st.idleMinutes }),
+    tabMemory: () => {
+      st.memoryReads++;
+      return st.readMemory();
+    },
+    settings: () => ({ enabled: st.enabled, afterHours: st.afterHours, idleMinutes: st.idleMinutes, memoryGb: st.memoryGb }),
     uptimeMs: () => st.upAtStart + Date.now() - t0,
     now: () => Date.now(),
     warn: async (text, button) => {
@@ -204,7 +264,7 @@ describe("DailyReloader", () => {
     const h = harness();
     h.st.working = 2;
     await vi.advanceTimersByTimeAsync(10 * TICK_MS);
-    expect(h.logs).toEqual(["daily reload: due, waiting (2 working)"]);
+    expect(h.logs).toEqual(["daily reload: due (up 21.2 h), waiting (2 working)"]);
     h.reloader.dispose();
   });
 
@@ -231,8 +291,97 @@ describe("DailyReloader", () => {
     h.st.working = 1;
     await vi.advanceTimersByTimeAsync(COUNTDOWN_MS);
     expect(h.reloads()).toBe(0);
-    expect(h.logs.at(-1)).toBe("daily reload: due, waiting (1 working)");
+    expect(h.logs.at(-1)).toBe("daily reload: due (up 21.2 h), waiting (1 working)");
     h.reloader.dispose();
+  });
+
+  describe("memory", () => {
+    const over = () => {
+      const h = harness();
+      h.st.upAtStart = 0;
+      h.st.memoryGb = 7;
+      return h;
+    };
+
+    it("still over the limit right after a reload: nothing before 4 h, then the notice with the GB, and at most one reload per 4 h", async () => {
+      const first = over();
+      await vi.advanceTimersByTimeAsync(4 * H - TICK_MS);
+      expect([first.warnings, first.reloads()]).toEqual([[], 0]);
+      await vi.advanceTimersByTimeAsync(4 * TICK_MS); // due at 4 h, 2 quiet minutes, 20 s
+      expect(first.warnings).toEqual(["Agent Session Monitor will reload this window in 20 s (the Claude Code tabs hold 9.1 GB of memory, limit 7 GB). [Not now]"]);
+      expect(first.reloads()).toBe(1);
+      first.reloader.dispose();
+      const second = over(); // the window after that reload: a new extension host, the memory as before
+      await vi.advanceTimersByTimeAsync(4 * H - TICK_MS);
+      expect([second.warnings, second.reloads()]).toEqual([[], 0]);
+      second.reloader.dispose();
+    });
+
+    it("the hours rule reloads before those 4 h", async () => {
+      const h = over();
+      h.st.afterHours = 1;
+      await vi.advanceTimersByTimeAsync(H + 4 * TICK_MS);
+      expect(h.warnings).toEqual(["Agent Session Monitor will reload this window in 20 s (daily reload, open 1.0 h). [Not now]"]);
+      expect(h.reloads()).toBe(1);
+      h.reloader.dispose();
+    });
+
+    it("a value under the limit at the end of the countdown cancels the reload", async () => {
+      const h = over();
+      h.st.upAtStart = 5 * H;
+      await vi.advanceTimersByTimeAsync(3 * TICK_MS);
+      expect(h.warnings).toHaveLength(1);
+      h.st.readMemory = async () => ({ ...OVER, gb: 4 });
+      await vi.advanceTimersByTimeAsync(COUNTDOWN_MS);
+      expect(h.reloads()).toBe(0);
+      h.reloader.dispose();
+    });
+
+    it.each([
+      ["fails", () => Promise.reject(new Error("no disk"))],
+      ["never answers", () => new Promise<TabMemory>(() => undefined)],
+    ])("a read that %s leaves the hours rule at work and makes nothing due itself", async (_name, readMemory) => {
+      const young = over();
+      Object.assign(young.st, { readMemory, upAtStart: 5 * H });
+      await vi.advanceTimersByTimeAsync(10 * TICK_MS);
+      expect([young.warnings, young.reloads()]).toEqual([[], 0]);
+      young.reloader.dispose();
+      const old = over();
+      Object.assign(old.st, { readMemory, upAtStart: 21 * H });
+      await vi.advanceTimersByTimeAsync(6 * TICK_MS);
+      expect(old.reloads()).toBe(1);
+      old.reloader.dispose();
+    });
+
+    it("logs the first readable value once, from 5 minutes after the start", async () => {
+      const h = over();
+      h.st.readMemory = async () => ({ ...OVER, gb: undefined });
+      await vi.advanceTimersByTimeAsync(6 * TICK_MS);
+      h.st.readMemory = async () => ({ ...OVER, gb: 4.2 });
+      await vi.advanceTimersByTimeAsync(20 * TICK_MS);
+      expect(h.logs.filter((l) => l.includes("after the start"))).toEqual(["daily reload: Claude Code tabs at 4.2 GB 7 min after the start"]);
+      h.reloader.dispose();
+    });
+
+    it("says once why the limit does not count yet, again when the reason changes", async () => {
+      const h = over();
+      await vi.advanceTimersByTimeAsync(3 * TICK_MS);
+      h.st.readMemory = async () => ({ ...OVER, gb: 3 });
+      await vi.advanceTimersByTimeAsync(1.5 * TICK_MS);
+      expect(h.logs).toEqual([
+        "daily reload: not due yet (up 0.0 h, due at 20.0 h; Claude Code tabs at 9.1 GB, limit 7 GB, which counts from 4 h up)",
+        "daily reload: not due yet (up 0.1 h, due at 20.0 h; Claude Code tabs at 3.0 GB, limit 7 GB)",
+      ]);
+      h.reloader.dispose();
+    });
+
+    it.each([["dailyReload off", { enabled: false }], ["the limit 0", { memoryGb: 0 }]])("%s: the memory is not even read", async (_name, off) => {
+      const h = over();
+      Object.assign(h.st, off);
+      await vi.advanceTimersByTimeAsync(5 * H);
+      expect([h.st.memoryReads, h.reloads()]).toEqual([0, 0]);
+      h.reloader.dispose();
+    });
   });
 
   it("dispose stops a countdown in progress", async () => {
@@ -258,7 +407,7 @@ describe("activateDailyReload", () => {
 
   const start = () => {
     const ctx = { subscriptions: [] as { dispose(): void }[] };
-    activateDailyReload(ctx as any, { log: () => {}, idleMs: async () => 0, working: async () => 0, busy: () => false });
+    activateDailyReload(ctx as any, { log: () => {}, idleMs: async () => 0, working: async () => 0, busy: () => false, tabMemory: async () => ({ first: false }) });
     return ctx;
   };
 

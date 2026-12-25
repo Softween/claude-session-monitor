@@ -12,6 +12,7 @@ import {
   REGISTRY_KEY,
   TabWaker,
   isLimitStop,
+  isMoved,
   nextRegistry,
   ownSessions,
   parseIdleMs,
@@ -583,6 +584,24 @@ describe("machine probes and the command message", () => {
     expect(parsePressure("2\n")).toBe(2);
     expect(parsePressure("")).toBeUndefined();
     expect(parsePressure(null)).toBeUndefined();
+  });
+
+  it("counts a session as moved until continuity takes it back", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "moved-"));
+    try {
+      expect(isMoved("a", dir)).toBe(false);
+      fs.writeFileSync(path.join(dir, "a.json"), JSON.stringify({ ts: NOW / 1000 }));
+      expect(isMoved("a", dir)).toBe(true);
+      fs.writeFileSync(path.join(dir, "a.back"), "");
+      fs.utimesSync(path.join(dir, "a.back"), NOW / 1000 - 60, NOW / 1000 - 60);
+      expect(isMoved("a", dir)).toBe(true); // taken back before this move
+      fs.utimesSync(path.join(dir, "a.back"), NOW / 1000 + 60, NOW / 1000 + 60);
+      expect(isMoved("a", dir)).toBe(false);
+      fs.writeFileSync(path.join(dir, "b.json"), "not json");
+      expect(isMoved("b", dir)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("summarizes a wakeDeadTabsNow run", () => {

@@ -562,6 +562,17 @@ export function findTranscript(sid: string, root = PROJECTS_DIR): string | undef
   return undefined;
 }
 
+/** relay moved the session's work to a new tab and `continuity resume` did not take it back: core.readMoves' rule for one session. */
+export function isMoved(sid: string, dir = path.join(os.homedir(), ".claude", "state", "relay", "rescued")): boolean {
+  try {
+    const { ts } = JSON.parse(fs.readFileSync(path.join(dir, `${sid}.json`), "utf8")) as { ts: number };
+    const back = fs.statSync(path.join(dir, `${sid}.back`), { throwIfNoEntry: false });
+    return (back?.mtimeMs ?? 0) / 1000 <= ts;
+  } catch {
+    return false; // no marker, or unreadable: nothing was moved
+  }
+}
+
 type MachineDeps = Pick<WakeDeps<unknown>, "liveSessions" | "parentPids" | "limitStop" | "idleMs"> & {
   pressureLevel(): Promise<number | undefined>; // the automation gate's memory check (automationGate.ts); undefined: unavailable
 };
@@ -573,6 +584,7 @@ export function nodeProbes(run: typeof runTool = runTool): MachineDeps {
     liveSessions: () => readLiveSessions(),
     parentPids: () => readParentPids(run),
     limitStop: (sid) => {
+      if (isMoved(sid)) return undefined; // its work goes on in another tab: waking the old one only reopens it
       const file = transcripts.get(sid) ?? findTranscript(sid);
       if (file) transcripts.set(sid, file);
       return file ? lastAssistantStop(file) : undefined;

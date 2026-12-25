@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.63.3
+- **A window restart no longer reopens a tab whose work moved to a new one.** The wake-up of limit-stopped tabs took it for a session still waiting at its limit, so tabs that were already closed came back.
+
 ## 2.63.2
 - **A session whose work went on in a new tab stays "moved to a new tab".** A message from another session or a timer that reached the old tab stopped at the same limit and put it back under Limited, and after a window reload it was listed as interrupted or working. It is listed by its own state again once it answers, you write in it, or its work is taken back.
 

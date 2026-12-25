@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.62.3
+- **The active account's name is always readable in Usage Limits.** A long state ("active · exhausted · now", with the age of an old reading) took the whole room and left the name none. The name now comes first and the state is cut instead; hover over it for the full text.
+- **A Remote-SSH window reads the active account's usage again.** Such a window could not read the keychain, so the active login kept its last reading (3 hours old in one case, still at 100%). It now takes the login from `~/.claude/.credentials.json`, where Claude Code keeps it over SSH, when that login names the active account.
+
 ## 2.62.2
 - **The answer to the reload button fits on one line.** Pressed while sessions work, the message was cut before it said that the window will reload.
 

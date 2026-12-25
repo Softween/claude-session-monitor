@@ -758,6 +758,36 @@ async function readClaudeCredentialsCached(): Promise<ClaudeCredentials | undefi
   return c;
 }
 
+/** The claudeAiOauth login in a credentials payload (the keychain item and ~/.claude/.credentials.json hold the same JSON). */
+function parseClaudeCredentials(raw: string): ClaudeCredentials | undefined {
+  try {
+    const oauth = JSON.parse(raw.trim())?.claudeAiOauth;
+    const token = oauth?.accessToken;
+    if (!token || typeof token !== "string") return undefined;
+    const tier = claudePlanTier(oauth.rateLimitTier, oauth.subscriptionType);
+    return { token, expiresAt: typeof oauth.expiresAt === "number" ? oauth.expiresAt : undefined, tier, oauth };
+  } catch {
+    return undefined;
+  }
+}
+
+// Why the last keychain read failed (exit code of `security`, or "timeout"), for the log.
+let keychainFailure = "";
+
+/**
+ * The login file Claude Code uses where the keychain is closed to it, as over Remote-SSH. Only a login that names the
+ * active account counts: on a desktop Mac the file may hold an older login of another one.
+ */
+async function readCredentialsFile(): Promise<ClaudeCredentials | undefined> {
+  try {
+    const creds = parseClaudeCredentials(await fs.promises.readFile(`${os.homedir()}/.claude/.credentials.json`, "utf8"));
+    const active = creds && (await readIdentityFileAt((await fs.promises.stat(CLAUDE_JSON)).mtimeMs));
+    return active && (creds.oauth as { accountUuid?: unknown } | undefined)?.accountUuid === active.id ? creds : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readClaudeCredentials(): Promise<ClaudeCredentials | undefined> {
   if (process.platform !== "darwin") return Promise.resolve(undefined);
   return new Promise((resolve) => {
@@ -767,22 +797,9 @@ function readClaudeCredentials(): Promise<ClaudeCredentials | undefined> {
       ["find-generic-password", "-a", user, "-w", "-s", "Claude Code-credentials"],
       { encoding: "utf8", timeout: 5000 },
       (err, stdout) => {
-        if (err) {
-          resolve(undefined);
-          return;
-        }
-        try {
-          const oauth = JSON.parse(String(stdout).trim())?.claudeAiOauth;
-          const token = oauth?.accessToken;
-          if (!token || typeof token !== "string") {
-            resolve(undefined);
-            return;
-          }
-          const tier = claudePlanTier(oauth.rateLimitTier, oauth.subscriptionType);
-          resolve({ token, expiresAt: typeof oauth.expiresAt === "number" ? oauth.expiresAt : undefined, tier, oauth });
-        } catch {
-          resolve(undefined);
-        }
+        const creds = err ? undefined : parseClaudeCredentials(String(stdout));
+        keychainFailure = creds ? "" : !err ? "no login in the item" : err.killed ? "timeout" : `security exit ${String(err.code)}`;
+        resolve(creds ?? readCredentialsFile());
       },
     );
   });
@@ -1282,6 +1299,9 @@ function limitsHtml(): string {
   .chdr { container-type:inline-size; }
   .chdr .ctitle { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .chdr .chip { flex:none; }
+  /* State beside the name: it only gets the room the name leaves. The age wraps out of sight first, then the chip text is cut. */
+  .chst { flex:1 1 0; min-width:0; height:16px; overflow:hidden; display:flex; flex-wrap:wrap; column-gap:6px; }
+  .chst .chip { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
   .chdr .cold { flex:none; font-size:10px; color: var(--vscode-charts-yellow, #cca700); white-space:nowrap; }
   .chdr .chev, .lhead .chev { color: var(--vscode-descriptionForeground); font-size:10px; width:10px; flex:none; }
   .ptag, .lhp { flex:none; width:36px; text-align:center; font-family: var(--vscode-editor-font-family, monospace); font-size:10px; font-weight:700; line-height:14px; border-radius:3px; }
@@ -1481,7 +1501,10 @@ function expandedOf(card){
   return v === undefined ? !!card.active : !!v;
 }
 function chipHtml(h){
-  if(h.chip==='active') return '<span class="adot" title="active login"></span><span class="chip'+(h.loginNeeded?' login':'')+'">active'+(h.excluded?' · excluded':'')+(h.loginNeeded?' · login needed':'')+(h.exhausted?' · exhausted'+(h.resetMs?' · '+fmtLeft(h.resetMs).replace('resets now','now'):''):'')+'</span>';
+  if(h.chip==='active'){
+    const t = 'active'+(h.excluded?' · excluded':'')+(h.loginNeeded?' · login needed':'')+(h.exhausted?' · exhausted'+(h.resetMs?' · '+fmtLeft(h.resetMs).replace('resets now','now'):''):'');
+    return '<span class="chip'+(h.loginNeeded?' login':'')+'" title="'+t+'">'+t+'</span>'; // the title: a narrow row cuts the text
+  }
   if(h.chip==='excluded') return '<span class="chip">excluded</span>';
   if(h.chip==='exhausted') return '<span class="chip">exhausted'+(h.resetMs?' · '+fmtLeft(h.resetMs).replace('resets now','now'):'')+'</span>';
   if(h.chip==='login') return '<span class="chip login">login needed</span>';
@@ -1534,8 +1557,9 @@ function collapsibleCard(card){
     + '<span class="chev">'+(open?'▾':'▸')+'</span>'
     + planTag(card)
     + '<span class="ctitle">'+(h.rank?'<span class="swrank num">#'+h.rank+'</span> ':'')+esc(h.name)+(h.mythos?' <span class="mythos" title="Mythos available on this account" data-testid="csm-account-mythos">✦</span>':'')+'</span>'
-    + chipHtml(h)
-    + (old ? '<span class="cold num" title="time since the last successful usage read">'+fmtAge(age)+' ago</span>' : '')
+    + (h.chip==='active' ? '<span class="adot" title="active login"></span>' : '')
+    + '<span class="chst">' + chipHtml(h)
+    + (old ? '<span class="cold num" title="time since the last successful usage read">'+fmtAge(age)+' ago</span>' : '') + '</span>'
     + '<span class="cgauges num" data-testid="csm-account-gauges">'+gaugeCells(h, old)+'</span>'
     + '</div>' + (box || '<span class="skipnil"></span>') + '</div>';
   if(open){
@@ -2579,7 +2603,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     try {
       const creds = await readClaudeCredentialsCached();
       if (!creds) {
-        log("usage: no keychain token");
+        log(`usage: no keychain token (${keychainFailure})`);
         if (force)
           usageNote = "not signed in to Claude Code on this Mac (no keychain credentials) — log in, then refresh";
         return;

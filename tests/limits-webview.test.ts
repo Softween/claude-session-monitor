@@ -224,7 +224,7 @@ describe("Usage Limits webview", () => {
 
     h.send({ ...base, providers: after, useResult: { email: "ana@example.com", at: msg.at, ok: true, text: "active: ana@example.com (Max)" } });
     expect(h.root.innerHTML).toContain('data-testid="csm-use-result">Switched to ana@example.com</div>');
-    expect(row(h, "ana@example.com")).toContain('<span class="adot" title="active login"></span><span class="chip">active</span>');
+    expect(row(h, "ana@example.com")).toContain('<span class="adot" title="active login"></span><span class="chst"><span class="chip" title="active">active</span>');
     expect(row(h, "ana@example.com")).not.toContain("Use this account");
     expect(row(h, "ana@example.com")).not.toContain("Switching…");
     expect(row(h, "ben@example.com")).toContain("exhausted · 1h");
@@ -255,12 +255,12 @@ describe("Usage Limits webview", () => {
 
     const h = mount();
     h.send({ ...base, providers: [mk("ana", true, true, ok), mk("ben", false, true, ok)] });
-    expect(row(h, "ana")).toContain('<span class="adot" title="active login"></span><span class="chip login">active · login needed</span>');
+    expect(row(h, "ana")).toContain('<span class="adot" title="active login"></span><span class="chst"><span class="chip login" title="active · login needed">active · login needed</span>');
     expect(row(h, "ben")).toContain('<span class="chip login">login needed</span>');
     h.send({ ...base, providers: [mk("ana", true, true, full), mk("ben", false, false, ok)] });
-    expect(row(h, "ana")).toContain('<span class="chip login">active · login needed · exhausted · 1h');
+    expect(row(h, "ana")).toContain('">active · login needed · exhausted · 1h');
     h.send({ ...base, providers: [mk("ana", true, false, ok), mk("ben", false, false, ok)] });
-    expect(row(h, "ana")).toContain('<span class="adot" title="active login"></span><span class="chip">active</span>');
+    expect(row(h, "ana")).toContain('<span class="adot" title="active login"></span><span class="chst"><span class="chip" title="active">active</span>');
   });
 
   it("hides the Tokens row and Models block unless showTokenStats is set", () => {
@@ -458,7 +458,7 @@ describe("Usage Limits webview", () => {
     // the active login can be excluded too: it stays active, dimmed, until claude-switch moves off it
     h.send(state(true, true));
     expect(hdr(h, "ana")).toContain('<div class="chdr excl"');
-    expect(hdr(h, "ana")).toContain('<span class="adot" title="active login"></span><span class="chip">active · excluded</span>');
+    expect(hdr(h, "ana")).toContain('<span class="adot" title="active login"></span><span class="chst"><span class="chip" title="active · excluded">active · excluded</span>');
     expect(box(h, "ana")).toContain("checked");
 
     // neither a click on the box or its label nor Space/Enter on the box reaches a data-toggle ancestor

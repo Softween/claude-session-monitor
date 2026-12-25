@@ -1929,6 +1929,36 @@ describe("active login and Use this account", () => {
     }
   });
 
+  // Over SSH the keychain is closed (`security` exits 36): Claude Code and claude-switch keep the login in this file there.
+  it("a keychain this window cannot read: the login in ~/.claude/.credentials.json is used, only when it names the active account", async () => {
+    const restore = onMac();
+    installSwitchCli();
+    seedRegistryOnA();
+    writeLogin(UA, "a@x.com");
+    const fileHolds = (accountUuid: string) =>
+      fs.writeFileSync(`${HOME}/.claude/.credentials.json`, JSON.stringify({ claudeAiOauth: { ...loginOf("file", 3_600_000), accountUuid } }), { mode: 0o600 });
+    fileHolds(UB);
+    rec.execFileImpl = (args) => {
+      if (args[0] !== "security") return false;
+      args[args.length - 1](Object.assign(new Error("security failed"), { code: 36 }), "", "");
+      return true;
+    };
+    const fetchMock = usageReplies({ five_hour: { utilization: 6, resets_at: null } });
+    const sentFile = () => fetchMock.mock.calls.some((c: any[]) => c[1]?.headers?.Authorization === "Bearer at-file");
+    try {
+      const { posted } = activateWithLimitsView();
+      const refresh = () => rec.commands.get("claudeSessionMonitor.refreshUsage")!();
+      await vi.waitFor(async () => { await refresh(); expect(debugLog()).toContain("usage: no keychain token (security exit 36)"); });
+      expect(sentFile()).toBe(false); // another account's login
+      fileHolds(UA);
+      await vi.waitFor(async () => { await refresh(); expect(sentFile()).toBe(true); });
+      await vi.waitFor(() => expect(card(posted[posted.length - 1], UA).gauges[0].pct).toBe(6)); // the seed had 100
+    } finally {
+      restore();
+      fetchMock.mockImplementation(() => Promise.reject(new Error("mocked")));
+    }
+  });
+
   it("a profile that cannot answer (429) vaults nothing, is asked at most once a minute for the same login, and the first pass after it confirms stores the login", async () => {
     const restore = onMac();
     ownerClock();

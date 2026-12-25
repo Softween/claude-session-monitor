@@ -44,12 +44,13 @@ const TEXTS = {
   en: {
     notice: (gb: string): string => `The Claude Code tabs hold ${gb} GB of memory. Around 9.6 GB they can all turn grey. Reloading the window frees the memory; the sessions continue when you return to their tabs.`,
     button: "Reload window",
-    waiting: (n: number): string => `Sessions still working: ${n}. The window will reload on its own once they are done.`,
+    // One line of a notification without a button shows about 55 characters.
+    waiting: (n: number): string => `Still working: ${n}. The window reloads once done.`,
   },
   tr: {
     notice: (gb: string): string => `Claude sekmeleri ${gb.replace(".", ",")} GB bellek tutuyor. 9,6 GB civarında hepsi griye dönebilir. Pencereyi yenilersen bellek boşalır, oturumlar sekmelerine dönünce sürer.`,
     button: "Pencereyi yenile",
-    waiting: (n: number): string => `${n} oturum çalışıyor. Bitince pencere kendiliğinden yenilenecek.`,
+    waiting: (n: number): string => `${n} oturum çalışıyor, bitince pencere yenilenecek.`,
   },
 } as const;
 

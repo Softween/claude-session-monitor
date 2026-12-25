@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.62.2
+- **The answer to the reload button fits on one line.** Pressed while sessions work, the message was cut before it said that the window will reload.
+
 ## 2.62.1
 - **The calm reload reads the memory of the Claude Code tabs on a heavily loaded computer too.** The reading gave up after 5 seconds; at a load of about 170 it takes longer than that, and a check without a value never reloads. It now has 12 seconds. A check that finds no value also no longer restarts the 30 minutes a window waits for one with more tabs.
 

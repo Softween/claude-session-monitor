@@ -423,7 +423,7 @@ describe("DailyReloader", () => {
 
     describe("close to the crash size", () => {
       const NOTICE = "The Claude Code tabs hold 8.5 GB of memory. Around 9.6 GB they can all turn grey. Reloading the window frees the memory; the sessions continue when you return to their tabs. [Reload window]";
-      const WAITING = "Sessions still working: 2. The window will reload on its own once they are done.";
+      const WAITING = "Still working: 2. The window reloads once done.";
       /** 5 h up, two sessions working: never calm. */
       const near = (memory: Partial<TabMemory> = {}) => {
         const h = over();
@@ -529,7 +529,7 @@ describe("DailyReloader", () => {
         await vi.advanceTimersByTimeAsync(TICK_MS);
         expect(h.warnings).toEqual([
           "Claude sekmeleri 8,5 GB bellek tutuyor. 9,6 GB civarında hepsi griye dönebilir. Pencereyi yenilersen bellek boşalır, oturumlar sekmelerine dönünce sürer. [Pencereyi yenile]",
-          "2 oturum çalışıyor. Bitince pencere kendiliğinden yenilenecek.",
+          "2 oturum çalışıyor, bitince pencere yenilenecek.",
         ]);
         h.reloader.dispose();
       });

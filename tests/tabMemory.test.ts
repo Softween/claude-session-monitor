@@ -161,6 +161,23 @@ describe("tabMemoryProbe", () => {
     expect([...env.files.keys()].sort()).toEqual([`${NOTES}/far.json`, `${NOTES}/here.json`]);
   });
 
+  it("while the first window reloads, its last note holds the others back until it writes a new one or is 3 minutes silent", async () => {
+    const start = Date.now();
+    const at = (min: number) => vi.spyOn(Date, "now").mockReturnValue(start + min * 60_000);
+    const first = async () => (await local("here", 22, 9.1)).first;
+    await local("here", 22, 9.1);
+    await remote("far", 59); // its last check before the reload
+    at(2);
+    expect(await first()).toBe(false);
+    at(3.1); // still not back
+    expect(await first()).toBe(true);
+    at(3.2); // back, one minute up, with every tab loaded again
+    vi.spyOn(process, "uptime").mockReturnValue(60);
+    await remote("far", 59);
+    vi.spyOn(process, "uptime").mockReturnValue(5 * 3600);
+    expect(await first()).toBe(true);
+  });
+
   it("a remote window has no value without a local window's fresh one", async () => {
     expect(await remote("far", 59)).toEqual({ gb: undefined, loaded: 59, first: true });
     await local("here", 22, undefined);

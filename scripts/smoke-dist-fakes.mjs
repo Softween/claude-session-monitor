@@ -161,6 +161,7 @@ export function fakeVscode({ pkg, rec, missing, workspaceDir }) {
           onDidGrantWorkspaceTrust: onEvent,
           workspaceFolders: [{ uri: fileUri(workspaceDir), name: path.basename(workspaceDir), index: 0 }],
           isTrusted: true,
+          fs: track({}, "vscode.workspace.fs", missing), // taken at activation, used only with dailyReload on
         },
         "vscode.workspace",
         missing,

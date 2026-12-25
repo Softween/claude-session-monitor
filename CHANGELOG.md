@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 2.62.0
 - **One notice before the Claude Code tabs turn grey.** The calm reload may find no calm moment in a busy window. With `claudeSessionMonitor.dailyReload` on, the window that would reload first now says once per start that the tabs hold 8.5 GB or more (or `dailyReloadMemoryGB`, when that is higher). Its **Reload window** button reloads right away when none of the window's sessions works, else at the first check, one a minute, that finds none working. The text is Turkish with `closingStatusMarkers` on.
 
 ## 2.61.0

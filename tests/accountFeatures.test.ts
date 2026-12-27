@@ -33,10 +33,12 @@ import { activeAccountFeature } from "../src/features/activeAccount";
 import { captureFeature } from "../src/features/capture";
 import { loginVault } from "../src/features/loginVault";
 import { usageFeature } from "../src/features/usage";
+import { featureStatuses } from "../src/health";
 import { AccountState } from "../src/kernel/accountState";
 import { claudeLogin } from "../src/kernel/claudeLogin";
-import type { Kernel } from "../src/kernel/features";
+import { FeatureRegistry, type Kernel } from "../src/kernel/features";
 import { loginStore } from "../src/loginScope";
+import { stageGuard } from "../src/safeStage";
 
 const HOME = os.homedir(); // the mock's
 const MONITOR = path.join(HOME, ".claude", "session-monitor");
@@ -269,6 +271,27 @@ describe("usage polls and stored logins", () => {
     expect(registry().activeId).toBe(A);
     expect(w.asked).toEqual([]);
   });
+});
+
+it("a step that throws shows as an error of the limits in the health file, and the other steps still run", () => {
+  const w = build();
+  const ran: string[] = [];
+  for (const broken of [w.active, w.capture, w.usage]) {
+    const stages = stageGuard(() => {}, () => 1000);
+    const polls = new FeatureRegistry<{ now: number }>(stages);
+    for (const { name } of [w.active, w.capture, w.usage]) {
+      polls.register({
+        name,
+        refresh: () => {
+          if (name === broken.name) throw new Error("broken");
+          ran.push(name);
+        },
+      });
+    }
+    polls.refresh({ now: 1 });
+    expect(featureStatuses({ limits: true }, stages.lastFailures(), 1000).limits).toBe("error");
+  }
+  expect(ran).toHaveLength(6);
 });
 
 describe("login capture", () => {

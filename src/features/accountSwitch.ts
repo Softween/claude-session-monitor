@@ -23,7 +23,7 @@ import type { RemoteFeatureDeps } from "./remote";
 type RemoteAccounts = ReturnType<RemoteFeatureDeps["accounts"]>;
 
 export interface AccountSwitcherDeps extends SharedAccounts {
-  vault: LoginVault;
+  vault: Pick<LoginVault, "readVaultOauth" | "readOwnLogin">;
   pollUsage(): Promise<void>; // the new login's usage, now
   use(email: string): string | null; // switch through claude-switch; why not when it did not start
   mayWrite(): boolean; // false in observer mode, which tells the user why

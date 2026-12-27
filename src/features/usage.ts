@@ -4,7 +4,7 @@
  */
 import { markActive } from "../activeAccount";
 import { tokenFingerprint, withoutNeedsLogin } from "../capture";
-import { cliKeepsOwnVault, decidePassiveSource, keeperWaiting, readCliVault } from "../cliVault";
+import { decidePassiveSource, keeperWaiting, readCliVault } from "../cliVault";
 import { appendLimitsHistory, officialUsageFileFor, readAccountsFile, readOfficialSnapshot, upsertActiveAccount, writeAccountsFile, writeOfficialSnapshot } from "../core";
 import type { OfficialUsage } from "../kernel/accountState";
 import type { ActiveIdentity, ClaudeCredentials } from "../kernel/claudeLogin";
@@ -24,7 +24,7 @@ type UsageFetch =
   | { ok: false; status?: number; retryAfterSec?: number };
 
 export interface UsageFeatureDeps extends SharedAccounts {
-  vault: LoginVault;
+  vault: Pick<LoginVault, "readOwnLogin" | "seedCli" | "seeded" | "healNeedsLogin" | "refreshStoredAccount">;
   usageRequest(token: string): { url: string; headers: Record<string, string> }; // asks for the limit resets too where they are shown
   storeResets(accountId: string, ts: number, status: CedarEmber): void;
   loginSeen(ident: ActiveIdentity, creds: ClaudeCredentials): Promise<void>; // a good poll of the active login: capture it when it is not stored yet
@@ -250,7 +250,7 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
             a = accounts.file.accounts.find((x) => x.id === a.id) ?? a;
             changed = true;
           }
-        } else if (cliPresent && !cliKeepsOwnVault() && vault && source === "use-own-and-seed") {
+        } else if (vault && source === "use-own-and-seed") {
           seeded = await deps.vault.seedCli(a.id, vault);
         }
         // The keeper owns refresh as soon as the CLI vault holds this account; our own refresh stays only for machines without it.

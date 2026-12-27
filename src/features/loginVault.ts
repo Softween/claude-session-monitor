@@ -4,7 +4,7 @@
  * Token values are never logged.
  */
 import { refreshBlocked, tokenFingerprint, withoutNeedsLogin } from "../capture";
-import { buildSeedBlob, decidePassiveSource, readCliVault, shouldSeed, writeCliVault } from "../cliVault";
+import { buildSeedBlob, cliKeepsOwnVault, decidePassiveSource, readCliVault, shouldSeed, writeCliVault } from "../cliVault";
 import { officialUsageFileFor, readAccountsFile, readOfficialSnapshot, writeOfficialSnapshot, type AccountInfo } from "../core";
 import type { AccountState } from "../kernel/accountState";
 import type { ActiveIdentity, ClaudeLogin } from "../kernel/claudeLogin";
@@ -33,7 +33,7 @@ export interface LoginVault {
   seedCli(id: string, own: OAuthBlob): Promise<boolean>;
   seeded(id: string): boolean; // seedCli wrote this account's login in this window
   healNeedsLogin(a: AccountInfo, vault: OAuthBlob): boolean;
-  refreshStoredAccount(id: string, oauth: OAuthBlob, force: boolean): Promise<string | undefined>;
+  refreshStoredAccount(id: string, oauth: OAuthBlob, force: boolean): Promise<string | undefined>; // `oauth` from readOwnLogin: another computer's login must never be renewed here
   loginStored(id: string): void; // a new login was stored: its last failed refresh no longer counts
   claimCredentials(id: string): Promise<{ token?: string; orgUuid?: string; why: string }>;
 }
@@ -114,8 +114,12 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
     return false;
   }
 
-  /** Write an own login the CLI vault lacks into it, once per refresh token and only when the profile confirms whose it is. True when written. */
+  /**
+   * Write an own login (readOwnLogin) the CLI vault lacks into it, once per refresh token and only when the profile
+   * confirms whose it is; never without claude-switch or where it captures logins itself. True when written.
+   */
   async function seedCli(id: string, own: OAuthBlob): Promise<boolean> {
+    if (!switchInstalled() || cliKeepsOwnVault()) return false;
     if (!shouldSeed(seededRefreshTokens.get(id), own.refreshToken) || !(await seedOwnerConfirmed(id, own))) return false;
     let ident: Record<string, unknown> | undefined;
     try {

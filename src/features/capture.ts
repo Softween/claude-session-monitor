@@ -12,7 +12,7 @@ import { vaultIdentKey, vaultOauthKey, type OAuthBlob } from "../rotation";
 import type { LoginVault, SharedAccounts } from "./loginVault";
 
 export interface CaptureFeatureDeps extends SharedAccounts {
-  vault: LoginVault;
+  vault: Pick<LoginVault, "readVaultOauth" | "storedHere" | "askProfile" | "loginStored">;
   switching(): boolean; // an account switch is writing the keychain and ~/.claude.json
 }
 

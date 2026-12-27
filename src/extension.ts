@@ -27,6 +27,7 @@ import { PS, SECURITY, runTool } from "./remote";
 import { backgroundByDue, fmtClock, markFollowed, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { stageGuard } from "./safeStage";
+import { autoResumeFeature } from "./features/autoResume";
 import { burnFeature } from "./features/burn";
 import { codexFeature, type CodexAccountsCtx } from "./features/codex";
 import { continuityFeature } from "./features/continuity";
@@ -58,7 +59,7 @@ import { continuityDir, readText } from "./continuity";
 import { MachineLink, type Peers } from "./machines";
 import { SessionAccounts } from "./sessionAccounts";
 import { OTHER_PROJECT, projectOf, readProjectRules, tabOwner } from "./projects";
-import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepQueue, withOverride } from "./autoResume";
+import { stillLimited } from "./autoResume";
 import { focusSkip, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
 import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitForActive } from "./promptFocus";
 import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "./accountSwitch";
@@ -906,7 +907,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const { win, version, configuration: cfg, workspaceCwd } = host;
   debugLog.identify(win, version);
   const config = settings(host);
-  const { claudeEnabled, codexEnabled, enabledProviders, showTokenStats, trackAllAccounts, planLabels, planLabelFor, autoResumeAll } = config;
+  const { claudeEnabled, codexEnabled, enabledProviders, showTokenStats, trackAllAccounts, planLabels, planLabelFor } = config;
   const logins = loginStore(ctx.secrets, loginKeySuffix(vscode.env.remoteName, readPinnedHost() ?? os.hostname())); // every stored Claude login (loginScope.ts)
   const savedProviderFilter = ctx.globalState.get<string>("providerFilter", "all");
   let providerFilter: AgentProvider | "all" =
@@ -1254,61 +1255,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let resumeTimer: ReturnType<typeof setTimeout> | undefined;
   let resumeActive = false;
   let endSweep: (() => void) | undefined; // detaches the running sweep from its automation gate signal
-  let autoResumeTimer: ReturnType<typeof setTimeout> | undefined;
-  let autoResumeAt = 0;
-  // fireAt of the reset whose sweep started: that reset is not scheduled again.
-  let autoResumeDoneAt = 0;
   let focusCursor = "";
-
-  // Auto-resume: when sessions are limited, schedule one staggered resume sweep of
-  // those sessions for just after the window resets. A limited
-  // session's own choice (remote `autoResume`, autoResume.ts) overrides the setting.
-  function clearAutoResume(): void {
-    if (autoResumeTimer) clearTimeout(autoResumeTimer);
-    autoResumeTimer = undefined;
-    autoResumeAt = 0;
-  }
-
-  const autoResumeOverrides = () => readOverrides(ctx.globalState.get(OVERRIDES_KEY), Date.now());
-
-  function maybeScheduleAutoResume(views: SessionView[]): void {
-    if (!allowed("autoResume")) return; // observer mode: no sweep is ever scheduled
-    const all = autoResumeAll();
-    const limitedViews = claudeEnabled() ? limitedToResume(views, autoResumeOverrides(), all) : [];
-    if (!limitedViews.length) {
-      clearAutoResume();
-      return;
-    }
-    const nowMs = Date.now();
-    const g5 = activeUsage()?.gauges.find((g) => g.key === "session");
-    const target = nextReset(limitedViews, g5?.resetMs, nowMs);
-    if (!target || target < nowMs - RESET_PAST_MS) {
-      clearAutoResume();
-      return;
-    }
-    const fireAt = target + 90_000; // buffer so the limit has actually cleared
-    if (Math.abs(fireAt - autoResumeDoneAt) < 120_000) return; // this reset's sweep already ran
-    if (autoResumeTimer && Math.abs(fireAt - autoResumeAt) < 120_000) return; // close enough, keep it
-    clearAutoResume();
-    autoResumeAt = fireAt;
-    const delay = Math.max(5_000, fireAt - nowMs);
-    log(`auto-resume scheduled in ${Math.round(delay / 1000)}s`);
-    autoResumeTimer = setTimeout(() => {
-      autoResumeTimer = undefined;
-      autoResumeAt = 0;
-      if (disposed || !claudeEnabled() || resumeActive) return;
-      const held = automationGate.blocker("autoResume");
-      if (held) {
-        log(`auto-resume skipped: ${held}`);
-        return;
-      }
-      const queue = inThisWindow(sweepQueue(lastAllViews, autoResumeOverrides(), autoResumeAll()));
-      if (!queue.length) return; // every window sweeps its own sessions; one without any stays silent (and retries)
-      autoResumeDoneAt = fireAt; // started: later refreshes must not re-arm this reset every 5 s
-      vscode.window.showInformationMessage("Claude Sessions: limit reset — starting auto resume sweep.");
-      startResumeSweep(queue, "autoResume");
-    }, delay);
-  }
 
   const stopResume = (msg?: string) => {
     resumeActive = false;
@@ -2538,8 +2485,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       projectFilter = "all";
       void ctx.globalState.update("projectFilter", projectFilter);
     }
-    const settled = settledOverrides(autoResumeOverrides(), allViews); // a session's auto-resume choice ends with its limit
-    if (settled) void ctx.globalState.update(OVERRIDES_KEY, settled);
 
     let views = filterProvider(shown, providerFilter);
     machineStrip = null;
@@ -3189,7 +3134,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       refresh();
     }),
     { dispose: () => stopResume() },
-    { dispose: () => clearAutoResume() },
     { dispose: () => void (disposed = true) },
   );
 
@@ -3249,7 +3193,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         e.affectsConfiguration("claudeSessionMonitor.codexExtraHomes")
       ) {
         if (e.affectsConfiguration("claudeSessionMonitor.enableClaude") && !claudeEnabled()) {
-          clearAutoResume();
+          autoResume.cancel();
           stopResume();
         }
         codex.configChanged((setting) => e.affectsConfiguration(setting));
@@ -3342,6 +3286,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   // Each feature start below fails alone: the others and the first refresh still run.
   // Observer mode (observerMode.ts) skips the bridge and the restart guard and keeps wakes and continuity disabled.
+  const autoResume = autoResumeFeature(kernel, {
+    rows: () => lastAllViews,
+    sessionResetMs: () => activeUsage()?.gauges.find((g) => g.key === "session")?.resetMs,
+    gate: () => automationGate,
+    sweeping: () => resumeActive,
+    inThisWindow,
+    sweep: (queue) => startResumeSweep(queue, "autoResume"),
+  });
   const remote = remoteFeature(kernel, {
     rows: () => lastAllViews,
     accounts: remoteAccounts,
@@ -3354,19 +3306,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
     disposed: () => disposed,
     rivalLabels,
     typeIntoFocused: typeIntoFocusedSession,
-    autoResume: {
-      row: (v) => rowAutoResume(v, autoResumeOverrides(), autoResumeAll(), autoResumeAt),
-      set: async (v, on) => {
-        await ctx.globalState.update(OVERRIDES_KEY, withOverride(autoResumeOverrides(), v.sessionId, on, Date.now()));
-        maybeScheduleAutoResume(lastAllViews);
-      },
-      sweepAt: () => autoResumeAt,
-    },
+    autoResume,
     dirs: { monitorDir: MONITOR_DIR, healthDir: HEALTH_DIR },
     holdsChanged: () => healthNow?.(),
   });
   if (allowed("remoteBridge")) features.register(remote).start();
-  features.register({ name: "auto-resume", refresh: ({ allViews }) => maybeScheduleAutoResume(allViews) });
+  ctx.subscriptions.push(features.register(autoResume));
 
   const machine = nodeProbes();
   const probes = vscode.env.remoteName ? { ...machine, idleMs: windowIdleMs(ctx) } : machine;
@@ -3374,7 +3319,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const automationOn: Record<Automation, () => boolean> = {
     wake: config.wake,
     continuity: config.continuity,
-    autoResume: () => autoResumeAll() || Object.values(autoResumeOverrides()).some((o) => o.enabled),
+    autoResume: autoResume.wanted,
     typingSweep: () => true,
     remoteTyping: () => remoteFlag("remote.typeFallback"),
   };
@@ -3472,7 +3417,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       burn: burn.enabled(),
       resets: resets.enabled(),
       remote: remote.enabled(),
-      autoResume: allowed("autoResume") && claudeEnabled() && autoResumeAll(),
+      autoResume: autoResume.enabled(),
       continuity: continuity.enabled(),
       wake: wake.enabled(),
       restartGuard: restartGuard.enabled(),

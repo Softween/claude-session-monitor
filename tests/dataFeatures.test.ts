@@ -42,8 +42,10 @@ vi.mock("../src/providers/codex", async (orig) => ({
   },
 }));
 
+import type { AutomationGate } from "../src/automationGate";
 import { BurnTracker } from "../src/burnTracker";
 import type { AccountsFile } from "../src/core";
+import { autoResumeFeature } from "../src/features/autoResume";
 import { burnFeature } from "../src/features/burn";
 import { codexFeature } from "../src/features/codex";
 import { notificationsFeature } from "../src/features/notifications";
@@ -61,7 +63,7 @@ const ORG = "22222222-2222-4222-8222-222222222222";
 
 /** The features by their health file key, over one kernel whose switches and settings a test sets. */
 function build() {
-  const on = { claude: true, codex: true, claims: true };
+  const on = { claude: true, codex: true, claims: true, autoResume: true, allowed: true, sweeping: false, held: false, elsewhere: false };
   const settings = new Map<string, unknown>();
   const stored = new Map<string, unknown>(); // globalState
   const rows: SessionView[] = [];
@@ -71,8 +73,8 @@ function build() {
   const kernel = {
     ctx: { globalState: { get: (key: string, fallback: unknown) => stored.get(key) ?? fallback, update: async (key: string, value: unknown) => void stored.set(key, value) } },
     host: { workspaceCwd: () => "/w", configuration: () => ({ get: (key: string, fallback: unknown) => (settings.has(key) ? settings.get(key) : fallback) }) },
-    config: { claudeEnabled: () => on.claude, codexEnabled: () => on.codex, codexExtraHomes: () => settings.get("codexExtraHomes") },
-    allowed: () => true,
+    config: { claudeEnabled: () => on.claude, codexEnabled: () => on.codex, autoResumeAll: () => on.autoResume, codexExtraHomes: () => settings.get("codexExtraHomes") },
+    allowed: () => on.allowed,
     log: () => {},
   } as unknown as Kernel;
   const features = {
@@ -86,6 +88,14 @@ function build() {
       changed: () => void asked.push("resets changed"),
     }),
     notifications: notificationsFeature(kernel, { stages, resources: (v) => load.get(v.key), openTranscript: () => {} }),
+    autoResume: autoResumeFeature(kernel, {
+      rows: () => rows,
+      sessionResetMs: () => Date.parse("2026-12-27T12:00:00Z"),
+      gate: () => ({ blocker: () => (on.held ? "held" : undefined) }) as unknown as AutomationGate,
+      sweeping: () => on.sweeping,
+      inThisWindow: (views) => (on.elsewhere ? [] : views),
+      sweep: (queue) => void asked.push(`sweep ${queue.map((v) => v.sessionId).join()}`),
+    }),
     codex: codexFeature(kernel, { workspaceOnly: () => false, changed: () => void asked.push("codex changed") }),
   };
   return { on, settings, stored, rows, load, stages, asked, features };
@@ -103,6 +113,7 @@ async function statusAfterRefresh<Input>(key: string, feature: SwitchableFeature
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   for (const list of [rec.codex, rec.asks, rec.notes, rec.commands]) list.length = 0;
@@ -392,5 +403,76 @@ describe("notifications", () => {
     expect(notifications.enabled()).toBe(false);
     settings.set("notifyOnClosed", true);
     expect(notifications.enabled()).toBe(true);
+  });
+});
+
+describe("auto-resume", () => {
+  const RESET = Date.parse("2026-12-27T12:00:00Z");
+  const session = (id: string, over: object = {}) =>
+    ({ key: `claude:${id}`, provider: "claude", sessionId: id, title: id, sub: "", bucket: "limited", lastActivityMs: RESET - 3_600_000, capabilities: { bulkInput: true }, ...over }) as unknown as SessionView;
+
+  /** Ten minutes before the reset, with one limited session listed. */
+  function limited() {
+    vi.useFakeTimers({ now: RESET - 600_000 });
+    const built = build();
+    built.rows.push(session("s1"));
+    return { ...built, autoResume: built.features.autoResume, refresh: () => built.features.autoResume.refresh?.({ allViews: built.rows }) };
+  }
+
+  it("sweeps the limited sessions once, 90 s after the reset", () => {
+    const { autoResume, rows, asked, refresh } = limited();
+    rows.push(session("done", { bucket: "attention" }));
+    void refresh();
+    expect(autoResume.sweepAt()).toBe(RESET + 90_000);
+    vi.advanceTimersByTime(689_999);
+    expect(asked).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(asked).toEqual(["sweep s1"]);
+    void refresh(); // still listed as limited: the same reset is not armed again
+    expect(autoResume.sweepAt()).toBe(0);
+  });
+
+  it("drops the sweep when nothing is limited any more, on cancel and at dispose", () => {
+    for (const end of ["continued", "cancel", "dispose"]) {
+      const { autoResume, rows, asked, refresh } = limited();
+      void refresh();
+      if (end === "continued") rows.length = 0;
+      if (end === "continued") void refresh();
+      if (end === "cancel") autoResume.cancel();
+      if (end === "dispose") void autoResume.dispose?.();
+      expect(autoResume.sweepAt()).toBe(0);
+      vi.advanceTimersByTime(3_600_000);
+      expect(asked).toEqual([]);
+    }
+  });
+
+  it("starts nothing at the reset while a sweep runs, the gate holds it or no session is in this window", () => {
+    for (const block of ["sweeping", "held", "elsewhere"] as const) {
+      const { on, asked, refresh } = limited();
+      on[block] = true;
+      void refresh();
+      vi.advanceTimersByTime(3_600_000);
+      expect(asked).toEqual([]);
+    }
+  });
+
+  it("a session's own choice counts over the setting, is reported on its row and ends with its limit", async () => {
+    const { autoResume, on, rows, stored, refresh } = limited();
+    on.autoResume = false;
+    void refresh();
+    expect([autoResume.sweepAt(), autoResume.enabled(), autoResume.wanted()]).toEqual([0, false, false]);
+    await autoResume.set(rows[0], true);
+    expect([autoResume.wanted(), autoResume.row(rows[0])]).toEqual([true, { enabled: true, at: (RESET + 90_000) / 1000 }]);
+    rows[0] = session("s1", { bucket: "working" });
+    void refresh();
+    expect([autoResume.wanted(), autoResume.sweepAt(), autoResume.row(rows[0])]).toEqual([false, 0, null]);
+    expect(stored.get("csm.autoResume.overrides")).toEqual({});
+  });
+
+  it("schedules nothing in observer mode", () => {
+    const { autoResume, on, refresh } = limited();
+    on.allowed = false;
+    void refresh();
+    expect([autoResume.enabled(), autoResume.sweepAt()]).toEqual([false, 0]);
   });
 });

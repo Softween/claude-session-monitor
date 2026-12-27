@@ -66,20 +66,28 @@ function build() {
   const secrets = new Map<string, string>();
   const asked: string[] = []; // every request: "usage <token>", "profile <token>", "refresh <refresh token>"
   const logs: string[] = [];
+  const during = new Map<string, () => unknown>(); // request -> what happens while it is on its way, once
   const used = new Map<string, number>(); // token -> percent of both limits its usage answer says; without one: 401
   const owner = new Map<string, string>(); // token -> the account its profile names
   const renew = new Map<string, string | number>(); // refresh token -> the new access token, or the HTTP status that refuses it
   const answer = (status: number, body: unknown) => ({ ok: status === 200, status, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
+  const meanwhile = async (request: string) => {
+    const act = during.get(request);
+    during.delete(request);
+    await act?.();
+  };
   vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string>; body?: string }) => {
     if (url.endsWith("/oauth/token")) {
       const sent = JSON.parse(init.body!).refresh_token as string;
       asked.push(`refresh ${sent}`);
+      await meanwhile(`refresh ${sent}`);
       const next = renew.get(sent) ?? 500;
       return typeof next === "string" ? answer(200, { access_token: next, refresh_token: `r-${next}`, expires_in: 3600 }) : answer(next, { error: next === 400 ? "invalid_grant" : "later" });
     }
     const token = init.headers.Authorization.slice("Bearer ".length);
     const kind = url.endsWith("/profile") ? "profile" : "usage";
     asked.push(`${kind} ${token}`);
+    await meanwhile(`${kind} ${token}`);
     if (kind === "profile") return owner.has(token) ? answer(200, { account: { uuid: owner.get(token) } }) : answer(429, {});
     const pct = used.get(token);
     return pct === undefined ? answer(401, {}) : answer(200, { five_hour: { utilization: pct, resets_at: null }, seven_day: { utilization: pct, resets_at: null } });
@@ -114,7 +122,7 @@ function build() {
   /** One tick of the extension: the three features in its order. */
   const tick = () => [active, capture, usage].forEach((feature) => void feature.refresh!({ now: Date.now() / 1000 }));
   const sent = (kind: string) => asked.filter((line) => line.startsWith(kind));
-  return { on, settings, secrets, asked, sent, logs, used, owner, renew, ...shared, redraws, vault, switcher, active, capture, usage, keep, stored, card, tick };
+  return { on, settings, secrets, during, asked, sent, logs, used, owner, renew, ...shared, redraws, vault, switcher, active, capture, usage, keep, stored, card, tick };
 }
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -228,6 +236,41 @@ describe("usage polls and stored logins", () => {
     expect(w.accounts.usage.get(A)!.usage!.gauges[0].pct).toBe(10);
   });
 
+  it("a renewal keeps what another window wrote to the registry meanwhile", async () => {
+    const w = build();
+    await w.keep(B, "b1", Date.now() + 60_000);
+    w.renew.set("r-b1", "b2");
+    w.during.set("refresh r-b1", () => writeRegistry(B, A, B)); // it switched to B
+    await w.vault.refreshStoredAccount(B, w.stored(B)!, false);
+    expect(registry().activeId).toBe(B);
+    expect(registry().accounts.find((a) => a.id === B)!.tokenExpiresAt).toBeGreaterThan(Date.now() + HOUR / 2);
+  });
+
+  it("a switch during a poll: the late answer is not shown as the new login's, which is polled after it", async () => {
+    const w = build();
+    await w.keep(B, "b1");
+    w.used.set("a1", 90).set("b1", 20);
+    w.during.set("usage a1", () => w.switcher.switchToAccount(B));
+    await w.usage.pollUsage(false);
+    await vi.waitFor(() => expect(w.sent("usage")).toEqual(["usage a1", "usage b1"]));
+    await vi.waitFor(() => expect(w.accounts.liveAcct).toBe(B));
+    expect(w.accounts.usage.has(A)).toBe(false);
+    expect(w.accounts.usage.get(B)!.usage!.gauges[0].pct).toBe(20);
+    expect(registry().activeId).toBe(B);
+  });
+
+  it("a token polled before ~/.claude.json named its account is not held to the old account", async () => {
+    const w = build();
+    w.used.set("a1", 90).set("b1", 20);
+    rec.keychain = JSON.stringify({ claudeAiOauth: blob("b1") }); // an outside switch writes the keychain first
+    await w.usage.pollUsage(true);
+    signIn(B, "b1");
+    await w.active.syncActive();
+    await w.usage.pollUsage(true);
+    expect(w.accounts.liveAcct).toBe(B);
+    expect(registry().activeId).toBe(B);
+  });
+
   it("with Claude off a tick reads nothing and asks nothing; on, the active login goes every 5 s and the others every 30", async () => {
     const w = build();
     await w.keep(B, "b1");
@@ -329,6 +372,19 @@ describe("login capture", () => {
     expect(w.stored(A)).toMatchObject({ accessToken: "a2" });
   });
 
+  it("a switch while the profile is asked wins: the late capture does not bring the old login back", async () => {
+    const w = build();
+    await w.keep(B, "b1");
+    w.used.set("b1", 20);
+    w.owner.set("a1", A);
+    await w.capture.capture(false);
+    later(3_000);
+    w.during.set("profile a1", () => w.switcher.switchToAccount(B));
+    await w.capture.capture(false);
+    expect(w.accounts.file.activeId).toBe(B);
+    expect(registry().activeId).toBe(B);
+  });
+
   it("does not read a login while an account switch writes it", async () => {
     const w = build();
     await w.keep(B, "b1");
@@ -356,9 +412,22 @@ describe("account switches", () => {
     expect(readJson(path.join(HOME, ".claude.json")).oauthAccount.accountUuid).toBe(B);
     expect(w.stored(A)).toMatchObject({ accessToken: "a1" });
     expect(registry().activeId).toBe(B);
-    expect(w.asked).toEqual(["usage a1", "usage b1"]);
+    expect(w.asked).toEqual(["usage a1", "profile a1", "usage b1"]);
     expect(w.accounts.liveAcct).toBe(B);
     expect(w.switcher.switching()).toBe(false);
+  });
+
+  it("a login in the keychain that belongs to another account is neither filed under the active one nor overwritten", async () => {
+    const w = build();
+    await w.keep(A, "a1");
+    await w.keep(B, "b1");
+    rec.keychain = JSON.stringify({ claudeAiOauth: blob("c1") });
+    w.owner.set("c1", "cccccccc-3333-4333-8333-333333333333");
+    await w.switcher.switchToAccount(B);
+    expect(w.stored(A)).toMatchObject({ accessToken: "a1" });
+    expect(JSON.parse(rec.keychain).claudeAiOauth.accessToken).toBe("c1");
+    expect(registry().activeId).toBe(A);
+    expect(rec.notes).toEqual([expect.stringContaining("another account")]);
   });
 
   it("a second switch and a remote one wait for the running one; refused writes change nothing", async () => {

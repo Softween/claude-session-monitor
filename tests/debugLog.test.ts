@@ -41,6 +41,20 @@ describe("classify", () => {
 });
 
 describe("DebugLog", () => {
+  it("leaves out a token that fetch repeats in its error for a header it refuses", () => {
+    const file = path.join(tmpDir(), "csm-debug.log");
+    let refused = "";
+    try {
+      new Headers({ Authorization: "Bearer made-up\nsecond-line" });
+    } catch (error) {
+      refused = String(error);
+    }
+    expect(refused).toContain("second-line");
+    writer(file, 4242).write(`usage: fetch error ${refused}`);
+    expect(msgs(file)[0]).toMatch(/^usage: fetch error TypeError: .*Bearer …/);
+    expect(msgs(file)[0]).not.toMatch(/made-up|second-line/);
+  });
+
   it("writes one JSON object per line with ts, pid, win, ver, feature, lvl and msg, and keeps the old text searchable", () => {
     const file = path.join(tmpDir(), "csm-debug.log");
     const log = writer(file, 4242);

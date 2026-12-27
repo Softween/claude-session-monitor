@@ -23,7 +23,7 @@ import type { RemoteFeatureDeps } from "./remote";
 type RemoteAccounts = ReturnType<RemoteFeatureDeps["accounts"]>;
 
 export interface AccountSwitcherDeps extends SharedAccounts {
-  vault: Pick<LoginVault, "readVaultOauth" | "readOwnLogin">;
+  vault: Pick<LoginVault, "readVaultOauth" | "readOwnLogin" | "askProfile">;
   pollUsage(): Promise<void>; // the new login's usage, now
   use(email: string): string | null; // switch through claude-switch; why not when it did not start
   mayWrite(): boolean; // false in observer mode, which tells the user why
@@ -98,6 +98,7 @@ export function accountSwitcher(kernel: Kernel, deps: AccountSwitcherDeps): Acco
       await fs.promises.writeFile(tmp, text, { mode });
       await fs.promises.rename(tmp, file);
     },
+    ownerOf: async (blob) => (await vault.askProfile(blob)).uuid,
     fetchFn: (url, init) => fetch(url, init),
     now: () => Date.now(),
   };

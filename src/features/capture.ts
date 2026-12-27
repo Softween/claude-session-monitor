@@ -125,6 +125,9 @@ export function captureFeature(kernel: Kernel, deps: CaptureFeatureDeps): Captur
     capturePending = settle.pending;
     if (settle.action === "wait") return "waiting";
     if (!(await captureOwnerConfirmed(ident, creds.oauth))) return "unconfirmed";
+    const mtimeMs = await login.identityMtimeMs();
+    const current = mtimeMs === undefined ? undefined : await login.identityAt(mtimeMs);
+    if (deps.switching() || current?.id !== ident.id) return "unconfirmed"; // a switch while the profile was asked: it stored this login itself, maybe a newer token
     if (!(await writeVault(ident, creds, owners))) return "failed";
     vault.loginStored(ident.id);
     accounts.save(

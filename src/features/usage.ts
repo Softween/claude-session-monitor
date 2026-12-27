@@ -119,6 +119,7 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
     }
 
     usageFetchInflight = true;
+    let moved = false; // the active login changed during the request
     writeOfficialSnapshot({ ...(snap ?? { gauges: [], ts: 0 }), attemptTs: now });
     if (force) deps.changed(); // show the "refreshing…" note right away
     try {
@@ -130,6 +131,8 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
         return;
       }
       const r = await fetchOfficialUsage(deps.usageRequest(creds.token));
+      moved = !!activeId && accounts.file.activeId !== activeId;
+      if (moved) return; // the previous login's answer
       if (!r.ok && (r.status === 401 || r.status === 403)) {
         login.forgetCredentials(); // token rotated -> re-read keychain
         if (activeId) accounts.fails.set(activeId, { kind: "auth", httpStatus: r.status });
@@ -184,6 +187,7 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
     } finally {
       usageFetchInflight = false;
       deps.changed(); // also on the no-credentials early return
+      if (moved) await pollUsage(true); // the switch's own poll found this one running
     }
   }
 

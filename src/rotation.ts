@@ -206,6 +206,8 @@ export interface SwitchDeps {
   setSecret(key: string, value: string): Promise<void>;
   readClaudeJson(): Promise<string | undefined>;
   writeClaudeJson(text: string): Promise<void>; // must be atomic (temp file + rename)
+  /** The account a login belongs to according to its profile; null when the profile does not say. */
+  ownerOf(login: OAuthBlob): Promise<string | null>;
   fetchFn: FetchLike;
   now(): number;
 }
@@ -242,7 +244,8 @@ async function vaultLogin(deps: SwitchDeps, login: ActiveLogin): Promise<void> {
 
 /**
  * Swap the active Claude Code login, under the cross-window switch lock. Steps:
- * snapshot the current login into the vault, load the target, refresh it when
+ * snapshot the current login into the vault (not when its profile names another
+ * account: it would be filed, and later renewed, under the wrong one), load the target, refresh it when
  * about to expire, rewrite the keychain (only claudeAiOauth) and ~/.claude.json
  * (only oauthAccount) from reads taken right before the writes.
  */
@@ -260,6 +263,10 @@ async function switchLocked(deps: SwitchDeps, targetId: string, targetEmail: str
   // 1) snapshot the current active login so it can be switched back to.
   const first = await readActiveLogin(deps);
   if (!first) return { ok: false, error: "could not read the current Claude Code login" };
+  const owner = first.id && first.oauth && typeof first.oauth === "object" ? await deps.ownerOf(first.oauth as OAuthBlob) : null;
+  if (owner && owner !== first.id) {
+    return { ok: false, error: "the keychain holds the login of another account than ~/.claude.json names. Log in once with the account you want (claude /login)" };
+  }
   await vaultLogin(deps, first);
   if (first.id === targetId) return { ok: true, email: targetEmail };
 

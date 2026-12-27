@@ -198,9 +198,10 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
     } catch (e) {
       log("oauth vault store failed: " + String(e));
     }
+    const f = readAccountsFile(); // another window may have written it during the request
     accounts.save({
-      ...accounts.file,
-      accounts: accounts.file.accounts.map((x) => (x.id === id ? { ...withoutNeedsLogin(x), tokenExpiresAt: next.expiresAt } : x)),
+      ...f,
+      accounts: f.accounts.map((x) => (x.id === id ? { ...withoutNeedsLogin(x), tokenExpiresAt: next.expiresAt } : x)),
     });
     const file = officialUsageFileFor(id);
     const snap = readOfficialSnapshot(file);

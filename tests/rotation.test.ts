@@ -129,6 +129,7 @@ describe("performSwitch", () => {
           held = false;
         };
       },
+      ownerOf: async () => null,
       readKeychain: async () => {
         log.push("read keychain");
         return state.keychain;

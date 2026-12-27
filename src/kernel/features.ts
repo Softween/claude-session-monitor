@@ -13,6 +13,7 @@ export interface Kernel {
   log(msg: string, feature?: string): void;
 }
 
+/** "configuration" is a second start in the same activation: only for a feature that handles it (tab wake), the others would register twice. */
 type StartReason = "activation" | "configuration";
 
 /** A feature's name is its refresh stage in the error registry and health file. */
@@ -23,7 +24,10 @@ export interface Feature<Input> {
   dispose?(): void | PromiseLike<void>;
 }
 
-/** A feature with its own kill switch, read on every call; the health file shows the feature as disabled while it is off (health.ts). */
+/**
+ * A feature with its own switch. `enabled` is what the health file shows (health.ts): the settings as they are now,
+ * for the remote bridge whether it runs. It does not say whether to call start.
+ */
 export interface SwitchableFeature<Input> extends Feature<Input> {
   enabled(): boolean;
 }

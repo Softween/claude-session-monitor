@@ -1175,6 +1175,7 @@ describe("a failing refresh stage or feature start does not stop the others", ()
     await refresh();
     expect([sessions.length, cont.mock.calls.length, wake.mock.calls.length]).toEqual(before.map((n) => n + 2));
     expect(logged("limits view gone")).toBe(1);
+    expect(cont.mock.invocationCallOrder.at(-1)).toBeLessThan(wake.mock.invocationCallOrder.at(-1)!); // continuity goes first in a refresh
   });
 
   it("a throwing sessions push is logged once while the limits payload and the later stages still run", async () => {

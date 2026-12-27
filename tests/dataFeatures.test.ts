@@ -399,7 +399,7 @@ describe("notifications", () => {
     const { features: { notifications }, settings, load } = build();
     for (const key of ["stuckAlertMinutes", "idleRamWarnMb", "usageWarnPercent"]) settings.set(key, "off");
     for (const key of ["a", "b"]) load.set(key, { cpu: 0, rssMb: 5000 });
-    for (const now of [10_000, 10_001]) void notifications.refresh?.({ now, allViews: [row("a", "done", { lastActivityMs: 0 }), row("b", "done", { lastActivityMs: 0 }), row("c", "busy", { lastActivityMs: 1 })] });
+    for (const group of ["done", "busy"] as const) void notifications.refresh?.({ now: 10_000, allViews: [row("a", "done", { lastActivityMs: 0 }), row("b", "done", { lastActivityMs: 0 }), row("c", group)] });
     notifications.usage(gauge(100));
     expect(toasts()).toEqual([]);
   });

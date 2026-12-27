@@ -3,10 +3,11 @@ import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { TabInputWebview, env as vscodeEnv, window as vscodeWindow, workspace as vscodeWorkspace } from "vscode";
+import { TabInputText, TabInputWebview, env as vscodeEnv, window as vscodeWindow, workspace as vscodeWorkspace } from "vscode";
 
 // Isolate the extension from the real home: core derives its dirs from os.homedir().
-const HOME = "/tmp/csm-ext-test";
+// One folder per run: every test empties it, so a second run at the same time would delete this one's files.
+const HOME = vi.hoisted(() => `/tmp/csm-ext-test-${process.pid}`);
 
 const rec = vi.hoisted(() => ({
   commands: new Map<string, (...a: any[]) => any>(),
@@ -41,7 +42,7 @@ const rec = vi.hoisted(() => ({
 
 vi.mock("os", async (orig) => {
   const real = await orig<typeof import("os")>();
-  return { ...real, homedir: () => "/tmp/csm-ext-test", userInfo: () => ({ username: "tester" }) };
+  return { ...real, homedir: () => HOME, userInfo: () => ({ username: "tester" }) };
 });
 
 // No real process spawns (keychain / ps / osascript).
@@ -155,6 +156,9 @@ vi.mock("vscode", () => {
       public color?: any,
     ) {}
   }
+  class TabInputText {
+    constructor(public uri: { path: string }) {}
+  }
   class TabInputWebview {
     constructor(public viewType: string) {}
   }
@@ -166,11 +170,16 @@ vi.mock("vscode", () => {
     TreeItem,
     ThemeIcon,
     ThemeColor,
+    TabInputText,
     TabInputWebview,
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     StatusBarAlignment: { Left: 1, Right: 2 },
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
-    Uri: { file: (p: string) => ({ fsPath: p, toString: () => p }) },
+    Uri: {
+      file: (p: string) => ({ fsPath: p, toString: () => p }),
+      joinPath: (base: { path: string }, name: string) => ({ path: `${base.path}/${name}` }),
+      from: (parts: unknown) => parts,
+    },
     window: {
       createTreeView: (id: string) => {
         const tv: any = { id, badge: undefined, message: undefined, dispose() {} };
@@ -235,7 +244,7 @@ vi.mock("vscode", () => {
         return { dispose() {} };
       },
       showTextDocument: () => Promise.resolve(undefined),
-      tabGroups: { all: [], activeTabGroup: { activeTab: undefined }, onDidChangeTabs: () => ({ dispose() {} }) },
+      tabGroups: { all: [], activeTabGroup: { activeTab: undefined }, onDidChangeTabs: () => ({ dispose() {} }), onDidChangeTabGroups: () => ({ dispose() {} }) },
       state: { focused: true },
       activeTextEditor: undefined as unknown,
       onDidChangeWindowState: (listener: () => void) => {
@@ -251,6 +260,8 @@ vi.mock("vscode", () => {
       }),
       workspaceFolders: undefined,
       openTextDocument: () => Promise.resolve({}),
+      textDocuments: [],
+      fs: { readDirectory: async () => [], readFile: async () => new Uint8Array(), writeFile: async () => undefined },
       onDidChangeConfiguration: (listener: any) => {
         rec.configListeners.push(listener);
         return {
@@ -349,6 +360,7 @@ function mkCtx(state = new Map<string, unknown>()): any {
   return {
     subscriptions: [],
     state,
+    globalStorageUri: { path: "/storage" },
     globalState: {
       get: (k: string, def?: unknown) => (state.has(k) ? state.get(k) : def),
       update: (k: string, v: unknown) => {
@@ -964,6 +976,7 @@ describe("extension activate()", () => {
   });
 
   it("backs off automatic Codex retries after a missing CLI but manual refresh forces one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); // the 5 s poll interval must not pass by itself
     rec.config.set("enableClaude", false);
     rec.config.set("enableCodex", true);
     rec.config.set("codexPollSeconds", 5);
@@ -1962,7 +1975,7 @@ describe("active login and Use this account", () => {
       await vi.waitFor(() => expect(debugLog()).toContain("cli vault seeded (acct bbbbbbbb)"));
       expect(fs.statSync(`${SW}/vault/${UB}.json`).mode & 0o777).toBe(0o600);
       vi.setSystemTime(Date.now() + 2 * 3_600_000); // the seeded token expires before the keeper refreshed it
-      await vi.waitFor(() => expect(debugLog()).toContain("acct bbbbbbbb: tokens expired, waiting for claude-switch keeper"), { timeout: 5000 });
+      await vi.waitFor(() => expect(debugLog()).toContain("acct bbbbbbbb: tokens expired, waiting for claude-switch keeper"), { timeout: 45_000 }); // the next poll, about 1.5 s of real time
       expect(debugLog()).not.toContain("oauth refresh failed");
       await vi.waitFor(() => expect(card(posted[posted.length - 1], UB).note).toBe("waiting for claude-switch keeper"));
       expect(posted[posted.length - 1].switchHtml).toContain("claude-switch: no data (file missing)");
@@ -4013,6 +4026,37 @@ describe("sessions of a second Mac (macpair)", () => {
         groups.all = saved;
       }
     });
+  });
+
+  it("the calm reload is wired up: a text tab left by it goes, a new one stands in front of a Claude Code tab, and shown tabs count", async () => {
+    vi.useFakeTimers();
+    const groups = vscodeWindow.tabGroups as any;
+    const saved = { all: groups.all, close: groups.close, show: vscodeWindow.showTextDocument };
+    const claude = { label: "Claude Code", isActive: true, input: new TabInputWebview("mainThreadWebview-claudeVSCodePanel") };
+    const left = { label: "x", isActive: true, input: new (TabInputText as any)({ path: "/s/claude-tabs-return-shortly.txt" }) };
+    const closed: unknown[] = [];
+    const shown: unknown[] = [];
+    try {
+      groups.all = [{ viewColumn: 1, tabs: [claude], activeTab: claude }, { viewColumn: 2, tabs: [left], activeTab: left }];
+      groups.close = async (tabs: unknown[]) => (closed.push(...tabs), true);
+      (vscodeWindow as any).showTextDocument = async (_doc: unknown, opt: { viewColumn: number }) => void shown.push(opt.viewColumn);
+      lastCtx = mkCtx();
+      ext.activate(lastCtx);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(closed).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(closed).toEqual([left]);
+      await rec.reloadDeps.cover(true);
+      expect(shown).toEqual([1]);
+      rec.reloadDeps.uncover();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closed).toEqual([left, left]);
+      expect((await rec.reloadDeps.tabMemory()).loaded).toBe(1);
+    } finally {
+      Object.assign(groups, { all: saved.all, close: saved.close });
+      (vscodeWindow as any).showTextDocument = saved.show;
+      vi.useRealTimers();
+    }
   });
 
   it("names the account each session runs on: the recorded one, not the active login", async () => {

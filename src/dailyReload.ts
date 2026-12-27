@@ -4,9 +4,10 @@
  *
  * A window that holds many Claude Code tabs grows: after 17 hours one held
  * 10 GB in its renderer and extension host, 3 GB when fresh. A reload gives the
- * memory back, but it stops every Claude Code session in the window (each
- * `claude` process is a child of the extension host); they come back as their
- * tabs are shown. So it waits for a calm moment: the extension host has run
+ * memory back, as long as no Claude Code tab is in front while it happens
+ * (features/reloadCover.ts), but it stops every Claude Code session in the
+ * window (each `claude` process is a child of the extension host); they come
+ * back as their tabs are shown. So it waits for a calm moment: the extension host has run
  * dailyReloadAfterHours, none of this window's sessions has had work in flight
  * (a running turn or background agents) for 2 minutes, the monitor runs no tab
  * automation, and keyboard and mouse have
@@ -23,7 +24,7 @@
  */
 import * as vscode from "vscode";
 import { withTimeout } from "./remote";
-import { MEMORY_GAP_MS, type TabMemory } from "./tabMemory";
+import { MEMORY_GAP_MS, STALE_MS, type TabMemory } from "./tabMemory";
 
 export const TICK_MS = 60_000;
 export const QUIET_MS = 2 * 60_000; // no working session for this long
@@ -34,7 +35,8 @@ export const RELOAD_COMMAND = "workbench.action.reloadWindow";
 const HOUR_MS = 3_600_000;
 const FIRST_VALUE_MS = 5 * 60_000; // up this long, the memory a reload left behind is logged once
 const TURN_MS = 30 * 60_000; // how long a window with more tabs goes first: it may never be calm (one was due for 5 h before the crash of 2026-12-25)
-const MEMORY_READ_MS = 15_000; // longest wait for the memory: the hours rule goes on without it
+const MEMORY_READ_MS = 15_000; // longest wait for the memory: the hours rule goes on without it, and a later answer counts at the next check
+const COVER_WAIT_MS = 60_000; // longest wait for the text tab: each step took up to 16 s in a hidden remote window
 // 7 GB is 73 % of the 9.6 GB at which the process that draws the tabs died (2026-12-25).
 const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 7, turkish: false };
 const NOTICE_GB = 8.5; // 89 % of it: the user is told, in case no calm moment comes
@@ -173,6 +175,8 @@ export interface DailyReloadDeps {
   working(): Promise<number>; // this window's sessions in the panel's working group
   busy(): boolean; // a tab wake or a resume sweep runs
   tabMemory(): Promise<TabMemory>; // tabMemory.ts
+  cover(turkish: boolean): Promise<void>; // a text tab in front of the Claude Code tabs (features/reloadCover.ts)
+  uncover(): void; // it goes again: the window does not reload
 }
 
 /** DailyReloadDeps plus the editor and the clocks; activateDailyReload fills them in. */
@@ -188,6 +192,7 @@ export interface ReloaderDeps extends DailyReloadDeps {
 export class DailyReloader {
   private lastAction = "off"; // a decision is logged when its action changes, a young window's also when its memory state does
   private firstValueLogged = false;
+  private lastRead: { m: TabMemory; at: number } | undefined; // the newest answer about the memory
   private waitingSince: number | undefined; // when a window with more tabs first held this one back
   private quietSince: number | undefined; // when `working` was last seen go to 0
   private snoozedUntil = 0;
@@ -230,8 +235,12 @@ export class DailyReloader {
 
   /** The memory with its limit; read on every check, because the other windows need this one's note. */
   private async memory(limitGb: number): Promise<DecisionInput["memory"]> {
-    const none: TabMemory = { first: false };
-    const m = await withTimeout(() => this.deps.tabMemory(), MEMORY_READ_MS, none).catch(() => none);
+    const read = async (): Promise<void> => {
+      this.lastRead = { m: await this.deps.tabMemory(), at: this.deps.now() };
+    };
+    await withTimeout(read, MEMORY_READ_MS, undefined).catch(() => (this.lastRead = undefined));
+    // Two hidden remote windows had their answer 1 s after the wait ended, every minute for hours (2026-12-27).
+    const m: TabMemory = this.lastRead && this.deps.now() - this.lastRead.at < STALE_MS ? this.lastRead.m : { first: false };
     const up = this.deps.uptimeMs();
     if (!this.firstValueLogged && m.gb !== undefined && up >= FIRST_VALUE_MS) {
       this.firstValueLogged = true;
@@ -288,8 +297,10 @@ export class DailyReloader {
     );
     await new Promise<void>((resolve) => (this.countdownTimer = setTimeout(resolve, COUNTDOWN_MS)));
     if (this.disposed) return;
-    const again = await this.check();
-    if (again.action !== "reload" || this.disposed) return;
+    if ((await this.check()).action !== "reload" || this.disposed) return;
+    await this.cover();
+    const again = await this.check(); // the text tab may have taken a while
+    if (again.action !== "reload" || this.disposed) return this.deps.uncover();
     await this.reload(again.detail);
   }
 
@@ -318,6 +329,8 @@ export class DailyReloader {
       void Promise.resolve(this.deps.warn(this.texts().waiting(working))).catch(() => undefined);
     }
     if (working > 0 || this.deps.busy() || this.disposed) return;
+    await this.cover();
+    if ((await this.deps.working()) > 0 || this.deps.busy() || this.disposed) return this.deps.uncover(); // the next check tries again
     this.asked = false;
     await this.reload(`asked for, ${working} working`);
   }
@@ -326,11 +339,22 @@ export class DailyReloader {
     return TEXTS[this.deps.settings().turkish ? "tr" : "en"];
   }
 
+  /** The text tab in front of the Claude Code tabs; without it the window reloads all the same, only its memory may stay. */
+  private async cover(): Promise<void> {
+    const put = async (): Promise<string | undefined> => void (await this.deps.cover(this.deps.settings().turkish));
+    const missing = await withTimeout(put, COVER_WAIT_MS, `not there after ${COVER_WAIT_MS / 1000} s`).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+    if (missing) this.deps.log(`daily reload: no text tab in front, the memory may stay (${missing})`);
+  }
+
   private async reload(why: string): Promise<void> {
     this.deps.log(`daily reload: reloading window (${why})`);
-    await this.deps.reload();
-    // Still here: the reload did not happen (a dialog was cancelled, say). The next try is an hour away, not a minute.
-    this.snoozedUntil = this.deps.now() + SNOOZE_MS;
+    try {
+      await this.deps.reload();
+    } finally {
+      // Still here: the reload did not happen (a dialog was cancelled, say). The next try is an hour away, not a minute.
+      this.snoozedUntil = this.deps.now() + SNOOZE_MS;
+      this.countdownTimer = setTimeout(() => this.deps.uncover(), COUNTDOWN_MS); // not at once: the window may be on its way out
+    }
   }
 }
 

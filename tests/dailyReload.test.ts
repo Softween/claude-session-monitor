@@ -169,10 +169,12 @@ function harness() {
     memoryGb: 0,
     turkish: false,
     readMemory: async (): Promise<TabMemory> => OVER,
+    cover: async (): Promise<void> => undefined,
     memoryReads: 0,
   };
   const logs: string[] = [];
   const warnings: string[] = [];
+  const steps: string[] = [];
   let reloads = 0;
   const t0 = Date.now();
   const reloader = new DailyReloader({
@@ -191,12 +193,15 @@ function harness() {
       warnings.push([text, ...buttons.map((b) => `[${b}]`)].join(" "));
       return st.choice;
     },
+    cover: (turkish) => (steps.push(turkish ? "cover tr" : "cover"), st.cover()),
+    uncover: () => void steps.push("uncover"),
     reload: async () => {
+      steps.push("reload");
       reloads++;
     },
   });
   reloader.start();
-  return { st, logs, warnings, reloads: () => reloads, reloader };
+  return { st, logs, warnings, steps, reloads: () => reloads, reloader };
 }
 
 describe("DailyReloader", () => {
@@ -259,6 +264,42 @@ describe("DailyReloader", () => {
     await vi.advanceTimersByTimeAsync(0.5 * TICK_MS + COUNTDOWN_MS);
     expect(h.reloads()).toBe(1);
     h.reloader.dispose();
+  });
+
+  describe("the text tab in front of the Claude Code tabs", () => {
+    it("comes right before the reload and goes 20 s later if the window is still there", async () => {
+      const h = harness();
+      h.st.turkish = true;
+      await vi.advanceTimersByTimeAsync(3 * TICK_MS + COUNTDOWN_MS);
+      expect(h.steps).toEqual(["cover tr", "reload"]);
+      await vi.advanceTimersByTimeAsync(COUNTDOWN_MS);
+      expect(h.steps).toEqual(["cover tr", "reload", "uncover"]);
+      h.reloader.dispose();
+    });
+
+    it.each([
+      ["a session starts working", (st: ReturnType<typeof harness>["st"]) => (st.working = 1)],
+      ["the user comes back", (st: ReturnType<typeof harness>["st"]) => (st.idle = 0)],
+      ["a tab automation starts", (st: ReturnType<typeof harness>["st"]) => (st.busy = true)],
+    ])("%s while it opens: it goes again and the window stays", async (_name, set) => {
+      const h = harness();
+      h.st.cover = async () => void set(h.st);
+      await vi.advanceTimersByTimeAsync(3 * TICK_MS + COUNTDOWN_MS);
+      expect(h.steps).toEqual(["cover", "uncover"]);
+      h.reloader.dispose();
+    });
+
+    it.each([
+      ["fails", () => Promise.reject(new Error("no group")), 0, "no group"],
+      ["never comes", () => new Promise<void>(() => undefined), 60_000, "not there after 60 s"],
+    ])("%s: the window reloads all the same, and the log says so", async (_name, cover, wait, why) => {
+      const h = harness();
+      h.st.cover = cover;
+      await vi.advanceTimersByTimeAsync(3 * TICK_MS + COUNTDOWN_MS + wait);
+      expect(h.reloads()).toBe(1);
+      expect(h.logs).toContain(`daily reload: no text tab in front, the memory may stay (${why})`);
+      h.reloader.dispose();
+    });
   });
 
   it("logs a decision only when its action changes", async () => {
@@ -353,6 +394,23 @@ describe("DailyReloader", () => {
       await vi.advanceTimersByTimeAsync(14 * TICK_MS); // the rest of the 30 min, 2 quiet minutes, 20 s
       expect(h.reloads()).toBe(1);
       h.reloader.dispose();
+    });
+
+    it("a value that comes after the 15 s a check waits counts at the next check, until it is 3 minutes old", async () => {
+      const h = over();
+      h.st.readMemory = () => new Promise((resolve) => setTimeout(() => resolve(OVER), 16_000)); // two hidden remote windows, 2026-12-27
+      await vi.advanceTimersByTimeAsync(MEMORY_GAP_MS + 5 * MIN + COUNTDOWN_MS);
+      expect(h.reloads()).toBe(1);
+      expect(h.logs.filter((l) => l.includes("unreadable"))).toHaveLength(1); // the very first check
+      h.reloader.dispose();
+      const silent = over();
+      await vi.advanceTimersByTimeAsync(TICK_MS);
+      silent.st.readMemory = () => new Promise(() => undefined);
+      await vi.advanceTimersByTimeAsync(2 * TICK_MS);
+      expect(silent.logs.some((l) => l.includes("unreadable"))).toBe(false);
+      await vi.advanceTimersByTimeAsync(3 * TICK_MS);
+      expect(silent.logs.at(-1)).toContain("unreadable");
+      silent.reloader.dispose();
     });
 
     it("the hours rule reloads before those 4 h", async () => {
@@ -506,6 +564,18 @@ describe("DailyReloader", () => {
         h.reloader.dispose();
       });
 
+      it("the button: a session that starts while the text tab opens is not stopped, the next check tries again", async () => {
+        const h = near();
+        Object.assign(h.st, { working: 0, idle: 0, choice: "Reload window", cover: async () => void (h.st.working = 1) });
+        await vi.advanceTimersByTimeAsync(TICK_MS);
+        expect(h.steps).toEqual(["cover", "uncover"]);
+        h.st.cover = async () => undefined;
+        h.st.working = 0;
+        await vi.advanceTimersByTimeAsync(TICK_MS);
+        expect(h.steps).toEqual(["cover", "uncover", "cover", "reload"]);
+        h.reloader.dispose();
+      });
+
       it("a press while a check runs counts at the end of that check", async () => {
         const h = near();
         h.st.working = 0;
@@ -559,7 +629,7 @@ describe("activateDailyReload", () => {
 
   const start = () => {
     const ctx = { subscriptions: [] as { dispose(): void }[] };
-    activateDailyReload(ctx as any, { log: () => {}, idleMs: async () => 0, working: async () => 0, busy: () => false, tabMemory: async () => ({ first: false }) });
+    activateDailyReload(ctx as any, { log: () => {}, idleMs: async () => 0, working: async () => 0, busy: () => false, tabMemory: async () => ({ first: false }), cover: async () => void env.executed.push("cover"), uncover: () => {} });
     return ctx;
   };
 
@@ -580,10 +650,10 @@ describe("activateDailyReload", () => {
     expect(ctx.subscriptions).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(3 * TICK_MS + COUNTDOWN_MS);
     expect(env.warnings).toEqual([["Agent Session Monitor will reload this window in 20 s (daily reload, open 1.0 h).", NOT_NOW]]);
-    expect(env.executed).toEqual([RELOAD_COMMAND]);
+    expect(env.executed).toEqual(["cover", RELOAD_COMMAND]);
     for (const d of ctx.subscriptions) d.dispose();
     await vi.advanceTimersByTimeAsync(3 * H);
-    expect(env.executed).toEqual([RELOAD_COMMAND]);
+    expect(env.executed).toEqual(["cover", RELOAD_COMMAND]);
   });
 });
 

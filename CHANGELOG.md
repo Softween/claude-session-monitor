@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.63.6
+- **The calm reload gives the memory of the Claude Code tabs back.** VS Code shows the tab in front again right after a reload, often in the old process, which then keeps its memory: 653 MB before and 642 MB a minute after in a measurement with ten heavy pages. A text tab now stands in front for about half a minute, the old process ends, and the Claude Code tabs load into a new one (89 MB for the first page). The text tab says what happens and closes by itself, unless you wrote into it.
+- **The window that holds the memory reloads first.** Windows were compared by their running sessions, but a tab keeps its page, and its memory, after its session ended, so a window with few of them could reload in place of the one that mattered. Now every tab shown since the window started counts.
+- **A remote window no longer loses sight of the memory.** While it was hidden, the value could arrive just after the 15 seconds a check waits, every minute for hours, and was thrown away. It now counts at the next check.
+
 ## 2.63.5
 - **Codex takes far less of the processor.** Each window asked Codex every 5 seconds whether its hooks are still trusted, and Codex read all its hooks and plugins again each time: about 2 seconds of processor time per question, in every window. It is now asked every 5 minutes, and at once when you press refresh.
 

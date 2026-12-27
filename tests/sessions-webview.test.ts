@@ -5,7 +5,7 @@ import { join } from "node:path";
 import vm from "node:vm";
 
 function mount() {
-  const src = readFileSync(join(__dirname, "..", "src", "extension.ts"), "utf8");
+  const src = readFileSync(join(__dirname, "..", "src", "webview", "sessionsHtml.ts"), "utf8");
   const open = src.indexOf("<script", src.indexOf("Loading Claude and Codex sessions"));
   const script = src.slice(src.indexOf(">", open) + 1, src.indexOf("</script>", open));
   const handlers: Record<string, (ev: unknown) => void> = {};

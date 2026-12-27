@@ -133,8 +133,10 @@ describe("burn", () => {
   it("scans at most every 5 s, and only while Claude is on", async () => {
     const { features: { burn }, on, asked } = build();
     expect([burn.shares(), burn.hogId()]).toEqual([null, null]);
-    for (const now of [100, 105, 105.1]) await burn.refresh?.({ now });
-    expect(asked).toHaveLength(2);
+    for (const [now, scans] of [[100, 1], [105, 1], [105.1, 2]]) {
+      await burn.refresh?.({ now });
+      expect(asked).toHaveLength(scans);
+    }
     expect(burn.shares()).toEqual(new Map());
     on.claude = false;
     await burn.refresh?.({ now: 200 });

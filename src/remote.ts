@@ -403,7 +403,6 @@ async function freeMemoryMb(totalMb: number): Promise<number> {
 }
 
 type MachineReading = Pick<FleetMachine, "cpuPct" | "memFreeMb" | "memTotalMb">;
-let machineCache: { at: number; value: MachineReading } | null = null;
 
 async function measureMachine(): Promise<MachineReading> {
   const cpus = Math.max(1, os.cpus().length);
@@ -416,19 +415,23 @@ async function measureMachine(): Promise<MachineReading> {
 }
 
 /**
- * Host-wide sample: 1-min load average as CPU %, free / total memory. The bridge asks on every
+ * Host-wide samples: 1-min load average as CPU %, free / total memory. The bridge asks on every
  * panel poll (~1.5 s), so a reading is reused for MACHINE_SAMPLE_MS (taken again if the clock
  * moved back); `pressure` and `sessions` always pass through. `now` / `measure`: test seams.
  */
-export async function sampleMachine(
-  pressure: string | null,
-  sessions: number,
-  now = Date.now(),
-  measure: () => MachineReading | Promise<MachineReading> = measureMachine,
-): Promise<FleetMachine> {
-  let c = machineCache;
-  if (!c || now < c.at || now - c.at >= MACHINE_SAMPLE_MS) c = machineCache = { at: now, value: await measure() };
-  return { ...c.value, pressure, sessions };
+export class MachineSampler {
+  private last: { at: number; value: MachineReading } | null = null;
+
+  async sample(
+    pressure: string | null,
+    sessions: number,
+    now = Date.now(),
+    measure: () => MachineReading | Promise<MachineReading> = measureMachine,
+  ): Promise<FleetMachine> {
+    let c = this.last;
+    if (!c || now < c.at || now - c.at >= MACHINE_SAMPLE_MS) c = this.last = { at: now, value: await measure() };
+    return { ...c.value, pressure, sessions };
+  }
 }
 
 /** Every command type the bridge runs (the remote command dispatcher in extension.ts). */

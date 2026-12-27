@@ -6,7 +6,7 @@ import * as vscode from "vscode";
 import { CLAUDE_CODE_ID, type AutomationGate } from "../automationGate";
 import { MONITOR_DIR } from "../core";
 import { NO_TAB_MESSAGE, findSessionTab, focusTab, isClaudePanelTab, matchCandidates, windowFocused } from "../kernel/editorTabs";
-import { findSessionTerminal } from "../kernel/sessionTerminals";
+import type { SessionTerminals } from "../kernel/sessionTerminals";
 import { nothingTyped, type TypeResult } from "../keystrokeTyping";
 import type { SessionView } from "../providers/types";
 import { TYPED_REASON, remoteFlag, type FleetCommand, type PathAttempt } from "../remoteBridge";
@@ -17,6 +17,7 @@ import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids } from "../
 import type { remoteFolders } from "./remoteFolders";
 
 export interface RemoteTypingDeps {
+  terminals: SessionTerminals;
   gate(): Pick<AutomationGate, "blocker" | "signal">;
   sweeping(): boolean; // a typing sweep is running
   disposed(): boolean;
@@ -151,7 +152,7 @@ export function remoteTyping(deps: RemoteTypingDeps, folders: ReturnType<typeof 
     }
     let term: vscode.Terminal | undefined;
     try {
-      term = await findSessionTerminal(v, matchCandidates(v), deps.rivalLabels(v));
+      term = await deps.terminals.find(v, matchCandidates(v), deps.rivalLabels(v));
     } catch (e) {
       return { ok: false, skip: true, reason: "terminal lookup failed", detail: String(e) };
     }

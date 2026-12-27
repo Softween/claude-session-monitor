@@ -10,7 +10,7 @@ import { sweepCovers } from "../autoResume";
 import { MONITOR_DIR, pidAlive } from "../core";
 import { NO_TAB_MESSAGE } from "../kernel/editorTabs";
 import type { Kernel } from "../kernel/features";
-import { resumeTerminals, verifyKillTarget } from "../kernel/sessionTerminals";
+import type { SessionTerminals } from "../kernel/sessionTerminals";
 import { sendToSession } from "../peerSend";
 import { cockpitSendRefusal } from "../providers/cockpit";
 import type { SessionView } from "../providers/types";
@@ -24,6 +24,7 @@ import type { remoteTyping } from "./remoteTyping";
 
 export interface RemoteCommandDeps {
   rows(): readonly SessionView[]; // this Mac's sessions
+  terminals: SessionTerminals;
   claudeBinary(): Promise<string | undefined>; // the claude executable's absolute path
   resumeInBackground(v: SessionView): void; // opens the session's resume terminal without showing it
   refresh(): void;
@@ -83,14 +84,14 @@ export function remoteCommands(
       case "kill": {
         const v = find();
         // No hook pid: the live terminal this window resumed the session in runs claude itself.
-        const term = v && !v.pid && v.provider === "claude" ? resumeTerminals.liveTerminalFor(v.sessionId) : undefined;
+        const term = v && !v.pid && v.provider === "claude" ? deps.terminals.resumed.liveTerminalFor(v.sessionId) : undefined;
         const pid = term
           ? await Promise.resolve(term.processId).then(undefined, () => undefined)
           : v?.capabilities.kill
             ? v.pid
             : undefined;
         if (!v || !pid) return { ok: false, message: "no process id known for this session" };
-        if (!(await verifyKillTarget(v, pid))) return { ok: false, message: "the recorded process has exited or no longer matches" };
+        if (!(await deps.terminals.verifyKillTarget(v, pid))) return { ok: false, message: "the recorded process has exited or no longer matches" };
         if (signal.aborted) return { ok: false, message: TIMED_OUT };
         try {
           process.kill(pid, "SIGTERM");
@@ -120,7 +121,7 @@ export function remoteCommands(
           allowed: () => folders.allowed(true),
           claudeBinary: deps.claudeBinary,
           open: (spec) => vscode.window.createTerminal(spec),
-          register: (id, term) => resumeTerminals.register(id, term),
+          register: (id, term) => deps.terminals.resumed.register(id, term),
           monitorDir: MONITOR_DIR,
           sleep,
         });

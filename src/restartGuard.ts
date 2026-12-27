@@ -25,6 +25,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
+import type { Commands } from "./kernel/router";
 import { GuardSession, QUICK_END_MS, QUICK_ENDS_MAX } from "./restartGuardSession";
 
 export const GUARD_VIEW_TYPE = "claudeSessionMonitor.restartGuard";
@@ -128,6 +129,7 @@ export interface RestartGuardState {
 /** What the guard needs from extension.ts. */
 export interface GuardDeps {
   log(msg: string): void;
+  register(commands: Commands): void;
   focusGroup(group: vscode.TabGroup): Thenable<unknown>; // focuses `group` by its on-screen slot (tabFocus.ts)
   idleMs(): Promise<number | undefined>; // since the last keyboard or mouse input; undefined: unreadable
 }
@@ -315,11 +317,9 @@ export function activateRestartGuard(ctx: vscode.ExtensionContext, deps: GuardDe
     reopenPending = false;
     run("open", () => ensureGuard(provider, fileUri, deps));
   };
+  deps.register({ [OPEN_GUARD_COMMAND]: () => run("open", () => openGuard(findGuardTab(vscode.window.tabGroups.all), fileUri, false)) });
   ctx.subscriptions.push(
     vscode.window.registerCustomEditorProvider(GUARD_VIEW_TYPE, provider, { supportsMultipleEditorsPerDocument: false }),
-    vscode.commands.registerCommand(OPEN_GUARD_COMMAND, () =>
-      run("open", () => openGuard(findGuardTab(vscode.window.tabGroups.all), fileUri, false)),
-    ),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (![SETTING, STYLE_SETTING].some((k) => e.affectsConfiguration(`claudeSessionMonitor.${k}`))) return;
       style.reset();

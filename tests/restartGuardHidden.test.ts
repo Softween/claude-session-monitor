@@ -228,6 +228,7 @@ function activate(style: "tab" | "hidden" = "hidden") {
   const ctx: any = { subscriptions: [], globalStorageUri: { fsPath: tmpDir() } };
   return activateRestartGuard(ctx, {
     log: (m) => env.calls.push(`log ${m}`),
+    register: () => {},
     focusGroup: async () => undefined,
     idleMs: async () => 60_000,
   });

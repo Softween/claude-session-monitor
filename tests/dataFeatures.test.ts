@@ -15,9 +15,11 @@ vi.mock("os", async (orig) => {
   const real = await orig<typeof import("os")>();
   return { ...real, homedir: () => real.tmpdir() + "/csm-data-features-test-home" };
 });
+vi.mock("child_process", async (orig) => ({ ...(await orig<typeof import("child_process")>()), execFile: () => {} })); // no osascript
 vi.mock("vscode", () => ({
   window: {
     showWarningMessage: (text: string) => (rec.asks.push(text), rec.answer(text)),
+    showErrorMessage: (text: string) => (rec.asks.push(text), rec.answer(text)),
     showInformationMessage: async (text: string) => void rec.notes.push(text),
     setStatusBarMessage: (text: string) => void rec.notes.push(text),
   },
@@ -44,6 +46,7 @@ import { BurnTracker } from "../src/burnTracker";
 import type { AccountsFile } from "../src/core";
 import { burnFeature } from "../src/features/burn";
 import { codexFeature } from "../src/features/codex";
+import { notificationsFeature } from "../src/features/notifications";
 import { resetsFeature } from "../src/features/resets";
 import { FEATURES, featureStatuses } from "../src/health";
 import { FeatureRegistry, type Kernel, type SwitchableFeature } from "../src/kernel/features";
@@ -62,6 +65,8 @@ function build() {
   const settings = new Map<string, unknown>();
   const stored = new Map<string, unknown>(); // globalState
   const rows: SessionView[] = [];
+  const load = new Map<string, { cpu: number; rssMb: number }>(); // each session's processes
+  const stages = stageGuard(() => {});
   const asked: string[] = []; // what the features asked extension.ts to do
   const kernel = {
     ctx: { globalState: { get: (key: string, fallback: unknown) => stored.get(key) ?? fallback, update: async (key: string, value: unknown) => void stored.set(key, value) } },
@@ -80,9 +85,10 @@ function build() {
       save: (file, text) => fs.writeFileSync(file, text),
       changed: () => void asked.push("resets changed"),
     }),
+    notifications: notificationsFeature(kernel, { stages, resources: (v) => load.get(v.key), openTranscript: () => {} }),
     codex: codexFeature(kernel, { workspaceOnly: () => false, changed: () => void asked.push("codex changed") }),
   };
-  return { on, settings, stored, rows, asked, features };
+  return { on, settings, stored, rows, load, stages, asked, features };
 }
 
 /** Refreshes one feature as extension.ts does and returns its status in the health file. */
@@ -317,5 +323,74 @@ describe("resets", () => {
     expect([resets.enabled(), resets.usageRequest("t").url.includes("cedar_ember"), fs.existsSync(file)]).toEqual([false, false, false]);
     on.claude = false;
     expect(resets.enabled()).toBe(false);
+  });
+});
+
+describe("notifications", () => {
+  const gauge = (pct: number) => [{ key: "session", label: "Session (5h)", pct, resetMs: null }];
+  const GROUPS = { limited: ["limited", ""], busy: ["working", ""], waiting: ["attention", "waiting for you"], done: ["attention", ""] } as const; // bucket and sub
+  const row = (key: string, group: keyof typeof GROUPS, over: object = {}) => {
+    const [bucket, sub] = GROUPS[group];
+    return { key, provider: "claude", sessionId: key, title: key, sub, bucket, lastActivityMs: Date.now(), ...over } as unknown as SessionView;
+  };
+  const toasts = () => [...rec.asks, ...rec.notes];
+
+  it("stay silent about what the first refresh finds, then tell each change once", () => {
+    const { features: { notifications } } = build();
+    void notifications.refresh?.({ now: 1, allViews: [row("a", "waiting"), row("b", "limited")] });
+    expect(toasts()).toEqual([]);
+    for (const now of [2, 3]) void notifications.refresh?.({ now, allViews: [row("a", "limited"), row("b", "waiting"), row("late", "waiting")] });
+    expect(toasts()).toEqual([expect.stringContaining('limited: "a"'), expect.stringContaining('waiting: "b"')]);
+  });
+
+  it("call a session stuck once it goes silent, not when it was found that way or while its processes work", () => {
+    const { features: { notifications }, load } = build();
+    const old = { lastActivityMs: Date.now() - 6 * 60_000 };
+    const views = (over: object) => [row("found", "busy", old), row("busy", "busy", over), row("silent", "busy", over)];
+    load.set("busy", { cpu: 50, rssMb: 100 });
+    void notifications.refresh?.({ now: 1, allViews: views({}) });
+    for (const now of [2, 3]) void notifications.refresh?.({ now, allViews: views(old) });
+    expect(toasts()).toEqual([expect.stringContaining("Possibly stuck: silent")]);
+  });
+
+  it("name the idle sessions that hold memory at most once an hour", () => {
+    const { features: { notifications }, load } = build();
+    const views = ["a", "b"].map((key) => row(key, "done", { lastActivityMs: 0 }));
+    for (const v of views) load.set(v.key, { cpu: 0, rssMb: 1500 });
+    for (const now of [10_000, 13_600, 13_601]) void notifications.refresh?.({ now, allViews: views });
+    expect(rec.notes).toHaveLength(2);
+    expect(rec.notes[0]).toContain("2 idle session(s)");
+  });
+
+  it("warn once per gauge over the threshold, and again only after it fell 5% below", () => {
+    const { features: { notifications }, settings } = build();
+    for (const pct of [84, 85, 90, 81, 90, 79, 85]) notifications.usage(gauge(pct));
+    expect(rec.asks).toEqual(["⚠️ Claude usage: Session (5h) at 85%", "⚠️ Claude usage: Session (5h) at 85%"]);
+    settings.set("usageWarnPercent", 0);
+    notifications.usage(gauge(100));
+    expect(rec.asks).toHaveLength(2);
+  });
+
+  it("one alert that throws leaves the others running and puts notifications in error in the health file", async () => {
+    const { features: { notifications }, load, stages } = build();
+    void notifications.refresh?.({ now: 1, allViews: [row("a", "busy"), row("b", "waiting")] });
+    vi.spyOn(load, "get").mockImplementation(() => {
+      throw new Error("no sample");
+    });
+    void notifications.refresh?.({ now: 2, allViews: [row("a", "busy"), row("b", "limited")] });
+    expect(toasts()).toEqual([expect.stringContaining('limited: "b"')]);
+    expect(featureStatuses({ notifications: true, sessions: true }, stages.lastFailures(), Date.now())).toMatchObject({ notifications: "error", sessions: "ok" });
+  });
+
+  it("are off once every alert's own setting is off", () => {
+    const { features: { notifications }, settings } = build();
+    const off = { notifyOnWaiting: false, notifyOnLimited: false, stuckAlertMinutes: 0, idleRamWarnMb: 0, usageWarnPercent: 0 };
+    for (const [key, value] of Object.entries(off)) {
+      expect(notifications.enabled()).toBe(true);
+      settings.set(key, value);
+    }
+    expect(notifications.enabled()).toBe(false);
+    settings.set("notifyOnClosed", true);
+    expect(notifications.enabled()).toBe(true);
   });
 });

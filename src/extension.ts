@@ -30,6 +30,7 @@ import { stageGuard } from "./safeStage";
 import { burnFeature } from "./features/burn";
 import { codexFeature, type CodexAccountsCtx } from "./features/codex";
 import { continuityFeature } from "./features/continuity";
+import { notificationsFeature } from "./features/notifications";
 import { remoteFeature } from "./features/remote";
 import { resetsFeature } from "./features/resets";
 import { restartGuardFeature } from "./features/restartGuard";
@@ -121,7 +122,6 @@ import {
   parseResetToEpoch,
   formatReset,
   scanTokenUsage,
-  humanizeAge,
   readOfficialSnapshot,
   writeOfficialSnapshot,
   officialUsageFileFor,
@@ -1174,9 +1174,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   const collector = new SessionCollector();
   const cockpitState = new CockpitStateReader({ file: cockpitStateFile(), log: (line) => log(line, "cockpit") }); // inert without its file
-  const lastSeen = new Map<string, GroupKey>();
-  const lastClosing = new Map<string, NonNullable<SessionView["closing"]>>(); // each session's newest observed closing line (notifyOnClosed)
-  const stuckNotified = new Set<string>();
   let recentCache: RecentTranscript[] = [];
   let lastViews: SessionView[] = [];
   let lastAllViews: SessionView[] = []; // this Mac's sessions: everything that acts on a session reads these
@@ -1214,7 +1211,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const s = readOfficialSnapshot(officialUsageFileFor(a.id));
     if (s?.gauges.length && s.ts) usageByAccount.set(a.id, { usage: { gauges: s.gauges, ts: s.ts }, stale: !!s.tokenStale });
   }
-  let firstPaintDone = false;
   let needsYouOnly = false;
   let workspaceOnlyOverride: boolean | undefined;
   const workspaceOnly = (): boolean => workspaceOnlyOverride ?? cfg().get<boolean>("workspaceOnly", false);
@@ -1262,7 +1258,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let autoResumeAt = 0;
   // fireAt of the reset whose sweep started: that reset is not scheduled again.
   let autoResumeDoneAt = 0;
-  let lastIdleRamWarn = 0;
   let focusCursor = "";
 
   // Auto-resume: when sessions are limited, schedule one staggered resume sweep of
@@ -1313,31 +1308,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       vscode.window.showInformationMessage("Claude Sessions: limit reset — starting auto resume sweep.");
       startResumeSweep(queue, "autoResume");
     }, delay);
-  }
-
-  // Notify once when a gauge crosses the warn threshold, then re-arm only after
-  // it drops 5% below it (hysteresis). Dedup is keyed on the gauge key ALONE:
-  // g.resetMs drifts by a few hundred ms every poll, so keying the dedup on it
-  // meant the guard never matched and the extension re-notified on every poll.
-  const usageWarnedWindow = new Map<string, number>();
-  function checkUsageWarn(u: OfficialUsage): void {
-    const warnPct = cfg().get<number>("usageWarnPercent", 85);
-    if (warnPct <= 0) return;
-    for (const g of u.gauges) {
-      const windowId = g.resetMs ?? 0;
-      if (g.pct >= warnPct) {
-        if (usageWarnedWindow.has(g.key)) continue;
-        usageWarnedWindow.set(g.key, windowId);
-        const left = g.resetMs ? ` · resets in ${humanizeAge(Math.max(0, (g.resetMs - Date.now()) / 1000))}` : "";
-        const msg = `${g.label} at ${Math.round(g.pct)}%${left}`;
-        vscode.window.showWarningMessage(`⚠️ Claude usage: ${msg}`, "Show").then((ch) => {
-          if (ch === "Show") vscode.commands.executeCommand("claudeSessionMonitor.focus");
-        });
-        nativeNotify(cfg(), "Claude: usage high", msg);
-      } else if (g.pct < warnPct - 5) {
-        usageWarnedWindow.delete(g.key); // dropped 5% below threshold -> re-arm one notification
-      }
-    }
   }
 
   const stopResume = (msg?: string) => {
@@ -1445,7 +1415,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           sd_reset: g7?.resetMs ?? null,
           ts: nowSec,
         });
-        checkUsageWarn(r.usage);
+        notifications.usage(r.usage.gauges);
         maybeAutoRotate();
       } else if (r.status === 429) {
         const next = after429(cur, nowSec, r.retryAfterSec, ACTIVE_429_CAP_SEC);
@@ -2599,42 +2569,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
     features.refresh({ now, views, shown, allViews, shared });
 
-    // Idle RAM advisory: waiting/your-turn sessions silent >1h holding real memory.
-    const idleThr = c.get<number>("idleRamWarnMb", 2000);
-    if (idleThr > 0 && now - lastIdleRamWarn > 3600) {
-      let rss = 0;
-      let cnt = 0;
-      for (const v of allViews) {
-        const g = groupOf(v);
-        if ((g === "done" || g === "waiting") && now - v.lastActivityMs / 1000 > 3600) {
-          const r = freshRes(v, resourceCache);
-          if (r) {
-            rss += r.rssMb;
-            cnt++;
-          }
-        }
-      }
-      if (cnt >= 2 && rss >= idleThr) {
-        lastIdleRamWarn = now;
-        vscode.window
-          .showInformationMessage(
-            `Agent Sessions: ${cnt} idle session(s) holding ${fmtMb(rss)} RAM — consider closing finished tabs.`,
-            "Show",
-          )
-          .then((ch) => {
-            if (ch === "Show") vscode.commands.executeCommand("claudeSessionMonitor.focus");
-          });
-      }
-    }
-
-    // Run on the first snapshot as well: checkStuck silently seeds sessions
-    // that were already stale before monitoring began. This also covers a
-    // provider whose first asynchronous snapshot arrives after first paint.
-    stages.safe("stuck check", () => checkStuck(allViews, stuckNotified, c, resourceCache, lastSeen));
-    stages.safe("transitions", () => detectTransitions(allViews, lastSeen, firstPaintDone, c));
-    stages.safe("transitions", () => detectClosed(allViews, lastClosing, firstPaintDone, c));
-    firstPaintDone = true;
-
     if (now - lastResourceSample > Math.max(1000, c.get<number>("resourceSampleMs", 8000)) / 1000) {
       lastResourceSample = now;
       const pids = allViews.map((v) => v.pid).filter((p): p is number => !!p);
@@ -3510,6 +3444,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     claudeTabs: () => vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.filter(isClaudePanelTab).length, 0),
   });
   if (allowed("crashReload")) features.register({ name: "crash reload", start: startCrashReload }).start();
+  const notifications = notificationsFeature(kernel, { stages, resources: (v) => freshRes(v, resourceCache), openTranscript });
+  features.register(notifications); // last in the refresh order
   // The commands of a feature observer mode keeps off say so instead of "command not found".
   for (const { command, feature } of observer.offCommands()) {
     ctx.subscriptions.push(vscode.commands.registerCommand(command, () => observer.actionAllowed(feature)));
@@ -3541,6 +3477,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       wake: wake.enabled(),
       restartGuard: restartGuard.enabled(),
       dailyReload: allowed("dailyReload") && config.dailyReload(),
+      notifications: notifications.enabled(),
     }),
     failures: () => stages.lastFailures(),
     refresh: refreshMs,
@@ -3786,140 +3723,6 @@ function buildSessionsPayload(
     health,
     emptyMessage,
   };
-}
-
-// ---------------------------------------------------------------------------
-// Notifications
-// ---------------------------------------------------------------------------
-
-function detectTransitions(
-  views: SessionView[],
-  lastSeen: Map<string, GroupKey>,
-  firstPaintDone: boolean,
-  c: vscode.WorkspaceConfiguration,
-): void {
-  const notifyWaiting = c.get<boolean>("notifyOnWaiting", true);
-  const notifyLimited = c.get<boolean>("notifyOnLimited", true);
-  const notifyDone = c.get<boolean>("notifyOnDone", false);
-
-  const present = new Set<string>();
-  for (const v of views) {
-    present.add(v.key);
-    const g = groupOf(v);
-    const prev = lastSeen.get(v.key);
-    lastSeen.set(v.key, g);
-
-    // A provider may deliver its first snapshot after the panel's first paint.
-    // Seed that row silently: only a transition from a state we have actually
-    // observed should notify.
-    if (!firstPaintDone || prev === undefined) continue;
-    if (prev === g) continue;
-
-    if (g === "limited" && notifyLimited) {
-      const reset = v.resetText ? ` (reset ${v.resetText})` : "";
-      toast("error", `🔴 ${providerLabel(v.provider)} limited: "${truncate(v.title, 48)}" · ${v.sub}${reset}`, v);
-      nativeNotify(c, `${providerLabel(v.provider)}: limited`, `${truncate(v.title, 48)} · ${v.sub}${reset}`);
-    } else if (g === "waiting" && notifyWaiting) {
-      const msg = v.notifMessage ? ` · ${truncate(v.notifMessage, 60)}` : "";
-      toast("warn", `🟡 ${providerLabel(v.provider)} waiting: "${truncate(v.title, 48)}"${msg}`, v);
-      nativeNotify(c, `${providerLabel(v.provider)}: waiting for you`, `${truncate(v.title, 48)}${msg}`);
-    } else if (g === "done" && notifyDone) {
-      toast("info", `🔵 ${providerLabel(v.provider)} — your turn: "${truncate(v.title, 48)}"`, v);
-    }
-  }
-  for (const id of [...lastSeen.keys()]) if (!present.has(id)) lastSeen.delete(id);
-}
-
-/**
- * notifyOnClosed: one native notification when a session whose newest observed
- * closing line was ⏳ is now seen with ✅ (finished) or 🟡 (waits for you). Only
- * transitions observed while the extension runs count; a working turn in between
- * keeps the ⏳ it was last seen with.
- */
-function detectClosed(
-  views: SessionView[],
-  lastClosing: Map<string, NonNullable<SessionView["closing"]>>,
-  firstPaintDone: boolean,
-  c: vscode.WorkspaceConfiguration,
-): void {
-  const notify = c.get<boolean>("notifyOnClosed", false);
-  const present = new Set<string>();
-  for (const v of views) {
-    present.add(v.key);
-    if (!v.closing) continue;
-    const prev = lastClosing.get(v.key);
-    lastClosing.set(v.key, v.closing);
-    if (!notify || !firstPaintDone || prev?.kind !== "pending") continue;
-    if (v.closing.kind === "done") nativeNotify(c, `✅ ${truncate(v.title, 48)}: finished`, v.closing.text);
-    else if (v.closing.kind === "blocked") nativeNotify(c, `🟡 ${truncate(v.title, 48)}: waits for you`, v.closing.text);
-  }
-  for (const id of [...lastClosing.keys()]) if (!present.has(id)) lastClosing.delete(id);
-}
-
-function checkStuck(
-  views: SessionView[],
-  stuckNotified: Set<string>,
-  c: vscode.WorkspaceConfiguration,
-  cache: Map<number, ResStat>,
-  seenBefore: ReadonlyMap<string, GroupKey>,
-): void {
-  const mins = c.get<number>("stuckAlertMinutes", 5);
-  if (mins <= 0) return;
-  const now = Date.now() / 1000;
-  const present = new Set<string>();
-  for (const v of views) {
-    present.add(v.key);
-    if (groupOf(v) === "working") {
-      // A silent transcript with real CPU load means "still computing", not stuck.
-      const r = freshRes(v, cache);
-      const cpuBusy = !!r && r.cpu >= 5;
-      const age = v.lastActivityMs ? now - v.lastActivityMs / 1000 : 0;
-      if (age > mins * 60 && !cpuBusy) {
-        // When a provider's first asynchronous snapshot is already stale,
-        // remember it without producing a startup alert. Once it becomes
-        // active/non-working the sentinel is cleared, so a later real crossing
-        // of the threshold can still notify.
-        if (!seenBefore.has(v.key)) {
-          stuckNotified.add(v.key);
-          continue;
-        }
-        if (!stuckNotified.has(v.key)) {
-          stuckNotified.add(v.key);
-          const msg = `${truncate(v.title, 48)} · ${Math.round(age / 60)}m silent`;
-          vscode.window.showWarningMessage(`⚠️ Possibly stuck: ${msg}`, "Show").then((ch) => {
-            if (ch === "Show") vscode.commands.executeCommand("claudeSessionMonitor.focus");
-          });
-          nativeNotify(c, `${providerLabel(v.provider)}: possibly stuck`, msg);
-        }
-      } else {
-        stuckNotified.delete(v.key);
-      }
-    } else {
-      stuckNotified.delete(v.key);
-    }
-  }
-  for (const id of [...stuckNotified]) if (!present.has(id)) stuckNotified.delete(id);
-}
-
-function toast(level: "error" | "warn" | "info", message: string, v: SessionView): void {
-  const fn =
-    level === "error"
-      ? vscode.window.showErrorMessage
-      : level === "warn"
-        ? vscode.window.showWarningMessage
-        : vscode.window.showInformationMessage;
-  fn(message, "Show", "Transcript").then((choice) => {
-    if (choice === "Show") vscode.commands.executeCommand("claudeSessionMonitor.focus");
-    else if (choice === "Transcript") openTranscript(v);
-  });
-}
-
-function nativeNotify(c: vscode.WorkspaceConfiguration, title: string, message: string): void {
-  if (!c.get<boolean>("nativeNotifications", true)) return;
-  if (process.platform !== "darwin") return;
-  const esc = (s: string) => s.replace(/["\\]/g, " ").replace(/[\r\n]+/g, " ").slice(0, 200);
-  const script = `display notification "${esc(message)}" with title "${esc(title)}" sound name "Glass"`;
-  execFile("osascript", ["-e", script], { timeout: 4000 }, () => {});
 }
 
 // ---------------------------------------------------------------------------

@@ -40,7 +40,7 @@ export interface FeatureStages {
 
 /** The stage names extension.ts gives the stage guard, by feature. */
 export const FEATURES: Readonly<Record<string, FeatureStages>> = {
-  sessions: { stages: ["refresh", "collect", "session drops", "sessions", "stuck check", "transitions", "sampling"] },
+  sessions: { stages: ["refresh", "collect", "session drops", "sessions", "sampling"] },
   limits: { stages: ["limits"] },
   codex: { stages: ["codex"] },
   burn: { start: "burn start", stages: ["burn"] },
@@ -51,6 +51,7 @@ export const FEATURES: Readonly<Record<string, FeatureStages>> = {
   wake: { start: "tab wake start", stages: ["tab wake"] },
   restartGuard: { start: "restart guard start", stages: [] },
   dailyReload: { start: "daily reload start", stages: [] },
+  notifications: { stages: ["notifications"] },
 };
 
 /**

@@ -58,7 +58,7 @@ export function notificationsFeature(kernel: Kernel, deps: NotificationsFeatureD
   function nativeNotify(title: string, message: string): void {
     if (!cfg().get<boolean>("nativeNotifications", true)) return;
     if (process.platform !== "darwin") return;
-    const esc = (s: string) => s.replace(/["\\]/g, " ").replace(/[\r\n]+/g, " ").slice(0, 200);
+    const esc = (s: string) => s.replace(/["\\\0]/g, " ").replace(/[\r\n]+/g, " ").slice(0, 200);
     const script = `display notification "${esc(message)}" with title "${esc(title)}" sound name "Glass"`;
     execFile("osascript", ["-e", script], { timeout: 4000 }, () => {});
   }

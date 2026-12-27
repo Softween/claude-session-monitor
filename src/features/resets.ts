@@ -41,6 +41,8 @@ import {
 import { switchInstalled } from "../switchPanel";
 
 const LOAD_EVERY_SEC = 30;
+/** globalState: "<accountId>|<grantId>" -> request_id of a claim without an answer yet, so that a reload or another window repeats it instead of spending a second reset. */
+const UNRESOLVED_KEY = "csm.resets.unresolvedClaims";
 
 /** What the section needs of a usage card. */
 interface ResetsCard {
@@ -74,14 +76,15 @@ export interface ResetsFeature extends SwitchableFeature<{ now: number }> {
 
 export function resetsFeature(kernel: Kernel, deps: ResetsFeatureDeps): ResetsFeature {
   const { log } = kernel;
+  const { globalState } = kernel.ctx;
   const byAccount = new Map<string, ResetsEntry>();
   const logged = new Map<string, string>(); // accountId -> last logged summary (a debug line only when it changes)
-  const requestIds = new Map<string, string>(); // "<accountId>|<grantId>" -> request_id of a claim that came back unresolved
   let claiming = false;
   let done: { at: number } | null = null; // the last finished Use click (at = its click time)
   let cliUaCache: { at: number; ua: string | null } | undefined;
   let lastLoad = 0;
   const enabled = (): boolean => kernel.config.claudeEnabled() && switchInstalled();
+  const unresolved = (): Record<string, string> => globalState.get<Record<string, string>>(UNRESOLVED_KEY, {});
   const emailOf = (id: string | null | undefined): string | undefined => deps.accounts().accounts.find((a) => a.id === id)?.email;
 
   /** The Claude Code CLI's User-Agent, looked up at most once a minute; null when the CLI is not installed. */
@@ -146,8 +149,9 @@ export function resetsFeature(kernel: Kernel, deps: ResetsFeatureDeps): ResetsFe
       return;
     }
     const slot = `${id}|${grant.id}`;
-    const retry = requestIds.get(slot);
+    const retry = unresolved()[slot];
     const requestId = retry ?? randomUUID();
+    if (!retry) await globalState.update(UNRESOLVED_KEY, { ...unresolved(), [slot]: requestId }); // before it is sent
     log(`resets: claim ${email} ${grant.id}${retry ? " (same request id as the unresolved try)" : ""}`);
     const out = await claimReset(creds.token, creds.orgUuid, grant.id, requestId, ua, (url, init) => fetch(url, init));
     const result = out.ok
@@ -157,9 +161,9 @@ export function resetsFeature(kernel: Kernel, deps: ResetsFeatureDeps): ResetsFe
         : `${out.kind}${out.httpStatus ? ` (HTTP ${out.httpStatus})` : ""}`;
     log(`resets: claim ${email} ${grant.id} -> ${result}`);
     const sent = out.ok || out.kind !== "invalid";
-    if (sent) {
-      if (claimUnresolved(out)) requestIds.set(slot, requestId);
-      else requestIds.delete(slot);
+    if (sent && !claimUnresolved(out)) {
+      const { [slot]: _answered, ...others } = unresolved();
+      void globalState.update(UNRESOLVED_KEY, others).then(undefined, (e: unknown) => log("resets: could not forget the answered claim: " + String(e)));
     }
     if (!out.ok || out.reply.result !== "reset") {
       void vscode.window.showWarningMessage(describeClaim(out, label, email, Date.now()));

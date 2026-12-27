@@ -4,18 +4,19 @@ import * as path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const rec = vi.hoisted(() => ({
-  codex: [] as Array<{ home?: string; disposed: boolean; answer(snapshot: unknown): void; fail(error: Error): void }>, // the app-server clients, oldest first
+  codex: [] as Array<{ executable: string; home?: string; disposed: boolean; answer(snapshot: unknown): void; fail(error: Error): void }>, // the app-server clients, oldest first
   asks: [] as string[], // the warnings and modals shown
   answer: (async () => undefined) as (text: string) => Promise<string | undefined>, // what the user picks in them
   notes: [] as string[], // information and status bar messages
   commands: [] as string[],
+  scripts: [] as string[], // what osascript would run
 }));
 
 vi.mock("os", async (orig) => {
   const real = await orig<typeof import("os")>();
   return { ...real, homedir: () => real.tmpdir() + "/csm-data-features-test-home" };
 });
-vi.mock("child_process", async (orig) => ({ ...(await orig<typeof import("child_process")>()), execFile: () => {} })); // no osascript
+vi.mock("child_process", async (orig) => ({ ...(await orig<typeof import("child_process")>()), execFile: (_file: string, args: string[]) => void rec.scripts.push(args.at(-1)!) })); // no osascript
 vi.mock("vscode", () => ({
   window: {
     showWarningMessage: (text: string) => (rec.asks.push(text), rec.answer(text)),
@@ -31,7 +32,7 @@ vi.mock("../src/providers/codex", async (orig) => ({
     disposed = false;
     answer!: (snapshot: unknown) => void;
     fail!: (error: Error) => void;
-    constructor(_executable: string, _timeoutMs?: number, readonly home?: string) {
+    constructor(readonly executable: string, _timeoutMs?: number, readonly home?: string) {
       rec.codex.push(this);
     }
     refresh = () => new Promise((resolve, reject) => ([this.answer, this.fail] = [resolve, reject]));
@@ -62,10 +63,9 @@ const ACCOUNT = "11111111-1111-4111-8111-111111111111";
 const ORG = "22222222-2222-4222-8222-222222222222";
 
 /** The features by their health file key, over one kernel whose switches and settings a test sets. */
-function build() {
+function build(stored = new Map<string, unknown>() /* globalState, which a reload and other windows share */) {
   const on = { claude: true, codex: true, claims: true, autoResume: true, allowed: true, sweeping: false, held: false, elsewhere: false };
   const settings = new Map<string, unknown>();
-  const stored = new Map<string, unknown>(); // globalState
   const rows: SessionView[] = [];
   const load = new Map<string, { cpu: number; rssMb: number }>(); // each session's processes
   const stages = stageGuard(() => {});
@@ -116,7 +116,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  for (const list of [rec.codex, rec.asks, rec.notes, rec.commands]) list.length = 0;
+  for (const list of [rec.codex, rec.asks, rec.notes, rec.commands, rec.scripts]) list.length = 0;
   rec.answer = async () => undefined;
   fs.rmSync(HOME, { recursive: true, force: true });
 });
@@ -216,6 +216,21 @@ describe("codex", () => {
     expect(asked).toEqual([]);
   });
 
+  it("an executable changed during a poll never starts an extra login without one", async () => {
+    const { features: { codex }, settings } = build();
+    settings.set("codexExtraHomes", ["/homes/second"]);
+    settings.set("codexExecutable", "old");
+    void codex.poll(true);
+    settings.set("codexExecutable", "new");
+    codex.configChanged((setting) => setting === "claudeSessionMonitor.codexExecutable");
+    rec.codex[0].answer(ready());
+    await settled();
+    const poll = codex.poll(false);
+    rec.codex.at(-1)!.answer(ready());
+    await poll;
+    expect(rec.codex.map((c) => [c.executable, c.home])).toEqual([["old", undefined], ["new", undefined], ["new", "/homes/second"]]);
+  });
+
   it("polls the extra logins next to the main one, and dispose ends every connection for good", async () => {
     const { features: { codex }, settings } = build();
     settings.set("codexExtraHomes", ["/homes/second", "relative/is/ignored"]);
@@ -247,7 +262,7 @@ describe("resets", () => {
   const card = { provider: "claude" as const, label: "Claude", active: true };
 
   /** A home with claude-switch and the Claude Code CLI, one reading of `left` resets, and a server that answers each claim in turn. */
-  function claims(left: number, ...replies: Array<object | Error>) {
+  function claims(left: number, ...replies: Array<object | Error | Promise<never>>) {
     fs.mkdirSync(path.join(HOME, ".claude", "bin"), { recursive: true });
     fs.mkdirSync(MONITOR, { recursive: true });
     fs.mkdirSync(path.join(HOME, ".local", "share", "claude", "versions", "2.1.0"), { recursive: true });
@@ -257,6 +272,7 @@ describe("resets", () => {
       sent.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
       const reply = replies.shift();
       if (!reply || reply instanceof Error) throw reply ?? new Error("no reply left");
+      await (reply instanceof Promise && reply);
       return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(reply) };
     });
     const built = build();
@@ -284,6 +300,19 @@ describe("resets", () => {
     const { sent, click } = claims(3, new Error("network"), { result: "reset", resets_left: 2 }, { result: "reset", resets_left: 1 });
     rec.answer = agree;
     for (let i = 0; i < 3; i++) await click();
+    const [first, again, next] = sent.map((s) => s.body.request_id);
+    expect(again).toBe(first);
+    expect(next).not.toBe(first);
+  });
+
+  it("a reload during a claim, or another window, repeats it under the same request id", async () => {
+    const { sent, click, stored } = claims(2, new Promise<never>(() => {}), { result: "reset", resets_left: 1 }, { result: "reset", resets_left: 0 });
+    rec.answer = agree;
+    void click(); // its window closes before the answer
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const reloaded = build(stored).features.resets;
+    void reloaded.start?.("activation");
+    for (let i = 0; i < 2; i++) await reloaded.use(`${ACCOUNT}|full`, 8);
     const [first, again, next] = sent.map((s) => s.body.request_id);
     expect(again).toBe(first);
     expect(next).not.toBe(first);
@@ -393,6 +422,13 @@ describe("notifications", () => {
     void notifications.refresh?.({ now: 2, allViews: [row("a", "busy"), row("b", "limited")] });
     expect(toasts()).toEqual([expect.stringContaining('limited: "b"')]);
     expect(featureStatuses({ notifications: true, sessions: true }, stages.lastFailures(), Date.now())).toMatchObject({ notifications: "error", sessions: "ok" });
+  });
+
+  it("a title with a NUL, which execFile refuses, still notifies", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const { features: { notifications } } = build();
+    for (const group of ["done", "waiting"] as const) void notifications.refresh?.({ now: 1, allViews: [row("a", group, { title: "a\0b" })] });
+    expect(rec.scripts).toEqual([expect.stringContaining('"a b"')]);
   });
 
   it("a threshold that is no number alerts nothing", () => {

@@ -29,6 +29,7 @@ import { PS, SECURITY, runTool } from "./remote";
 import { backgroundByDue, fmtClock, markFollowed, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { stageGuard } from "./safeStage";
+import { codexFeature, type CodexAccountsCtx } from "./features/codex";
 import { continuityFeature } from "./features/continuity";
 import { remoteFeature } from "./features/remote";
 import { restartGuardFeature } from "./features/restartGuard";
@@ -43,7 +44,7 @@ import { readIfThere, saveErrors } from "./errorRegistry";
 import { SUMMARY_EVERY_SEC, SessionDrops, liveKeys, sessionSummary } from "./sessionLog";
 import { BusyClock, DurationRing, HEALTH_EVERY_MS, removeHealth, writeHealth, type HealthDeps } from "./health";
 import { OverseerBeat, liveWindows, nodeBeatDeps, overseerBin } from "./overseerBeat";
-import { REFRESH_GAP_MS, codexSignature, monitorEventMatters, projectsEventMatters, singleFlight, throttle } from "./refreshGate";
+import { REFRESH_GAP_MS, monitorEventMatters, projectsEventMatters, singleFlight, throttle } from "./refreshGate";
 import { SessionCollector } from "./sessionCollector";
 import { activeName, alreadyActive, markActive, newerUsage, panelActive, pickActive, snapshotAccount, usageForActive, useOutcome, useStartMs, USE_STUCK_MS, type ActiveCandidate } from "./activeAccount";
 import { SwitchRunner, busyText, exitText, lastLine, spawnFailureText } from "./switchRunner";
@@ -56,7 +57,6 @@ import { WindowIdle } from "./windowIdle";
 import { continuityDir, readText } from "./continuity";
 import { MachineLink, type Peers } from "./machines";
 import { SessionAccounts } from "./sessionAccounts";
-import { CodexAccounts } from "./codexAccounts";
 import { OTHER_PROJECT, projectOf, readProjectRules, tabOwner } from "./projects";
 import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepQueue, withOverride } from "./autoResume";
 import { focusSkip, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
@@ -169,9 +169,6 @@ import {
 } from "./core";
 import {
   CODEX_MONITOR_DIR,
-  CodexAppServerClient,
-  codexAccountEmail,
-  expandHomePath,
   readCodexHookStatuses,
   type CodexProviderSnapshot,
 } from "./providers/codex";
@@ -654,19 +651,6 @@ async function fetchOfficialUsage(req: { url: string; headers: Record<string, st
 }
 
 /** Which account the payload should describe, plus the pills to render. */
-/** A Codex login besides ~/.codex (setting codexExtraHomes): usage only, its sessions are not listed. */
-interface CodexExtraAccount {
-  home: string;
-  email: string | null;
-  usage: ProviderUsageSnapshot | null;
-  health: ProviderHealth;
-}
-
-interface CodexAccountsCtx {
-  mainEmail: string | null; // login of ~/.codex, shown on its card once there is a second Codex card
-  extras: CodexExtraAccount[];
-}
-
 function codexUsageCard(
   id: string,
   label: string,
@@ -959,7 +943,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let projectStrip: ProjectStrip | null = null; // set by refreshOnce, read by pushSessions
   const machineLink = new MachineLink();
   const sessionAccounts = new SessionAccounts();
-  const codexAccounts = new CodexAccounts();
   let peer: Peers | null = null; // the other Macs, read once per refresh
   let machineFilter = ctx.globalState.get<string>("machineFilter", "all"); // "all" or a computer's name, which means the same in the windows of all Macs
   let machineStrip: MachineStrip | null = null; // set by refreshOnce, read by pushSessions
@@ -1430,22 +1413,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let usageNote: string | null = null;
   let lastUsageCheck = 0;
   let usageFetchInflight = false;
-  let codexClient: CodexAppServerClient | undefined;
-  let codexExecutable = "";
-  let codexRefreshInflight = false;
-  let lastCodexRefresh = 0;
-  let codexFailureCount = 0;
-  let codexRetryAfter = 0;
   let disposed = false;
-  let codexSnapshot: CodexProviderSnapshot = {
-    sessions: [],
-    usage: null,
-    health: { provider: "codex", state: "loading", message: "Connecting to Codex app-server…" },
-  };
-  // Extra Codex logins (setting codexExtraHomes): one app-server per CODEX_HOME, usage only, polled at most once a minute.
-  const codexExtras = new Map<string, { client: CodexAppServerClient; account: CodexExtraAccount }>();
-  let codexExtrasInflight = false;
-  let lastCodexExtrasRefresh = 0;
 
   // Boot from the shared snapshots so gauges render immediately (with an honest
   // "updated Xs ago" age) even before the first live fetch succeeds.
@@ -1463,6 +1431,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let firstPaintDone = false;
   let needsYouOnly = false;
   let workspaceOnlyOverride: boolean | undefined;
+  const workspaceOnly = (): boolean => workspaceOnlyOverride ?? cfg().get<boolean>("workspaceOnly", false);
   const dismissalTtlMs = 30 * 24 * 3600 * 1000;
   const storedDismissals = ctx.globalState.get<Array<{ key: string; at: number }>>(
     "dismissedSessionsV2",
@@ -2482,131 +2451,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return usageForActive(accountsFile.activeId ?? null, { usage: officialUsage, acct: officialUsageAcct }, usageByAccount);
   }
 
-  function currentCodexClient(): CodexAppServerClient {
-    const executable = cfg().get<string>("codexExecutable", "codex").trim() || "codex";
-    if (!codexClient || codexExecutable !== executable) {
-      codexClient?.dispose();
-      codexExecutable = executable;
-      codexClient = new CodexAppServerClient(executable);
-    }
-    return codexClient;
-  }
-
-  function disposeCodexExtras(): void {
-    for (const x of codexExtras.values()) x.client.dispose();
-    codexExtras.clear();
-    lastCodexExtrasRefresh = 0;
-  }
-
-  function codexAccountsCtx(): CodexAccountsCtx {
-    const extras = [...codexExtras.values()].map((x) => x.account);
-    return { mainEmail: extras.length ? codexAccountEmail() : null, extras };
-  }
-
-  /** Usage of the logins in codexExtraHomes; returns true when a card changed. */
-  async function pollCodexExtras(now: number, executable: string): Promise<boolean> {
-    if (codexExtrasInflight || now - lastCodexExtrasRefresh < 60) return false;
-    const mainHome = expandHomePath(process.env.CODEX_HOME || "~/.codex");
-    // User value only: a workspace must not point the app-server at a CODEX_HOME (and its config.toml) of its choosing.
-    const userHomes = config.codexExtraHomes();
-    const homes = [...new Set((Array.isArray(userHomes) ? userHomes : [])
-      .filter((h): h is string => typeof h === "string" && (h.trim().startsWith("~/") || path.isAbsolute(h.trim())))
-      .map(expandHomePath))]
-      .filter((h) => h !== mainHome);
-    for (const [home, x] of codexExtras) {
-      if (!homes.includes(home)) {
-        x.client.dispose();
-        codexExtras.delete(home);
-      }
-    }
-    if (!homes.length) return false;
-    codexExtrasInflight = true;
-    lastCodexExtrasRefresh = now;
-    let changed = false;
-    try {
-      await Promise.all(
-        homes.map(async (home) => {
-          let entry = codexExtras.get(home);
-          if (!entry) {
-            entry = {
-              client: new CodexAppServerClient(executable, 10_000, home),
-              account: { home, email: null, usage: null, health: { provider: "codex", state: "loading", message: "Connecting to Codex app-server…" } },
-            };
-            codexExtras.set(home, entry);
-          }
-          const r = await entry.client.refreshUsage(now);
-          if (codexExtras.get(home) !== entry) return; // removed or replaced while in flight
-          const account: CodexExtraAccount = { home, email: codexAccountEmail(home), usage: r.usage, health: r.health };
-          const before = JSON.stringify({ ...entry.account, usage: entry.account.usage?.gauges, health: entry.account.health.state });
-          const after = JSON.stringify({ ...account, usage: account.usage?.gauges, health: account.health.state });
-          entry.account = account;
-          if (before !== after) changed = true;
-        }),
-      );
-    } finally {
-      codexExtrasInflight = false;
-    }
-    return changed;
-  }
-
-  async function pollCodex(force: boolean): Promise<void> {
-    if (disposed) return;
-    if (!codexEnabled()) {
-      codexClient?.dispose();
-      codexClient = undefined;
-      codexExecutable = "";
-      codexFailureCount = 0;
-      codexRetryAfter = 0;
-      disposeCodexExtras();
-      return;
-    }
-    const now = Date.now() / 1000;
-    const cadence = Math.max(3, cfg().get<number>("codexPollSeconds", 5));
-    if (!force && now < codexRetryAfter) return;
-    if (!force && now - lastCodexRefresh < cadence) return;
-    if (codexRefreshInflight) return;
-    codexRefreshInflight = true;
-    lastCodexRefresh = now;
-    let changed = false;
-    try {
-      const c = cfg();
-      const wsOnly =
-        workspaceOnlyOverride !== undefined
-          ? workspaceOnlyOverride
-          : c.get<boolean>("workspaceOnly", false);
-      const client = currentCodexClient();
-      const next = await client.refresh({
-        now,
-        maxAgeSec: c.get<number>("recentScanMaxAgeHours", 6) * 3600,
-        hideEndedOlderThanSec: c.get<number>("hideEndedAfterMinutes", 30) * 60,
-        showEnded: c.get<boolean>("showEnded", false),
-        workspaceCwd: wsOnly ? workspaceCwd() : undefined,
-        checkHooks: force,
-      });
-      // Ignore a late response from an executable/provider instance that was
-      // disabled or replaced while its request was in flight.
-      if (client === codexClient && codexEnabled()) {
-        changed = codexSignature(next) !== codexSignature(codexSnapshot);
-        codexSnapshot = next;
-        if (next.health.state === "degraded") {
-          codexFailureCount++;
-          const delay = Math.min(
-            300,
-            cadence * 2 ** Math.min(codexFailureCount - 1, 6),
-          );
-          codexRetryAfter = Date.now() / 1000 + delay;
-        } else {
-          codexFailureCount = 0;
-          codexRetryAfter = 0;
-        }
-      }
-      if (await pollCodexExtras(now, codexExecutable)) changed = true;
-    } finally {
-      codexRefreshInflight = false;
-    }
-    if (!disposed && changed) autoRefresh(); // an unchanged poll leaves the redraw to the timer
-  }
-
   /** Rebuild the sessions table payload (grouping, per-row stats, badge) and post it. */
   function pushSessions(views: SessionView[], allViews: SessionView[] = views): void {
     // Token hog: the biggest 5h consumer, only when it is a meaningful share.
@@ -2635,7 +2479,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         countProviders(allViews),
         providerFilter,
         enabledProviders().map((provider) => {
-          if (provider === "codex") return codexSnapshot.health;
+          if (provider === "codex") return codex.snapshot().health;
           const notice = automationGate.notice(); // Claude Code failed the compatibility check
           return { provider: "claude", state: notice ? ("degraded" as const) : ("ready" as const), message: notice, updatedAt: Date.now() / 1000 };
         }),
@@ -2723,11 +2567,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
           c.usage,
           usageNote,
           c,
-          codexEnabled() ? codexSnapshot : null,
+          codexEnabled() ? codex.snapshot() : null,
           enabledProviders(),
           planLabels(),
           showTokenStats(),
-          codexEnabled() ? codexAccountsCtx() : undefined,
+          codexEnabled() ? codex.accounts() : undefined,
       );
       const installed = switchInstalled(); // without claude-switch: no block, no badges, the generic cards
       const panel = installed ? readPanel() : null;
@@ -2807,7 +2651,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       providerFilter = "all";
       void ctx.globalState.update("providerFilter", providerFilter);
     }
-    if (codexEnabled()) void pollCodex(false);
+    polls.refresh({ now });
 
     const maxAgeHours = c.get<number>("recentScanMaxAgeHours", 6);
     if (claudeEnabled() && now - lastRecentScan > 25) {
@@ -2879,8 +2723,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       if (resetsOn() && loadResetsFiles()) pushUsagePayload(); // Limit resets another window's polls saved
     }
 
-    const wsOnly =
-      workspaceOnlyOverride !== undefined ? workspaceOnlyOverride : c.get<boolean>("workspaceOnly", false);
+    const wsOnly = workspaceOnly();
 
     let claudeViews: SessionView[] = [];
     let collected = true;
@@ -2923,7 +2766,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
     let allViews = mergeProviderSessions(
       claudeViews,
-      codexEnabled() ? codexSnapshot.sessions : [],
+      codexEnabled() ? codex.snapshot().sessions : [],
     );
     // A failed collect or another provider or workspace filter starts the drop watch over (sessionLog.ts).
     const listScope = collected ? JSON.stringify([enabledProviders(), wsOnly && workspaceCwd()]) : "collect failed";
@@ -2957,8 +2800,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       allViews = allViews.map((v) => (v.provider === "claude" ? { ...v, account: emails.get(recorded.get(v.sessionId) ?? v.ownerId ?? "") } : v));
     }
     if (codexEnabled()) {
-      const homes = [...(process.env.CODEX_HOME ? [expandHomePath(process.env.CODEX_HOME)] : []), ...codexExtras.keys()];
-      const known = await clock.wait(codexAccounts.read(allViews.filter((v) => v.provider === "codex"), homes, Date.now()));
+      const known = await clock.wait(codex.sessionAccounts(allViews, Date.now()));
       if (disposed) return;
       allViews = allViews.map((v) => (v.provider === "codex" ? { ...v, account: known.get(v.sessionId) } : v));
     }
@@ -3369,11 +3211,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       vscode.commands.executeCommand("workbench.view.extension.claudeSessionMonitor"),
     ),
     vscode.commands.registerCommand("claudeSessionMonitor.toggleWorkspaceOnly", () => {
-      const current =
-        workspaceOnlyOverride !== undefined
-          ? workspaceOnlyOverride
-          : cfg().get<boolean>("workspaceOnly", false);
-      workspaceOnlyOverride = !current;
+      workspaceOnlyOverride = !workspaceOnly();
       vscode.window.showInformationMessage(
         workspaceOnlyOverride
           ? "Agent Sessions: this workspace only."
@@ -3554,7 +3392,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         claudeEnabled()
           ? captureActiveLogin(true).then(() => pollUsage(true)).then(() => pollOtherAccounts(true))
           : Promise.resolve(),
-        codexEnabled() ? pollCodex(true) : Promise.resolve(),
+        codex.poll(true),
       ]);
       try {
         if (switchInstalled() && allowed("accountWrites")) {
@@ -3679,14 +3517,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }),
     { dispose: () => stopResume() },
     { dispose: () => clearAutoResume() },
-    {
-      dispose: () => {
-        disposed = true;
-        codexClient?.dispose();
-        codexClient = undefined;
-        disposeCodexExtras();
-      },
-    },
+    { dispose: () => void (disposed = true) },
   );
 
   const autoRefresh = throttle(refresh, REFRESH_GAP_MS, () => lastRefreshMs);
@@ -3748,29 +3579,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           clearAutoResume();
           stopResume();
         }
-        lastCodexRefresh = 0;
-        lastCodexExtrasRefresh = 0;
-        if (
-          e.affectsConfiguration("claudeSessionMonitor.enableCodex") ||
-          e.affectsConfiguration("claudeSessionMonitor.codexExecutable")
-        ) {
-          codexClient?.dispose();
-          codexClient = undefined;
-          codexExecutable = "";
-          disposeCodexExtras();
-          codexFailureCount = 0;
-          codexRetryAfter = 0;
-          codexSnapshot = {
-            sessions: [],
-            usage: null,
-            health: {
-              provider: "codex",
-              state: "loading",
-              message: "Connecting to Codex app-server…",
-            },
-          };
-        }
-        void pollCodex(true);
+        codex.configChanged((setting) => e.affectsConfiguration(setting));
         refresh();
       }
     }),
@@ -3826,6 +3635,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
   // A closed resume terminal is no longer the session's.
   ctx.subscriptions.push(vscode.window.onDidCloseTerminal((t) => resumeTerminals.forget(t)));
 
+  const kernel: Kernel = { ctx, host, config, allowed, log };
+  // Background polls a refresh starts before it collects the sessions; it does not wait for them.
+  const polls = new FeatureRegistry<{ now: number }>(stages);
+  const codex = codexFeature(kernel, { workspaceOnly, changed: () => autoRefresh() });
+  ctx.subscriptions.push(polls.register(codex));
+
   // Refresh in panel order. The bridge sees all windows' tabs, auto-resume only this window's.
   const features = new FeatureRegistry<{ now: number; views: SessionView[]; shown: SessionView[]; allViews: SessionView[]; shared: SessionView[] }>(stages);
   features.register({ name: "sessions", refresh: ({ views, shown }) => pushSessions(views, shown) });
@@ -3842,7 +3657,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   // Each feature start below fails alone: the others and the first refresh still run.
   // Observer mode (observerMode.ts) skips the bridge and the restart guard and keeps wakes and continuity disabled.
-  const kernel: Kernel = { ctx, host, config, allowed, log };
   const remote = remoteFeature(kernel, {
     rows: () => lastAllViews,
     accounts: remoteAccounts,
@@ -3967,6 +3781,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     enabled: () => ({
       sessions: claudeEnabled() || codexEnabled(),
       limits: claudeEnabled(),
+      codex: codex.enabled(),
       remote: remote.enabled(),
       autoResume: allowed("autoResume") && claudeEnabled() && autoResumeAll(),
       continuity: continuity.enabled(),

@@ -42,6 +42,7 @@ export interface FeatureStages {
 export const FEATURES: Readonly<Record<string, FeatureStages>> = {
   sessions: { stages: ["refresh", "collect", "session drops", "sessions", "stuck check", "transitions", "sampling"] },
   limits: { stages: ["limits"] },
+  codex: { stages: ["codex"] },
   remote: { start: "remote bridge start", stages: ["remote bridge"] },
   autoResume: { stages: ["auto-resume"] },
   continuity: { start: "continuity start", stages: ["continuity"] },

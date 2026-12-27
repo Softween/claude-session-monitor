@@ -50,6 +50,7 @@ describe("featureStatuses", () => {
     expect(featureStatuses({ ...ALL_ON, remote: false, wake: false }, new Map(), NOW)).toEqual({
       sessions: "ok",
       limits: "ok",
+      codex: "ok",
       remote: "disabled",
       autoResume: "ok",
       continuity: "ok",
@@ -113,7 +114,7 @@ describe("the health file", () => {
       pid: 4242,
       version: "2.40.0",
       ts: NOW / 1000,
-      features: { sessions: "ok", limits: "ok", remote: "disabled", autoResume: "ok", continuity: "ok", wake: "error", restartGuard: "ok", dailyReload: "ok" },
+      features: { sessions: "ok", limits: "ok", codex: "ok", remote: "disabled", autoResume: "ok", continuity: "ok", wake: "error", restartGuard: "ok", dailyReload: "ok" },
       refreshP95Ms: 9,
       refreshSamples: 3,
       guardArmed: true,

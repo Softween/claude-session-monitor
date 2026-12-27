@@ -3513,6 +3513,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         hideEndedOlderThanSec: c.get<number>("hideEndedAfterMinutes", 30) * 60,
         showEnded: c.get<boolean>("showEnded", false),
         workspaceCwd: wsOnly ? workspaceCwd() : undefined,
+        checkHooks: force,
       });
       // Ignore a late response from an executable/provider instance that was
       // disabled or replaced while its request was in flight.

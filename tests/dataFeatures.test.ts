@@ -352,6 +352,21 @@ describe("resets", () => {
     expect(nextDay).not.toBe(first);
   });
 
+  it("repeats another window's newer claim, not its own older one", async () => {
+    const { sent, click, stored } = claims(3, new Error("network"), { result: "reset", resets_left: 2 }, new Error("network"), { result: "reset", resets_left: 1 });
+    rec.answer = agree;
+    const other = build(stored).features.resets;
+    void other.start?.("activation");
+    await click();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    for (let i = 0; i < 2; i++) await other.use(`${ACCOUNT}|full`, 8); // settles the first claim, then makes one of its own
+    await click();
+    const [old, settled, newer, repeated] = sent.map((s) => s.body.request_id);
+    expect(settled).toBe(old);
+    expect(newer).not.toBe(old);
+    expect(repeated).toBe(newer);
+  });
+
   it("sends nothing, and says so, while the request id cannot be saved", async () => {
     const { sent, click, stored } = claims(2, { result: "reset", resets_left: 1 });
     rec.answer = agree;

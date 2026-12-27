@@ -88,8 +88,13 @@ export function resetsFeature(kernel: Kernel, deps: ResetsFeatureDeps): ResetsFe
   let cliUaCache: { at: number; ua: string | null } | undefined;
   let lastLoad = 0;
   const enabled = (): boolean => kernel.config.claudeEnabled() && switchInstalled();
+  /** The newest claim per slot, whichever window made it. */
   const unresolved = (): UnresolvedClaims =>
-    Object.fromEntries(Object.entries({ ...globalState.get<UnresolvedClaims>(UNRESOLVED_KEY, {}), ...unanswered }).filter(([, claim]) => Date.now() - claim.at < UNRESOLVED_MS));
+    Object.fromEntries(
+      [...Object.entries(globalState.get<UnresolvedClaims>(UNRESOLVED_KEY, {})), ...Object.entries(unanswered)]
+        .filter(([, claim]) => Date.now() - claim.at < UNRESOLVED_MS)
+        .sort(([, a], [, b]) => a.at - b.at), // of two entries for one slot the last one counts
+    );
   const emailOf = (id: string | null | undefined): string | undefined => deps.accounts().accounts.find((a) => a.id === id)?.email;
 
   /** The Claude Code CLI's User-Agent, looked up at most once a minute; null when the CLI is not installed. */

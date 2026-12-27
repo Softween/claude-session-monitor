@@ -39,6 +39,7 @@ export function claudeAccounts(kernel: Kernel, { accounts, observer, usageAlerts
   const accountSwitch = accountSwitcher(kernel, {
     ...shared,
     vault,
+    syncActive: () => activeAccount.syncActive(true),
     pollUsage: () => usage.pollUsage(true),
     use: (email) => claudeSwitch.useAccountViaCli(email),
     mayWrite,

@@ -189,7 +189,8 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
   async function stillPassive(id: string, oauth: OAuthBlob): Promise<boolean> {
     if ((await readVaultOauth(id))?.refreshToken !== oauth.refreshToken) return false;
     if ((await login.identity())?.id === id) return false;
-    return !oauth.refreshToken || (await login.credentials())?.oauth?.refreshToken !== oauth.refreshToken; // a switch writes the keychain before ~/.claude.json
+    const held = await login.credentials(); // a switch writes the keychain before ~/.claude.json
+    return !oauth.refreshToken || (login.failure() !== "timeout" && held?.oauth?.refreshToken !== oauth.refreshToken);
   }
 
   /**

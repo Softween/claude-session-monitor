@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const rec = vi.hoisted(() => ({
   keychain: "" as string, // the Claude Code login item; "" = none
   onKeychainRead: undefined as (() => void) | undefined,
+  keychainHangs: false,
   notes: [] as string[], // every message shown
 }));
 
@@ -19,7 +20,7 @@ vi.mock("child_process", async (orig) => ({
   execFile: (_file: string, args: string[], _opts: unknown, done: (error: Error | null, stdout: string, stderr: string) => void) => {
     if (args[0] === "add-generic-password") rec.keychain = Buffer.from(args[args.indexOf("-X") + 1], "hex").toString("utf8");
     else rec.onKeychainRead?.();
-    done(rec.keychain ? null : new Error("not found"), rec.keychain, "");
+    done(rec.keychain && !rec.keychainHangs ? null : Object.assign(new Error("not found"), { killed: rec.keychainHangs }), rec.keychain, "");
   },
 }));
 vi.mock("vscode", () => {
@@ -140,6 +141,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   rec.keychain = "";
   rec.onKeychainRead = undefined;
+  rec.keychainHangs = false;
   rec.notes.length = 0;
   fs.rmSync(HOME, { recursive: true, force: true });
 });
@@ -323,6 +325,9 @@ describe("usage polls and stored logins", () => {
     expect(await w.vault.refreshStoredAccount(B, read, true)).toBeUndefined();
     signIn(A, "b1"); // one that only wrote the keychain
     expect(await w.vault.refreshStoredAccount(B, read, true)).toBeUndefined();
+    rec.keychainHangs = true; // nobody can say which login Claude Code uses
+    expect(await w.vault.refreshStoredAccount(B, read, true)).toBeUndefined();
+    rec.keychainHangs = false;
     signIn(A, "a1");
     await w.keep(B, "b3");
     expect(await w.vault.refreshStoredAccount(B, read, true)).toBeUndefined();
@@ -483,6 +488,25 @@ describe("login capture", () => {
       if (now === "then replaced") signIn(B, "b1");
     });
     await w.capture.capture(false);
+    expect(w.stored(A)).toMatchObject({ accessToken: "a2" });
+  });
+
+  it("a capture stores nothing while another window switches, and then not over the newer login that one stored", async () => {
+    const w = build();
+    w.owner.set("a1", A);
+    await w.capture.capture(false);
+    later(3_000);
+    let early: unknown;
+    w.during.set("profile a1", () => {
+      fs.writeFileSync(SWITCH_LOCK_FILE, `${process.pid} ${Date.now()} other`);
+      setTimeout(async () => {
+        early = w.stored(A);
+        await w.keep(A, "a2", Date.now() + 7_200_000);
+        fs.rmSync(SWITCH_LOCK_FILE);
+      }, 50);
+    });
+    await w.capture.capture(false);
+    expect(early).toBeNull();
     expect(w.stored(A)).toMatchObject({ accessToken: "a2" });
   });
 

@@ -279,7 +279,7 @@ async function ownedLogin(deps: SwitchDeps, targetId: string, known?: OwnedLogin
       return { error: "the keychain holds the login of another account than ~/.claude.json names. Log in once with the account you want (claude /login)" };
     }
     if (fileable && !owner && profileAskable(login.oauth as OAuthBlob, deps.now())) {
-      return { error: "could not confirm whose login Claude Code uses right now. Try again in a moment" };
+      return { error: "could not confirm whose login Claude Code uses right now. Try again in a moment, or log in once with the account you want (claude /login)" };
     }
     known = { login, owner };
   }

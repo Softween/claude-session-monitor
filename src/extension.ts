@@ -17,26 +17,34 @@ import * as vscode from "vscode";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { SWITCH_CLI, SWITCH_PANEL_FILE, SWITCH_STATE_DIR, allBadges, readQuotaEngine, displayNames, excludedEmails, excludedOf, servesLine, headerChip, installedPanel, loginState, mergePanelAccounts, orderCards, panelFresh, poolSummary, readPanel, renderSwitchBlock, renderSwitchActivity, headerGauges, switchInstalled, useTargets, type CardHeader, type PoolSummary } from "./switchPanel";
+import { SWITCH_PANEL_FILE, SWITCH_STATE_DIR, allBadges, readQuotaEngine, displayNames, excludedOf, servesLine, headerChip, loginState, orderCards, panelFresh, poolSummary, readPanel, renderSwitchBlock, renderSwitchActivity, headerGauges, switchInstalled, useTargets, type CardHeader, type PoolSummary } from "./switchPanel";
 import { gaugeColumn } from "./compact";
 import type { BurnPayload } from "./burnPayload";
 import { ViewPoster } from "./viewPost";
 import { WorksReader, type WorkSessionInput, type WorksPayload } from "./works";
-import { remoteFlag, type CommandOutcome } from "./remoteBridge";
-import { PS, SECURITY, runTool } from "./remote";
+import { remoteFlag } from "./remoteBridge";
+import { PS, runTool } from "./remote";
 import { backgroundByDue, fmtClock, markFollowed, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { stageGuard } from "./safeStage";
+import { accountSwitcher } from "./features/accountSwitch";
+import { activeAccountFeature } from "./features/activeAccount";
 import { autoResumeFeature } from "./features/autoResume";
 import { burnFeature } from "./features/burn";
+import { captureFeature } from "./features/capture";
+import { claudeSwitchCli } from "./features/claudeSwitch";
 import { codexFeature, type CodexAccountsCtx } from "./features/codex";
 import { continuityFeature } from "./features/continuity";
+import { loginVault } from "./features/loginVault";
 import { notificationsFeature } from "./features/notifications";
 import { remoteFeature } from "./features/remote";
 import { resetsFeature } from "./features/resets";
 import { restartGuardFeature } from "./features/restartGuard";
+import { usageFeature } from "./features/usage";
 import { wakeFeature } from "./features/wake";
 import { findSessionTab, focusTab, focusTabGroup, isClaudePanelTab, matchCandidates, NO_TAB_MESSAGE, windowFocused } from "./kernel/editorTabs";
+import { AccountState, type AccountCtx, type OfficialUsage } from "./kernel/accountState";
+import { claudeLogin } from "./kernel/claudeLogin";
 import { FeatureRegistry, type Kernel } from "./kernel/features";
 import { hostGateway } from "./kernel/host";
 import { findSessionTerminal, resumeTerminals, verifyKillTarget, type TerminalTrace } from "./kernel/sessionTerminals";
@@ -48,10 +56,9 @@ import { BusyClock, DurationRing, HEALTH_EVERY_MS, removeHealth, writeHealth, ty
 import { OverseerBeat, liveWindows, nodeBeatDeps, overseerBin } from "./overseerBeat";
 import { REFRESH_GAP_MS, monitorEventMatters, projectsEventMatters, singleFlight, throttle } from "./refreshGate";
 import { SessionCollector } from "./sessionCollector";
-import { activeName, alreadyActive, markActive, newerUsage, panelActive, pickActive, snapshotAccount, usageForActive, useOutcome, useStartMs, USE_STUCK_MS, type ActiveCandidate } from "./activeAccount";
-import { SwitchRunner, busyText, exitText, lastLine, spawnFailureText } from "./switchRunner";
+import { activeName } from "./activeAccount";
 import { execFile } from "child_process";
-import { cliKeepsOwnVault, buildSeedBlob, decidePassiveSource, keeperWaiting, readCliVault, shouldSeed, writeCliVault } from "./cliVault";
+import { keeperWaiting } from "./cliVault";
 import { IDLE_MIN_MS, OPEN_COMMAND, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
 import { moveHere, startedIn, whereabouts, type Whereabouts } from "./openHere";
 import { WindowIdle } from "./windowIdle";
@@ -62,54 +69,16 @@ import { OTHER_PROJECT, projectOf, readProjectRules, tabOwner } from "./projects
 import { stillLimited } from "./autoResume";
 import { focusSkip, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
 import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitForActive } from "./promptFocus";
-import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "./accountSwitch";
+import { acquireSwitchLock } from "./accountSwitch";
 import { activateDailyReload, inFlight } from "./dailyReload";
 import { tabMemoryProbe } from "./tabMemory";
 import { activateCrashReload } from "./crashReload";
 import { observerMode } from "./observerMode";
 import { AutomationGate, CLAUDE_CODE_ID, readPulseStage, type Automation } from "./automationGate";
-import { liveUsageFail, parseCedarEmber, type CedarEmber, type ResetsPayload, type UsageFail } from "./resets";
-import { isOwnLogin, loginKeySuffix, loginStore, vaultOriginKey } from "./loginScope";
+import { type ResetsPayload } from "./resets";
+import { loginKeySuffix, loginStore } from "./loginScope";
 import { readPinnedHost } from "./machineHost";
-import {
-  KEYCHAIN_SERVICE,
-  REFRESH_MARGIN_MS,
-  needsRefresh,
-  parseJsonObject,
-  performSwitch,
-  pickBestAccount,
-  refreshOAuth,
-  remainingSummary,
-  shouldAutoRotate,
-  vaultIdentKey,
-  vaultOauthKey,
-  type FetchLike,
-  type OAuthBlob,
-  type SwitchDeps,
-} from "./rotation";
-import {
-  CAPTURE_MOVE_SETTLE_MS,
-  CAPTURE_SETTLE_MS,
-  classifyIdentityChange,
-  decideCapture,
-  refreshBlocked,
-  settleCapture,
-  tokenFingerprint,
-  withoutNeedsLogin,
-  type PendingCapture,
-} from "./capture";
-import { ACTIVE_429_CAP_SEC, OTHER_429_CAP_SEC, after429, afterRejected, backoffHolds } from "./usageBackoff";
-import {
-  CAPTURE_HOLDS,
-  SEED_HOLDS,
-  fetchProfileAnswer,
-  heldFor,
-  judgeOwner,
-  ownerKey,
-  profileAskable,
-  type OwnerHold,
-  type ProfileAnswer,
-} from "./loginOwner";
+import { pickBestAccount } from "./rotation";
 import {
   countBuckets,
   findRecentTranscripts,
@@ -118,23 +87,14 @@ import {
   readHookStatuses,
   readLimits,
   readLimitsHistory,
-  appendLimitsHistory,
   pruneLimitsHistory,
   parseResetToEpoch,
   formatReset,
   scanTokenUsage,
-  readOfficialSnapshot,
-  writeOfficialSnapshot,
-  officialUsageFileFor,
-  readAccountsFile,
-  upsertActiveAccount,
-  writeAccountsFile,
   writeGlobalEffort,
   MONITOR_DIR,
   PROJECTS_DIR,
   DEFAULT_ENTRYPOINTS,
-  type AccountInfo,
-  type AccountsFile,
   type SessionView,
   type RecentTranscript,
   type TokenUsage,
@@ -172,7 +132,6 @@ import {
   labelsMatch,
   parsePsOutput,
   subtreeTotals,
-  parseOfficialGauges,
   isRedundantSub,
   computeBurnEta,
   estimateCostUsd,
@@ -180,10 +139,7 @@ import {
   shortEffort,
   fmtTokensCompact,
   sortByTokens,
-  accountPillLabels,
-  claudePlanLabel,
   planPrice,
-  claudePlanTier,
   codexPlanLabel,
   filterHistoryForAccount,
   topSessionRows,
@@ -193,7 +149,6 @@ import {
   type SessionTokenRow,
   type BurnEta,
   type GroupKey,
-  type OfficialGauge,
 } from "./view";
 import { limitsHtml } from "./webview/limitsHtml";
 import { sessionsHtml } from "./webview/sessionsHtml";
@@ -468,161 +423,6 @@ const isLimitsTab = (v: unknown): v is LimitsTab => (LIMITS_TABS as readonly unk
 // account usage; no data leaves to anywhere but Anthropic's usage endpoint.
 // ---------------------------------------------------------------------------
 
-interface OfficialUsage {
-  gauges: OfficialGauge[];
-  ts: number;
-}
-
-interface ClaudeCredentials {
-  token: string;
-  expiresAt?: number; // epoch ms the access token expires (from the keychain payload)
-  tier?: string; // claudePlanTier(): subscriptionType for Team/Enterprise, else rateLimitTier — used only for the plan label
-  oauth?: OAuthBlob; // the whole claudeAiOauth object (vaulted for account rotation)
-}
-
-// The keychain read spawns a `security` subprocess; with a 10s usage poll that
-// would be constant churn, so the credentials are cached and invalidated on 401/403
-// (captureActiveLogin also replaces them with each of its fresh reads).
-const TOKEN_TTL_SEC = 300;
-// No countdown: it froze between panel pushes. Each card shows its reading's age instead (webview readingOld).
-const RATE_LIMITED_NOTE = "usage API rate-limited — showing the last successful read, retrying automatically";
-let cachedCreds: { creds: ClaudeCredentials; ts: number } | undefined;
-
-async function readClaudeCredentialsCached(): Promise<ClaudeCredentials | undefined> {
-  if (cachedCreds && Date.now() / 1000 - cachedCreds.ts < TOKEN_TTL_SEC) return cachedCreds.creds;
-  const c = await readClaudeCredentials();
-  if (c) cachedCreds = { creds: c, ts: Date.now() / 1000 };
-  return c;
-}
-
-/** The claudeAiOauth login in a credentials payload (the keychain item and ~/.claude/.credentials.json hold the same JSON). */
-function parseClaudeCredentials(raw: string): ClaudeCredentials | undefined {
-  try {
-    const oauth = JSON.parse(raw.trim())?.claudeAiOauth;
-    const token = oauth?.accessToken;
-    if (!token || typeof token !== "string") return undefined;
-    const tier = claudePlanTier(oauth.rateLimitTier, oauth.subscriptionType);
-    return { token, expiresAt: typeof oauth.expiresAt === "number" ? oauth.expiresAt : undefined, tier, oauth };
-  } catch {
-    return undefined;
-  }
-}
-
-// Why the last keychain read failed (exit code of `security`, or "timeout"), for the log.
-let keychainFailure = "";
-
-/**
- * The login file Claude Code uses where the keychain is closed to it, as over Remote-SSH. Only a login that names the
- * active account counts: on a desktop Mac the file may hold an older login of another one.
- */
-async function readCredentialsFile(): Promise<ClaudeCredentials | undefined> {
-  try {
-    const creds = parseClaudeCredentials(await fs.promises.readFile(`${os.homedir()}/.claude/.credentials.json`, "utf8"));
-    const active = creds && (await readIdentityFileAt((await fs.promises.stat(CLAUDE_JSON)).mtimeMs));
-    return active && (creds.oauth as { accountUuid?: unknown } | undefined)?.accountUuid === active.id ? creds : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function readClaudeCredentials(): Promise<ClaudeCredentials | undefined> {
-  if (process.platform !== "darwin") return Promise.resolve(undefined);
-  return new Promise((resolve) => {
-    const user = process.env.USER || os.userInfo().username || "";
-    execFile(
-      SECURITY,
-      ["find-generic-password", "-a", user, "-w", "-s", "Claude Code-credentials"],
-      { encoding: "utf8", timeout: 5000 },
-      (err, stdout) => {
-        const creds = err ? undefined : parseClaudeCredentials(String(stdout));
-        keychainFailure = creds ? "" : !err ? "no login in the item" : err.killed ? "timeout" : `security exit ${String(err.code)}`;
-        resolve(creds ?? readCredentialsFile());
-      },
-    );
-  });
-}
-
-// Which account is the active login? Claude Code writes it to ~/.claude.json
-// (oauthAccount) together with the keychain token, so parsing that once per
-// distinct token is enough — the file can be multi-MB, so never parse per poll.
-interface ActiveIdentity {
-  id: string;
-  email: string;
-  block?: Record<string, unknown>; // the whole oauthAccount object (vaulted for account rotation)
-}
-
-let identityCache: { token: string; identity: ActiveIdentity | undefined } | undefined;
-
-const CLAUDE_JSON = `${os.homedir()}/.claude.json`;
-
-/** Parse oauthAccount out of ~/.claude.json (uncached: callers decide how often). */
-async function readIdentityFile(): Promise<ActiveIdentity | undefined> {
-  try {
-    const raw = await fs.promises.readFile(CLAUDE_JSON, "utf8");
-    const oa = JSON.parse(raw)?.oauthAccount;
-    if (oa && typeof oa.accountUuid === "string" && oa.accountUuid && typeof oa.emailAddress === "string") {
-      return { id: oa.accountUuid, email: oa.emailAddress, block: oa };
-    }
-  } catch {
-    /* missing or unparsable — identity stays unknown */
-  }
-  return undefined;
-}
-
-let identityAt: { mtimeMs: number; identity: ActiveIdentity | undefined } | undefined;
-
-/** readIdentityFile() memoized on the file's mtime: the capture loop and the active-login probe share one parse per change. */
-async function readIdentityFileAt(mtimeMs: number): Promise<ActiveIdentity | undefined> {
-  if (identityAt?.mtimeMs === mtimeMs) return identityAt.identity;
-  const identity = await readIdentityFile();
-  identityAt = { mtimeMs, identity };
-  return identity;
-}
-
-async function readActiveIdentity(token: string): Promise<ActiveIdentity | undefined> {
-  if (identityCache?.token === token) return identityCache.identity;
-  const identity = await readIdentityFile();
-  identityCache = { token, identity };
-  return identity;
-}
-
-/** mtime of ~/.claude.json in ms (undefined when missing): the cheap per-tick login-change probe. */
-async function claudeJsonMtimeMs(): Promise<number | undefined> {
-  try {
-    return (await fs.promises.stat(CLAUDE_JSON)).mtimeMs;
-  } catch {
-    return undefined;
-  }
-}
-
-type UsageFetch =
-  | { ok: true; usage: OfficialUsage; resets: CedarEmber | null } // resets: the cedar_ember block when the request asked for it (usageRequest)
-  | { ok: false; status?: number; retryAfterSec?: number };
-
-async function fetchOfficialUsage(req: { url: string; headers: Record<string, string> }): Promise<UsageFetch> {
-  try {
-    const res = await fetch(req.url, {
-      headers: req.headers,
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) {
-      log(`usage: HTTP ${res.status}`);
-      const ra = parseInt(res.headers.get("retry-after") ?? "", 10);
-      return { ok: false, status: res.status, retryAfterSec: Number.isFinite(ra) ? ra : undefined };
-    }
-    const p: unknown = await res.json();
-    const gauges = parseOfficialGauges(p);
-    if (!gauges.length) {
-      log("usage: no gauges in payload");
-      return { ok: false };
-    }
-    return { ok: true, usage: { gauges, ts: Date.now() / 1000 }, resets: parseCedarEmber(p) };
-  } catch (e) {
-    log("usage: fetch error " + String(e));
-    return { ok: false };
-  }
-}
-
 /** Which account the payload should describe, plus the pills to render. */
 function codexUsageCard(
   id: string,
@@ -649,13 +449,6 @@ function codexUsageCard(
     lifetimeTokens: usage?.lifetimeTokens ?? null,
     ...(email ? { email } : {}),
   };
-}
-
-interface AccountCtx {
-  accounts: AccountView[]; // [] when fewer than 2 accounts are known
-  selectedId: string | null;
-  activeId: string | null;
-  selectedStale: boolean;
 }
 
 function buildLimitsPayload(
@@ -907,7 +700,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const { win, version, configuration: cfg, workspaceCwd } = host;
   debugLog.identify(win, version);
   const config = settings(host);
-  const { claudeEnabled, codexEnabled, enabledProviders, showTokenStats, trackAllAccounts, planLabels, planLabelFor } = config;
+  const { claudeEnabled, codexEnabled, enabledProviders, showTokenStats, planLabels } = config;
   const logins = loginStore(ctx.secrets, loginKeySuffix(vscode.env.remoteName, readPinnedHost() ?? os.hostname())); // every stored Claude login (loginScope.ts)
   const savedProviderFilter = ctx.globalState.get<string>("providerFilter", "all");
   let providerFilter: AgentProvider | "all" =
@@ -965,192 +758,24 @@ export function activate(ctx: vscode.ExtensionContext): void {
   });
   host.registerView("claudeSessionMonitor.view", sessionsView);
 
-  // Multi-account state: every account seen as the active login is remembered
-  // (registry file shared across windows; tokens in SecretStorage), and the
-  // usage panel shows every one of them at once.
-  let accountsFile: AccountsFile = readAccountsFile();
-  let activeChangedAtMs = 0; // when this window last saw activeId move (attributes snapshots of older builds)
-
-  /** Adopt a registry state; every path that moves activeId goes through here, so the change time is never stale. */
-  function setAccounts(next: AccountsFile): void {
-    if (next.activeId !== accountsFile.activeId) activeChangedAtMs = Date.now();
-    accountsFile = next;
-  }
-  const usageByAccount = new Map<string, { usage: OfficialUsage | null; stale: boolean }>();
-  /** Newest usage reading held for any account (epoch seconds), or undefined before the first one. */
-  function newestReadingSec(): number | undefined {
-    let best = officialUsage?.ts ?? 0;
-    for (const { usage } of usageByAccount.values()) if (usage && usage.ts > best) best = usage.ts;
-    return best > 0 ? best : undefined;
-  }
-  let othersInflight = false;
-  let lastOthersCheck = 0;
+  const kernel: Kernel = { ctx, host, config, allowed, log };
+  // Multi-account state (tokens in SecretStorage, everything else in this one object).
+  const accounts = new AccountState(config);
+  const login = claudeLogin();
 
   const limitsView = new LimitsView(
     () => vscode.commands.executeCommand("claudeSessionMonitor.refreshUsage"),
-    (id) => void switchToAccount(id),
+    (id) => void accountSwitch.switchToAccount(id),
     () => void vscode.commands.executeCommand("claudeSessionMonitor.switchToBestAccount"),
-    (email, clickedAt) => useAccountViaCli(email, clickedAt),
+    (email, clickedAt) => claudeSwitch.useAccountViaCli(email, clickedAt),
     (key, value) => {
       if (key === "tab" && isLimitsTab(value)) void ctx.workspaceState.update("csm.limitsTab", value);
       else if (key === "expandedAccounts" && value && typeof value === "object") void ctx.workspaceState.update("csm.expandedAccounts", value);
     },
-    (email, excluded, clickedAt) => setExcludedViaCli(email, excluded, clickedAt),
+    (email, excluded, clickedAt) => claudeSwitch.setExcludedViaCli(email, excluded, clickedAt),
     (key, clickedAt) => void resets.use(key, clickedAt),
     (action, value) => burn.action(action, value),
   );
-
-  type UseFinish = (ok: boolean, text: string, cliMs: number | null, running?: boolean) => void;
-  type UseRun = { email: string; started: number; finish: UseFinish };
-  let usePending: UseRun | null = null; // the `claude-switch use` the panel shows as "Switching…"
-  let useDone: { email: string; at: number; ok: boolean; text: string; until: number; running?: boolean } | null = null;
-  let skipFailed: { email: string; at: number; until: number } | null = null; // last skip box change claude-switch did not apply
-  const switchRunner = new SwitchRunner(SWITCH_CLI); // one `use`, `tick --fresh` or `exclude`/`include` at a time, never signaled
-
-  /**
-   * claude-switch owns switching; this only shells out to its `use` command (no
-   * shell, no token in args or logs). The panel shows "Switching…" while it runs;
-   * on exit the active login is re-resolved and the panel re-rendered at once,
-   * with the outcome in the panel, and the click-to-render time is logged.
-   * Returns null once `use` started, else why it did not (shown in the panel too).
-   */
-  function useAccountViaCli(email: string, clickedAt?: number): string | null {
-    const received = Date.now();
-    const t0 = useStartMs(clickedAt, received);
-    const at = typeof clickedAt === "number" ? clickedAt : received;
-    const finish: UseFinish = (ok, text, cliMs, running = false) => {
-      useDone = { email, at, ok, text, until: running ? Infinity : Date.now() + (ok ? 10_000 : 30_000), ...(running ? { running } : {}) };
-      pushUsagePayload();
-      log(`use: ${email} ${Date.now() - t0}ms (${cliMs === null ? "cli not run" : `cli ${cliMs}ms`}, ${ok ? "ok" : running ? "still running" : "failed"}: ${text})`);
-      vscode.window.setStatusBarMessage(`claude-switch use ${email}: ${text.slice(0, 160)}`, 8000);
-    };
-    const refuse = (text: string): string => {
-      finish(false, text, null);
-      return text;
-    };
-    if (!allowed("accountWrites")) return refuse(observer.notice("accountWrites"));
-    if (usePending) return refuse(`already switching to ${usePending.email}`);
-    const panel = installedPanel();
-    if (!panelFresh(panel, Date.now()) || !(panel.accounts ?? []).some((a) => a.email === email)) {
-      return refuse("claude-switch does not list this account right now (panel.json missing, stale or without it)");
-    }
-    const run: UseRun = { email, started: Date.now(), finish };
-    const launch = switchRunner.start(["use", email], { timeoutMs: USE_STUCK_MS, onTimeout: () => stopWaitingForUse(run) });
-    if (!launch.started) return refuse(busyText(launch.running, Date.now()));
-    usePending = run;
-    pushUsagePayload();
-    void launch.done.then(
-      (res) => {
-        const cliMs = Date.now() - run.started;
-        const out = useOutcome(res);
-        void syncActive(true)
-          .catch((e: unknown) => {
-            log("use: re-resolve failed " + String(e));
-            return false;
-          })
-          .then(() => {
-            if (usePending === run) usePending = null; // after the UI timeout the panel already stopped showing "Switching…"
-            const now = accountsFile.accounts.find((a) => a.id === accountsFile.activeId)?.email;
-            if (out.ok && now?.toLowerCase() !== email.toLowerCase()) finish(false, `claude-switch exited without error but the active login is ${now ?? "unknown"}`, cliMs);
-            else finish(out.ok, out.text, cliMs);
-          });
-      },
-      (e: unknown) => {
-        // Not started (ENOENT, EACCES, E2BIG): without this the button stays "Switching…" until the UI timeout.
-        if (usePending === run) usePending = null;
-        finish(false, spawnFailureText(e, SWITCH_CLI), null);
-      },
-    );
-    return null;
-  }
-
-  /** The UI timeout of a `use`: the panel stops showing "Switching…" and says the run goes on; the process is never signaled and its exit is still handled. */
-  function stopWaitingForUse(run: UseRun): void {
-    if (usePending !== run) return;
-    usePending = null;
-    run.finish(false, `claude-switch use has been running for ${USE_STUCK_MS / 1000} s; the panel will update from panel.json when it finishes`, Date.now() - run.started, true);
-  }
-
-  /**
-   * The skip box: `claude-switch exclude|include <email>` through the same runner as
-   * `use` (one claude-switch run at a time, never signaled). While another run is in
-   * flight the change is refused with a warning, not queued. On success panel.json is
-   * re-read at once; on failure the CLI's message is shown and the webview drops its
-   * optimistic box state.
-   */
-  function setExcludedViaCli(email: string, excluded: boolean, clickedAt?: number): void {
-    const at = typeof clickedAt === "number" ? clickedAt : Date.now();
-    const cmd = excluded ? "exclude" : "include";
-    const fail = (text: string): void => {
-      skipFailed = { email, at, until: Date.now() + 30_000 };
-      pushUsagePayload();
-      log(`${cmd}: ${email} failed: ${text}`);
-      void vscode.window.showWarningMessage(`claude-switch ${cmd} ${email}: ${text}`);
-    };
-    if (!allowed("accountWrites")) {
-      fail(observer.notice("accountWrites"));
-      return;
-    }
-    if (!(installedPanel()?.accounts ?? []).some((a) => a.email === email)) {
-      fail("claude-switch does not list this account (panel.json missing or without it)");
-      return;
-    }
-    const launch = switchRunner.start([cmd, email]);
-    if (!launch.started) {
-      fail(`${busyText(launch.running, Date.now())}; try again when it ends`);
-      return;
-    }
-    void launch.done.then(
-      (res) => {
-        if (res.code !== 0) {
-          fail(lastLine(res.stderr) || lastLine(res.stdout) || exitText(res, cmd));
-          return;
-        }
-        const out = lastLine(res.stdout) || `${cmd} ${email}: done`;
-        log(`${cmd}: ${email} ok: ${out}`);
-        vscode.window.setStatusBarMessage(`claude-switch: ${out.slice(0, 160)}`, 8000);
-        pushUsagePayload(); // re-reads panel.json now, not after the watch debounce
-      },
-      (e: unknown) => fail(spawnFailureText(e, SWITCH_CLI)),
-    );
-  }
-
-  const usageFail = new Map<string, UsageFail>(); // accountId -> how its latest usage poll failed (a good poll clears it; a rate limit also ends with its backoff)
-
-  /**
-   * Token and organization for a reset claim (features/resets.ts), never refreshed here: the keychain for the active login (read
-   * fresh, with the login re-checked after the read), else the claude-switch vault (decidePassiveSource;
-   * the extension's own vault when the CLI has no file for it).
-   */
-  async function resetsCreds(id: string): Promise<{ token?: string; orgUuid?: string; why: string }> {
-    const activeIdent = async (): Promise<ActiveIdentity | undefined> => {
-      const m = await claudeJsonMtimeMs();
-      return m === undefined ? undefined : readIdentityFileAt(m);
-    };
-    const orgOf = (b: Record<string, unknown> | undefined): string | undefined => (typeof b?.organizationUuid === "string" ? b.organizationUuid : undefined);
-    const expired = (at: unknown): boolean => typeof at === "number" && Date.now() > at - 60_000;
-    const ident = await activeIdent();
-    if (ident?.id === id) {
-      const creds = await readClaudeCredentials();
-      if ((await activeIdent())?.id !== id) return { why: "the active login changed meanwhile" };
-      if (!creds) return { why: "no keychain token" };
-      if (expired(creds.expiresAt)) return { why: "token expired · Claude Code refreshes it" };
-      return { token: creds.token, orgUuid: orgOf(ident.block), why: "" };
-    }
-    const cli = await readCliVault(id, log);
-    const own = await readOwnLogin(id, cli?.claudeAiOauth);
-    const oauth = decidePassiveSource(own, cli?.claudeAiOauth) === "use-cli" ? cli?.claudeAiOauth : own;
-    const token = typeof oauth?.accessToken === "string" ? oauth.accessToken : undefined;
-    if (!token) return { why: "no stored token" };
-    if (expired(oauth?.expiresAt)) return { why: "token expired · claude-switch keeper refreshes it" };
-    let ownIdent: Record<string, unknown> | undefined;
-    try {
-      ownIdent = parseJsonObject(await logins.get(vaultIdentKey(id)));
-    } catch {
-      ownIdent = undefined;
-    }
-    return { token, orgUuid: orgOf(cli?.oauthAccount) ?? orgOf(ownIdent), why: "" };
-  }
 
   host.registerView("claudeSessionMonitor.limits", limitsView);
 
@@ -1192,26 +817,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const refreshMs = new DurationRing(); // the main-thread time of the recent refreshes, for the health file's p95
   const refresh = singleFlight(timedRefresh, (e) => stages.fail("refresh", e)); // a request while one runs shares it
   let tokenUsage: TokenUsage | null = null;
-  let officialUsage: OfficialUsage | null = null;
-  let officialUsageAcct: string | null = null; // account officialUsage was fetched for (the active card only shows its own)
-  let usageNote: string | null = null;
-  let lastUsageCheck = 0;
-  let usageFetchInflight = false;
   let disposed = false;
 
-  // Boot from the shared snapshots so gauges render immediately (with an honest
-  // "updated Xs ago" age) even before the first live fetch succeeds.
-  const bootSnap = readOfficialSnapshot();
-  if (bootSnap?.gauges.length && bootSnap.ts) {
-    officialUsage = { gauges: bootSnap.gauges, ts: bootSnap.ts };
-    const bootActive = accountsFile.activeId ?? null;
-    const bootOwn = bootActive && !bootSnap.acct ? readOfficialSnapshot(officialUsageFileFor(bootActive)) : undefined;
-    officialUsageAcct = snapshotAccount(bootSnap, bootActive, activeChangedAtMs, bootOwn);
-  }
-  for (const a of accountsFile.accounts) {
-    const s = readOfficialSnapshot(officialUsageFileFor(a.id));
-    if (s?.gauges.length && s.ts) usageByAccount.set(a.id, { usage: { gauges: s.gauges, ts: s.ts }, stale: !!s.tokenStale });
-  }
   let needsYouOnly = false;
   let workspaceOnlyOverride: boolean | undefined;
   const workspaceOnly = (): boolean => workspaceOnlyOverride ?? cfg().get<boolean>("workspaceOnly", false);
@@ -1268,892 +875,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (msg) vscode.window.showInformationMessage(msg);
   };
 
-  /**
-   * Fetch official usage, coordinated across ALL VS Code windows through the
-   * shared snapshot file: adopt fresher results other windows fetched, and
-   * fetch ourselves only when the snapshot is stale AND nobody else just tried
-   * AND the shared 429 backoff has expired — so the whole fleet stays at ~one
-   * request per usagePollSeconds no matter how many windows are open.
-   *
-   * `force` (manual refresh) bypasses freshness/attempt/backoff throttles and
-   * drops the cached keychain token, so switching Claude accounts is picked up
-   * immediately.
-   */
-  async function pollUsage(force: boolean): Promise<void> {
-    if (usageFetchInflight) return;
-    const now = Date.now() / 1000;
-    const usageEverySec = Math.max(5, cfg().get<number>("usagePollSeconds", 30));
-    const snap = readOfficialSnapshot();
-    const activeId = accountsFile.activeId ?? null;
-    const activeOwn = snap && !snap.acct && activeId ? readOfficialSnapshot(officialUsageFileFor(activeId)) : undefined;
-    const snapAcct = snap ? snapshotAccount(snap, activeId, activeChangedAtMs, activeOwn) : null;
-    if (!force && snap?.gauges.length && snap.ts && snapAcct === activeId && (!officialUsage || officialUsageAcct !== snapAcct || snap.ts > officialUsage.ts)) {
-      officialUsage = { gauges: snap.gauges, ts: snap.ts }; // another window fetched it for this login
-      officialUsageAcct = snapAcct;
-      if (activeId) usageFail.delete(activeId);
-    }
-    const inBackoff = !force && !!snap?.backoffUntil && now < snap.backoffUntil;
-    if (inBackoff) {
-      usageNote = RATE_LIMITED_NOTE;
-      if (activeId) usageFail.set(activeId, { kind: "rate_limited", httpStatus: 429, until: snap?.backoffUntil });
-    } else if (usageNote?.startsWith("usage API rate-limited")) {
-      usageNote = null;
-    }
-    if (!allowed("usagePolls")) {
-      if (force) pushUsagePayload();
-      return; // observer mode: only what the other windows' polls saved (adopted above on every tick)
-    }
-    if (force) {
-      cachedCreds = undefined; // re-read keychain: the account may have changed
-      usageNote = "refreshing usage from Anthropic…";
-    }
-    const fresh = !force && !!snap && now - snap.ts < usageEverySec;
-    const attempted = !force && !!snap?.attemptTs && now - snap.attemptTs < Math.min(30, usageEverySec);
-    if (fresh || inBackoff || attempted) {
-      if (force) pushUsagePayload();
-      return;
-    }
-
-    usageFetchInflight = true;
-    writeOfficialSnapshot({ ...(snap ?? { gauges: [], ts: 0 }), attemptTs: now });
-    if (force) pushUsagePayload(); // show the "refreshing…" note right away
-    try {
-      const creds = await readClaudeCredentialsCached();
-      if (!creds) {
-        log(`usage: no keychain token (${keychainFailure})`);
-        if (force)
-          usageNote = "not signed in to Claude Code on this Mac (no keychain credentials) — log in, then refresh";
-        return;
-      }
-      const r = await fetchOfficialUsage(resets.usageRequest(creds.token));
-      if (!r.ok && (r.status === 401 || r.status === 403)) {
-        cachedCreds = undefined; // token rotated -> re-read keychain
-        if (activeId) usageFail.set(activeId, { kind: "auth", httpStatus: r.status });
-      }
-      const nowSec = Date.now() / 1000;
-      const cur = readOfficialSnapshot() ?? { gauges: [], ts: 0 };
-      if (r.ok) {
-        // Record which account this usage belongs to: registry entry, per-account
-        // snapshot, and (when enabled) the token vault that lets the extension
-        // keep refreshing this account after the user logs into another one.
-        const ident = (await readActiveIdentity(creds.token)) ?? { id: "default", email: "this account" };
-        officialUsage = r.usage;
-        officialUsageAcct = ident.id;
-        usageNote = null;
-        writeOfficialSnapshot({ gauges: r.usage.gauges, ts: r.usage.ts, attemptTs: nowSec, acct: ident.id }); // clears backoff
-        log(`usage ok${force ? " (manual)" : ""}: ${r.usage.gauges.map((g) => `${g.key}=${Math.round(g.pct)}`).join(" ")}`);
-        const reg = upsertActiveAccount(readAccountsFile(), { ...ident, tokenExpiresAt: creds.expiresAt, tier: creds.tier }, nowSec);
-        // A fetch that raced an account switch (old token) keeps its usage but must not undo the switch.
-        setAccounts(activeNow && activeNow.id !== ident.id ? { ...reg, activeId: activeNow.id } : reg);
-        writeAccountsFile(accountsFile);
-        usageByAccount.set(ident.id, { usage: r.usage, stale: false });
-        writeOfficialSnapshot({ gauges: r.usage.gauges, ts: r.usage.ts, attemptTs: nowSec }, officialUsageFileFor(ident.id));
-        usageFail.delete(ident.id);
-        if (r.resets) resets.store(ident.id, r.usage.ts, r.resets);
-        if (await captureWanted(ident, creds)) captureRetry = true; // vaulted by captureActiveLogin (fresh reads + settle window)
-        const g5 = r.usage.gauges.find((g) => g.key === "session");
-        const g7 = r.usage.gauges.find((g) => g.key === "weekly");
-        appendLimitsHistory({
-          src: "ext",
-          acct: ident.id,
-          fh: g5?.pct ?? null,
-          fh_reset: g5?.resetMs ?? null,
-          sd: g7?.pct ?? null,
-          sd_reset: g7?.resetMs ?? null,
-          ts: nowSec,
-        });
-        notifications.usage(r.usage.gauges);
-        maybeAutoRotate();
-      } else if (r.status === 429) {
-        const next = after429(cur, nowSec, r.retryAfterSec, ACTIVE_429_CAP_SEC);
-        writeOfficialSnapshot(next);
-        usageNote = RATE_LIMITED_NOTE;
-        if (activeId) usageFail.set(activeId, { kind: "rate_limited", httpStatus: 429, until: next.backoffUntil });
-        log(`usage backoff ${next.backoffSec}s (429 #${next.streak429}, retry-after ${r.retryAfterSec ?? "-"})`);
-      } else if (force) {
-        // Manual refresh with no token / network / gauges: say so honestly.
-        usageNote =
-          r.status === 401 || r.status === 403
-            ? "not signed in to Claude Code, or the token is invalid (re-login, then refresh)"
-            : "could not reach the usage API — check network, then refresh";
-      }
-    } catch (e) {
-      log("usage rejected: " + String(e));
-    } finally {
-      usageFetchInflight = false;
-      pushUsagePayload(); // also on the no-credentials early return
-    }
-  }
-
-  /**
-   * Background refresh for accounts that are NOT the active login, using their
-   * stored tokens — slower cadence than the active poll, per-account snapshot
-   * files for cross-window single-flight, and honest staleness marking when a
-   * token has expired (Anthropic tokens outlive a logout for a few hours, so
-   * right after switching accounts this keeps the other account live).
-   */
-  async function pollOtherAccounts(force: boolean): Promise<void> {
-    if (othersInflight || !trackAllAccounts()) return;
-    const activeId = accountsFile.activeId;
-    const others = accountsFile.accounts.filter((a) => a.id !== activeId);
-    if (!others.length) return;
-    othersInflight = true;
-    let changed = false;
-    try {
-      const cadence = Math.max(120, cfg().get<number>("usagePollSeconds", 30) * 2);
-      // Without claude-switch its vault is never read, seeded or created: our own refresh keeps passive tokens alive.
-      const cliPresent = switchInstalled();
-      for (const a0 of others) {
-        let a = a0;
-        const file = officialUsageFileFor(a.id);
-        const snap = readOfficialSnapshot(file);
-        const nowSec = Date.now() / 1000;
-        const known = usageByAccount.get(a.id);
-        if (snap?.gauges.length && snap.ts && (!known?.usage || snap.ts > known.usage.ts)) {
-          usageByAccount.set(a.id, { usage: { gauges: snap.gauges, ts: snap.ts }, stale: !!snap.tokenStale });
-          usageFail.delete(a.id);
-          changed = true; // another window fetched it
-        }
-        if (!allowed("usagePolls")) continue; // observer mode: only what the other windows' polls saved
-        const cliBlob = cliPresent ? await readCliVault(a.id, log) : null;
-        const cliOauth = cliBlob?.claudeAiOauth;
-        let vault = await readOwnLogin(a.id, cliOauth);
-        const seatTier = cliOauth ? claudePlanTier(cliOauth.rateLimitTier, cliOauth.subscriptionType, cliBlob?.oauthAccount?.seatTier) : undefined;
-        if (seatTier && seatTier !== a.tier && allowed("accountWrites")) {
-          // The plan label (and the panel's price order) follows the CLI vault's seat tier, also for never-active logins.
-          const f = readAccountsFile();
-          setAccounts({ ...f, accounts: f.accounts.map((x) => (x.id === a.id ? { ...x, tier: seatTier } : x)) });
-          writeAccountsFile(accountsFile);
-          a = accountsFile.accounts.find((x) => x.id === a.id) ?? a;
-          changed = true;
-        }
-        const source = decidePassiveSource(vault, cliOauth);
-        let seeded = false;
-        let cliToken: string | undefined;
-        if (cliOauth && source === "use-cli") {
-          // The CLI keeper owns this token: poll with it and mirror it into our own vault.
-          cliToken = cliOauth.accessToken;
-          if (vault?.refreshToken !== cliOauth.refreshToken || vault?.accessToken !== cliOauth.accessToken || vault?.expiresAt !== cliOauth.expiresAt) {
-            try {
-              await logins.store(vaultOauthKey(a.id), JSON.stringify(cliOauth));
-              if (cliOauth.accessToken) await logins.store(`csm.token.${a.id}`, cliOauth.accessToken);
-            } catch (e) {
-              log("oauth vault store failed: " + String(e));
-            }
-            vault = cliOauth;
-            const f = readAccountsFile();
-            setAccounts({
-              ...f,
-              accounts: f.accounts.map((x) => (x.id === a.id ? { ...withoutNeedsLogin(x), tokenExpiresAt: cliOauth.expiresAt } : x)),
-            });
-            writeAccountsFile(accountsFile);
-            a = accountsFile.accounts.find((x) => x.id === a.id) ?? a;
-            changed = true;
-          }
-        } else if (cliPresent && !cliKeepsOwnVault() && vault && source === "use-own-and-seed" && shouldSeed(seededRefreshTokens.get(a.id), vault.refreshToken) && (await seedOwnerConfirmed(a.id, vault))) {
-          let ident: Record<string, unknown> | undefined;
-          try {
-            ident = parseJsonObject(await logins.get(vaultIdentKey(a.id)));
-          } catch {
-            ident = undefined;
-          }
-          seeded = await writeCliVault(a.id, buildSeedBlob(vault, ident, Date.now()), log);
-          if (seeded) {
-            seededRefreshTokens.set(a.id, vault.refreshToken);
-            log(`cli vault seeded (acct ${a.id.slice(0, 8)})`);
-          }
-        }
-        // The keeper owns refresh as soon as the CLI vault holds this account; our own refresh stays only for machines without it.
-        const keeperOwns = cliPresent && (!!cliOauth || seeded || seededRefreshTokens.has(a.id));
-        if (!keeperOwns && keeperWaiting.delete(a.id)) changed = true; // our own refresh owns it (again): no keeper note
-        if (vault && healNeedsLogin(a, vault)) changed = true;
-        if (keeperOwns) {
-          if (a.needsLogin && source === "use-cli") {
-            const f = readAccountsFile();
-            setAccounts({ ...f, accounts: f.accounts.map((x) => (x.id === a.id ? withoutNeedsLogin(x) : x)) });
-            writeAccountsFile(accountsFile);
-            a = accountsFile.accounts.find((x) => x.id === a.id) ?? a;
-          }
-          const best = source === "use-cli" ? cliOauth : vault;
-          if (typeof best?.expiresAt === "number" && Date.now() > best.expiresAt) {
-            if (!keeperWaiting.has(a.id)) log(`acct ${a.id.slice(0, 8)}: tokens expired, waiting for claude-switch keeper`);
-            keeperWaiting.add(a.id);
-            const cur = usageByAccount.get(a.id);
-            if (cur && !cur.stale) usageByAccount.set(a.id, { usage: cur.usage, stale: true });
-            changed = true;
-            continue;
-          }
-          if (keeperWaiting.delete(a.id)) changed = true;
-        } else if (vault && needsRefresh(vault, Date.now(), REFRESH_MARGIN_MS) && (await refreshStoredAccount(a.id, vault, force))) {
-          a = accountsFile.accounts.find((x) => x.id === a.id) ?? a;
-          changed = true;
-        }
-        if (!keeperOwns && a.tokenExpiresAt != null && Date.now() > a.tokenExpiresAt) {
-          if (snap && !snap.tokenStale) writeOfficialSnapshot({ ...snap, tokenStale: true }, file);
-          const cur = usageByAccount.get(a.id);
-          if (cur && !cur.stale) {
-            usageByAccount.set(a.id, { usage: cur.usage, stale: true });
-            changed = true;
-          }
-          continue; // token is known-dead: don't burn a request on a guaranteed 401
-        }
-        const freshEnough = !force && !!snap && nowSec - snap.ts < cadence;
-        const attempted = !force && !!snap?.attemptTs && nowSec - snap.attemptTs < Math.min(60, cadence);
-        let token: string | undefined = cliToken;
-        const readToken = async (): Promise<string | undefined> => {
-          try {
-            return token ?? (await logins.get(`csm.token.${a.id}`));
-          } catch {
-            return undefined;
-          }
-        };
-        if (snap?.rejectedFp && !freshEnough && !attempted) token = await readToken(); // a new token for a rejected account is tried at once
-        const inBackoff = !force && backoffHolds(snap, nowSec, tokenFingerprint(token));
-        if (inBackoff && !liveUsageFail(usageFail.get(a.id), nowSec * 1000)) {
-          usageFail.set(a.id, snap?.tokenStale ? { kind: "auth" } : { kind: "rate_limited", httpStatus: 429, until: snap?.backoffUntil }); // this or another window's poll failed
-          changed = true;
-        }
-        if (freshEnough || attempted || inBackoff) continue;
-        token = await readToken();
-        if (!token) {
-          const cur = usageByAccount.get(a.id);
-          if (cur && !cur.stale) {
-            usageByAccount.set(a.id, { usage: cur.usage, stale: true });
-            changed = true;
-          }
-          continue;
-        }
-        writeOfficialSnapshot({ ...(snap ?? { gauges: [], ts: 0 }), attemptTs: nowSec }, file);
-        let used = token;
-        let r = await fetchOfficialUsage(resets.usageRequest(token));
-        if (!r.ok && (r.status === 401 || r.status === 403) && !keeperOwns) {
-          const v2 = await readOwnLogin(a.id, cliOauth);
-          const t2 = v2 ? await refreshStoredAccount(a.id, v2, true) : undefined;
-          if (t2) {
-            used = t2;
-            r = await fetchOfficialUsage(resets.usageRequest(t2));
-          }
-        }
-        const now2 = Date.now() / 1000;
-        const cur2 = readOfficialSnapshot(file) ?? { gauges: [], ts: 0 };
-        if (r.ok) {
-          usageByAccount.set(a.id, { usage: r.usage, stale: false });
-          writeOfficialSnapshot({ gauges: r.usage.gauges, ts: r.usage.ts, attemptTs: now2 }, file);
-          usageFail.delete(a.id);
-          if (r.resets) resets.store(a.id, r.usage.ts, r.resets);
-          changed = true;
-          log(`usage ok (acct ${a.id.slice(0, 8)}): ${r.usage.gauges.map((g) => `${g.key}=${Math.round(g.pct)}`).join(" ")}`);
-        } else if (r.status === 401 || r.status === 403) {
-          // Token revoked/expired server-side: keep last-known data, mark stale, and retry
-          // after 30 min doubling per rejection up to 4 h; another token is tried at once.
-          const next = afterRejected(cur2, now2, tokenFingerprint(used));
-          writeOfficialSnapshot(next, file);
-          const cur = usageByAccount.get(a.id);
-          usageByAccount.set(a.id, { usage: cur?.usage ?? null, stale: true });
-          usageFail.set(a.id, { kind: "auth", httpStatus: r.status });
-          changed = true;
-          log(`usage acct ${a.id.slice(0, 8)}: token rejected (${r.status}), #${next.rejectStreak}, next try in ${Math.round(next.backoffSec / 60)} min`);
-        } else if (r.status === 429) {
-          const next = after429(cur2, now2, r.retryAfterSec, OTHER_429_CAP_SEC);
-          writeOfficialSnapshot(next, file);
-          usageFail.set(a.id, { kind: "rate_limited", httpStatus: 429, until: next.backoffUntil });
-          changed = true;
-          log(`usage backoff (acct ${a.id.slice(0, 8)}) ${next.backoffSec}s (429 #${next.streak429}, retry-after ${r.retryAfterSec ?? "-"})`);
-        }
-      }
-    } catch (e) {
-      log("pollOtherAccounts error: " + String(e));
-    } finally {
-      othersInflight = false;
-    }
-    if (changed) pushUsagePayload();
-  }
-
-  // --- Account rotation (pure logic in src/rotation.ts) ---------------------
-  let lastSwitchTs = 0;
-  let switchInflight = false;
-  const seededRefreshTokens = new Map<string, string | undefined>(); // accountId -> refresh token last seeded into the CLI vault
-  const seedHolds = new Map<string, OwnerHold>(); // accountId -> own login the profile did not confirm for a seed (loginOwner.ts)
-  const foreignLogged = new Set<string>(); // ownerKey of the stored logins readOwnLogin turned down, each logged once
-  const refreshFailTs = new Map<string, number>(); // accountId -> ms of the last failed refresh
-  const httpFetch: FetchLike = (url, init) => fetch(url, init);
-
-  async function readVaultOauth(id: string): Promise<OAuthBlob | undefined> {
-    try {
-      return parseJsonObject(await logins.get(vaultOauthKey(id))) as OAuthBlob | undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  /** True when the stored login `own` of `id` is known to be this computer's (loginScope.ts). */
-  async function storedHere(id: string, own: OAuthBlob, cli: OAuthBlob | undefined): Promise<boolean> {
-    try {
-      return isOwnLogin(own, await logins.get(vaultOriginKey(id)), cli);
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * The stored login of a passive account, to seed, refresh or claim with. With
-   * claude-switch, whose vault (`cli`: its entry) every tool on this computer
-   * refreshes from, a login not known to be this computer's counts as none: an
-   * older build in a remote window left another computer's under the same key.
-   * Without claude-switch nothing is seeded and an unmarked login is used as before.
-   */
-  async function readOwnLogin(id: string, cli: OAuthBlob | undefined): Promise<OAuthBlob | undefined> {
-    const own = await readVaultOauth(id);
-    if (!own || !switchInstalled() || (await storedHere(id, own, cli))) return own;
-    const key = ownerKey(id, own.refreshToken);
-    if (!foreignLogged.has(key)) log(`stored login of acct ${id.slice(0, 8)} is not known to be this computer's: not seeded, refreshed or switched to`);
-    foreignLogged.add(key);
-    return undefined;
-  }
-
-  /** Whose login this is, per api/oauth/profile with the usage poll's headers; no request without a live access token. */
-  async function askProfile(login: OAuthBlob | undefined): Promise<ProfileAnswer> {
-    if (!login?.accessToken || !profileAskable(login, Date.now())) return { uuid: null, reason: "no live access token" };
-    return fetchProfileAnswer(resets.usageRequest(login.accessToken).headers, (url, init) => fetch(url, init));
-  }
-
-  /**
-   * Seed gate (2026-11-27, incident 2026-11-26: B's login, vaulted under A, was
-   * seeded over A's claude-switch entry and the keeper refreshed it as A). True
-   * only when the profile names `id` for the own vault login. An expired login
-   * is not asked about (no seed until our own refresh renews it); a login
-   * another account owns is refused for good (its own refresh stops too, see
-   * refreshStoredAccount); no answer waits 5 min. Never flags needsLogin.
-   */
-  async function seedOwnerConfirmed(id: string, own: OAuthBlob): Promise<boolean> {
-    if (!profileAskable(own, Date.now())) return false;
-    const key = ownerKey(id, own.refreshToken);
-    if (heldFor(seedHolds.get(id), key, Date.now())) return false;
-    const answer = await askProfile(own);
-    const j = judgeOwner(seedHolds.get(id), key, id, answer, Date.now(), SEED_HOLDS);
-    if (!j.hold) {
-      seedHolds.delete(id);
-      return true;
-    }
-    seedHolds.set(id, j.hold);
-    if (j.log) {
-      log(
-        j.verdict === "mismatch"
-          ? `cli vault seed refused (acct ${id.slice(0, 8)}): login belongs to acct ${String(answer.uuid).slice(0, 8)}`
-          : `cli vault seed postponed (acct ${id.slice(0, 8)}): profile gave no answer (${answer.reason}), asking again in 5 min`,
-      );
-    }
-    return false;
-  }
-
-  // --- Login capture (pure decisions in src/capture.ts) ----------------------
-  let captureInflight = false;
-  let captureForceQueued = false; // a forced capture arrived mid-pass: the next pass runs forced
-  let captureRetry = false; // fresh keychain read wanted on the next tick (failed store, mid-read switch, usage-poll nudge)
-  let captureFails = 0; // consecutive failed stores: only the first one schedules that retry
-  let captureMidReadRetried = false; // the account changed during the last keychain read and was re-read once
-  let captureMtimeMs: number | undefined; // ~/.claude.json mtime seen on the last tick
-  let captureIdent: ActiveIdentity | undefined; // its parsed oauthAccount (change probe only)
-  let captureKcTs = 0; // ms of the capture loop's last fresh keychain read
-  let captureDirty = false; // oauthAccount edited (same account) since that read: read within 5 s
-  let capturePending: PendingCapture | null = null; // changed login waiting out the settle window
-  let captureHold: OwnerHold | null = null; // last settled pair the profile did not confirm, and until when it is not asked again
-
-  /** Other accounts whose vaulted blob holds this refresh token (stale data or an earlier mismatched pair). */
-  async function vaultOwners(id: string, refreshToken: string | undefined): Promise<string[]> {
-    if (!refreshToken) return [];
-    const owners: string[] = [];
-    for (const a of readAccountsFile().accounts) {
-      if (a.id !== id && (await readVaultOauth(a.id))?.refreshToken === refreshToken) owners.push(a.id);
-    }
-    return owners;
-  }
-
-  /** True when the keychain blob differs from what is vaulted for this identity, or what is vaulted lacks this computer's mark. */
-  async function captureWanted(ident: ActiveIdentity, creds: ClaudeCredentials): Promise<boolean> {
-    if (!trackAllAccounts()) return false;
-    const stored = await readVaultOauth(ident.id);
-    const vaulted = stored && (await storedHere(ident.id, stored, undefined)) ? stored : null;
-    return decideCapture({ identity: ident, keychain: creds.oauth ?? null, vaulted }) === "store";
-  }
-
-  /**
-   * Write a settled login under `ident.id`. The pair held for the settle window
-   * (30 s when `owners` is non-empty) and the profile named `ident.id` for it
-   * (captureOwnerConfirmed), so the same refresh token vaulted under another id
-   * is moved here (that id's entries are deleted). False when a store failed.
-   */
-  async function writeVault(ident: ActiveIdentity, creds: ClaudeCredentials, owners: string[]): Promise<boolean> {
-    const rt = creds.oauth?.refreshToken;
-    try {
-      await logins.store(`csm.token.${ident.id}`, creds.token);
-      await logins.store(vaultOauthKey(ident.id), JSON.stringify(creds.oauth));
-      if (ident.block) await logins.store(vaultIdentKey(ident.id), JSON.stringify(ident.block));
-      for (const other of owners) {
-        if ((await readVaultOauth(other))?.refreshToken !== rt) continue;
-        await logins.delete(vaultOauthKey(other));
-        await logins.delete(vaultIdentKey(other));
-        await logins.delete(`csm.token.${other}`);
-        log(`capture: moved vault entry from ${other.slice(0, 8)} to ${ident.id.slice(0, 8)} after a 30 s settle`);
-      }
-    } catch (e) {
-      log(`capture: vault store failed (acct ${ident.id.slice(0, 8)}): ${String(e)}`);
-      return false;
-    }
-    return true;
-  }
-
-  /**
-   * Capture gate (2026-11-27, incident 2026-11-26: a failed switch rollback left
-   * B's login in the keychain while ~/.claude.json named A, and the 30 s settle
-   * vaulted it under A). True only when the profile names `ident.id` for the
-   * keychain login. Another account: not asked again for 5 min; no answer: 60 s;
-   * each logged once per (account, refresh token) pair.
-   */
-  async function captureOwnerConfirmed(ident: ActiveIdentity, login: OAuthBlob | undefined): Promise<boolean> {
-    const key = ownerKey(ident.id, login?.refreshToken);
-    if (heldFor(captureHold, key, Date.now())) return false;
-    const answer = await askProfile(login);
-    const j = judgeOwner(captureHold, key, ident.id, answer, Date.now(), CAPTURE_HOLDS);
-    captureHold = j.hold;
-    if (j.hold && j.log) {
-      log(
-        j.verdict === "mismatch"
-          ? `capture: keychain login belongs to acct ${String(answer.uuid).slice(0, 8)} while ~/.claude.json names ${ident.id.slice(0, 8)}: not vaulted`
-          : `capture: could not confirm whose login the keychain holds (acct ${ident.id.slice(0, 8)}, ${answer.reason}): not vaulted, asking again in 60 s`,
-      );
-    }
-    return !j.hold;
-  }
-
-  /**
-   * The one code path that vaults the active login. Takes a pair read FRESH on
-   * this tick (keychain + ~/.claude.json), stores only once the settle window
-   * confirmed the pair (3 s; 30 s when the token would move from another id)
-   * AND the profile named this account for the login (captureOwnerConfirmed;
-   * "unconfirmed" otherwise: nothing stored or deleted, not a store failure),
-   * then records the account in the registry (which clears needsLogin).
-   */
-  async function vaultActiveLogin(ident: ActiveIdentity, creds: ClaudeCredentials): Promise<"stored" | "skipped" | "waiting" | "unconfirmed" | "failed"> {
-    if (!(await captureWanted(ident, creds))) {
-      capturePending = null;
-      return "skipped";
-    }
-    const rt = creds.oauth?.refreshToken;
-    const owners = await vaultOwners(ident.id, rt);
-    const minMs = owners.length ? CAPTURE_MOVE_SETTLE_MS : CAPTURE_SETTLE_MS;
-    const settle = settleCapture(capturePending, { accountUuid: ident.id, refreshToken: rt }, Date.now(), minMs);
-    capturePending = settle.pending;
-    if (settle.action === "wait") return "waiting";
-    if (!(await captureOwnerConfirmed(ident, creds.oauth))) return "unconfirmed";
-    if (!(await writeVault(ident, creds, owners))) return "failed";
-    refreshFailTs.delete(ident.id);
-    setAccounts(
-      upsertActiveAccount(
-        readAccountsFile(),
-        { id: ident.id, email: ident.email, tokenExpiresAt: creds.expiresAt, tier: creds.tier },
-        Date.now() / 1000,
-      ),
-    );
-    writeAccountsFile(accountsFile);
-    log(`capture: vaulted login (acct ${ident.id.slice(0, 8)})`);
-    return "stored";
-  }
-
-  /**
-   * Follow ~/.claude.json through its mtime (parse only on change). True when
-   * the logged-in account changed; an edited oauthAccount of the same account
-   * marks captureDirty; unrelated rewrites (every few seconds) change nothing.
-   */
-  async function noteClaudeJson(mtimeMs: number | undefined): Promise<boolean> {
-    if (mtimeMs === captureMtimeMs) return false;
-    captureMtimeMs = mtimeMs;
-    const ident = mtimeMs === undefined ? undefined : await readIdentityFileAt(mtimeMs);
-    const change = classifyIdentityChange(captureIdent, ident);
-    captureIdent = ident;
-    if (change === "block") captureDirty = true;
-    return change === "account";
-  }
-
-  /** Read keychain then ~/.claude.json fresh (never mtime-cached) and hand the pair to vaultActiveLogin. */
-  async function captureFreshPair(now: number): Promise<void> {
-    const before = captureIdent;
-    const creds = before ? await readClaudeCredentials() : undefined;
-    const ident = creds ? await readIdentityFile() : undefined;
-    if (!creds || !ident) {
-      capturePending = null;
-      return;
-    }
-    cachedCreds = { creds, ts: now / 1000 };
-    if (ident.id !== before?.id && !captureMidReadRetried) {
-      captureMidReadRetried = true; // account switched during the keychain read: re-read once on the next tick
-      captureRetry = true;
-      return;
-    }
-    captureMidReadRetried = false;
-    const res = await vaultActiveLogin(ident, creds);
-    if (res === "stored" || res === "skipped") captureFails = 0;
-    else if (res === "failed" && ++captureFails === 1) captureRetry = true; // retry once on the next tick
-  }
-
-  /**
-   * Called every tick: stat ~/.claude.json; when the account or its oauthAccount
-   * changed, a settle confirmation is due, or 60 s passed, read the login fresh
-   * (captureFreshPair), so a /login is captured even while the usage API is
-   * rate-limited.
-   */
-  async function captureActiveLogin(force: boolean): Promise<void> {
-    if (!allowed("accountWrites") || switchInflight || !trackAllAccounts() || process.platform !== "darwin") return;
-    if (captureInflight) {
-      if (force) captureForceQueued = true; // don't drop a manual refresh: the next pass runs forced
-      return;
-    }
-    captureInflight = true;
-    try {
-      const forced = force || captureForceQueued;
-      captureForceQueued = false;
-      const now = Date.now();
-      const uuidChanged = await noteClaudeJson(await claudeJsonMtimeMs());
-      if (uuidChanged) cachedCreds = undefined; // another login: drop the 300 s keychain cache
-      const retry = captureRetry;
-      captureRetry = false;
-      const confirm = !!capturePending && now - capturePending.observedAt >= capturePending.holdMs;
-      const stale = (captureDirty && now - captureKcTs >= 5_000) || now - captureKcTs >= 60_000;
-      if (!(forced || uuidChanged || retry || confirm || stale)) return;
-      captureKcTs = now;
-      captureDirty = false;
-      await captureFreshPair(now);
-    } catch (e) {
-      log("capture error: " + String(e));
-    } finally {
-      captureInflight = false;
-    }
-  }
-
-  /** Clear needsLogin once the vault no longer holds the rejected token (another window refreshed it); true when cleared. */
-  function healNeedsLogin(a: AccountInfo, vault: OAuthBlob): boolean {
-    if (!a.needsLogin || refreshBlocked(a, vault.refreshToken)) return false;
-    const f = readAccountsFile(); // fresh read: another window may have written the registry
-    setAccounts({ ...f, accounts: f.accounts.map((x) => (x.id === a.id ? withoutNeedsLogin(x) : x)) });
-    writeAccountsFile(accountsFile);
-    log(`needsLogin cleared (acct ${a.id.slice(0, 8)}): vault holds a newer refresh token`);
-    return true;
-  }
-
-  /**
-   * Transient failure (429, 5xx, network): retry after the 10-minute backoff.
-   * Permanent (invalid_grant) only when the vault STILL holds the token that was
-   * sent: otherwise another window rotated the single-use refresh token first.
-   * A permanent failure flags needsLogin (+ token fingerprint) so background
-   * refresh stops until the vault holds a different token or a new login.
-   */
-  async function recordRefreshFailure(
-    id: string,
-    sentRefreshToken: string | undefined,
-    r: { permanent: boolean; status: number | null; snippet: string },
-  ): Promise<void> {
-    const permanent = r.permanent && (await readVaultOauth(id))?.refreshToken === sentRefreshToken;
-    const kind = permanent ? "permanent" : r.permanent ? "transient: vault rotated elsewhere" : "transient";
-    log(`oauth refresh failed (acct ${id.slice(0, 8)}, ${kind}): HTTP ${r.status ?? "-"} ${r.snippet}`);
-    if (!permanent) {
-      refreshFailTs.set(id, Date.now());
-      return;
-    }
-    refreshFailTs.delete(id);
-    const f = readAccountsFile(); // another window may have a fresher registry
-    const flag = { needsLogin: true, needsLoginFp: tokenFingerprint(sentRefreshToken) };
-    setAccounts({ ...f, accounts: f.accounts.map((x) => (x.id === id ? { ...x, ...flag } : x)) });
-    writeAccountsFile(accountsFile);
-    const cur = usageByAccount.get(id);
-    usageByAccount.set(id, { usage: cur?.usage ?? null, stale: true });
-  }
-
-  /**
-   * Refresh an INACTIVE account's stored token pair (never the active login:
-   * Claude Code owns that one), nor a login the profile gave to another account
-   * (seedOwnerConfirmed): refreshing it as this account would rotate the other
-   * account's token. Returns the new access token, or undefined on failure (the
-   * existing stale/backoff handling then applies).
-   */
-  async function refreshStoredAccount(id: string, oauth: OAuthBlob, force: boolean): Promise<string | undefined> {
-    if (id === accountsFile.activeId) return undefined;
-    const entry = accountsFile.accounts.find((x) => x.id === id);
-    if (entry && refreshBlocked(entry, oauth.refreshToken)) return undefined; // rejected token still vaulted: wait for a new login
-    if (heldFor(seedHolds.get(id), ownerKey(id, oauth.refreshToken), Date.now())?.verdict === "mismatch") return undefined; // another account's login: never refresh it as this one
-    const failed = refreshFailTs.get(id);
-    if (!force && failed && Date.now() - failed < 10 * 60_000) return undefined;
-    const r = await refreshOAuth(oauth, httpFetch, Date.now());
-    if (!r.ok) {
-      await recordRefreshFailure(id, oauth.refreshToken, r);
-      return undefined;
-    }
-    const next = r.blob;
-    refreshFailTs.delete(id);
-    try {
-      await logins.store(vaultOauthKey(id), JSON.stringify(next));
-      await logins.store(`csm.token.${id}`, next.accessToken);
-    } catch (e) {
-      log("oauth vault store failed: " + String(e));
-    }
-    setAccounts({
-      ...accountsFile,
-      accounts: accountsFile.accounts.map((x) => (x.id === id ? { ...withoutNeedsLogin(x), tokenExpiresAt: next.expiresAt } : x)),
-    });
-    writeAccountsFile(accountsFile);
-    const file = officialUsageFileFor(id);
-    const snap = readOfficialSnapshot(file);
-    if (snap?.tokenStale) {
-      const { tokenStale: _t, backoffUntil: _b, backoffSec: _s, ...rest } = snap;
-      writeOfficialSnapshot(rest, file);
-    }
-    const cur = usageByAccount.get(id);
-    if (cur?.stale) usageByAccount.set(id, { usage: cur.usage, stale: false });
-    log(`oauth refreshed (acct ${id.slice(0, 8)})`);
-    return next.accessToken;
-  }
-
-  function securityExec(args: string[]): Promise<string | undefined> {
-    return new Promise((resolve, reject) => {
-      // Never propagate `err` itself: execFile errors embed the full argv (which
-      // may carry credentials) in err.message/err.cmd. Report code + stderr only.
-      execFile(SECURITY, args, { encoding: "utf8", timeout: 8000 }, (err, stdout, stderr) => {
-        if (err) {
-          const code = (err as NodeJS.ErrnoException).code ?? "error";
-          reject(new Error(`security ${args[0]} failed (${String(code)}): ${String(stderr || "").trim().slice(0, 200)}`));
-        } else resolve(String(stdout).trim());
-      });
-    });
-  }
-
-  const switchDeps: SwitchDeps = {
-    lock: () => acquireSwitchLock(path.join(MONITOR_DIR, "account-switch.lock")),
-    readKeychain: async () => {
-      const user = process.env.USER || os.userInfo().username || "";
-      try {
-        return await securityExec(["find-generic-password", "-a", user, "-w", "-s", KEYCHAIN_SERVICE]);
-      } catch {
-        return undefined;
-      }
-    },
-    writeKeychain: async (json) => {
-      const user = process.env.USER || os.userInfo().username || "";
-      // Hex-encoded (-X) exactly like the Claude CLI writes it; argv exposure is identical to the CLI's own login.
-      await securityExec(["add-generic-password", "-U", "-a", user, "-s", KEYCHAIN_SERVICE, "-X", Buffer.from(json, "utf8").toString("hex")]);
-    },
-    getSecret: async (k) => logins.get(k),
-    setSecret: async (k, v) => logins.store(k, v),
-    readClaudeJson: async () => {
-      try {
-        return await fs.promises.readFile(`${os.homedir()}/.claude.json`, "utf8");
-      } catch {
-        return undefined;
-      }
-    },
-    writeClaudeJson: async (text) => {
-      const file = `${os.homedir()}/.claude.json`;
-      const tmp = `${file}.csm-${process.pid}.tmp`;
-      let mode = 0o600;
-      try {
-        mode = (await fs.promises.stat(file)).mode & 0o777;
-      } catch {
-        /* keep default */
-      }
-      await fs.promises.writeFile(tmp, text, { mode });
-      await fs.promises.rename(tmp, file);
-    },
-    fetchFn: httpFetch,
-    now: () => Date.now(),
-  };
-
-  async function switchToAccount(targetId: string, auto = false): Promise<void> {
-    if (!(auto ? allowed("rotation") : observer.actionAllowed("accountWrites"))) return; // observer mode: no keychain or ~/.claude.json write
-    if (process.platform !== "darwin") {
-      vscode.window.showErrorMessage("Agent Sessions: switching Claude accounts is only supported on macOS.");
-      return;
-    }
-    if (switchInflight) return;
-    setAccounts(readAccountsFile());
-    const target = accountsFile.accounts.find((a) => a.id === targetId);
-    if (!target) {
-      vscode.window.showErrorMessage("Agent Sessions: unknown Claude account.");
-      return;
-    }
-    if (target.id === accountsFile.activeId) {
-      vscode.window.showInformationMessage(`Agent Sessions: already on ${target.email}.`);
-      return;
-    }
-    switchInflight = true;
-    try {
-      if (switchInstalled() && (await readVaultOauth(targetId)) && !(await readOwnLogin(targetId, (await readCliVault(targetId, log))?.claudeAiOauth))) {
-        vscode.window.showErrorMessage(`Agent Sessions: the stored login of ${target.email} may belong to another computer. Log in with it once here (claude /login).`);
-        return;
-      }
-      const r = await performSwitch(switchDeps, targetId, target.email);
-      if (!r.ok) {
-        vscode.window.showErrorMessage(`Agent Sessions: ${r.error}`);
-        return;
-      }
-      if (r.refreshed?.accessToken) {
-        await logins.store(`csm.token.${targetId}`, r.refreshed.accessToken);
-      }
-      lastSwitchTs = Date.now();
-      setAccounts({ ...readAccountsFile(), activeId: targetId });
-      writeAccountsFile(accountsFile);
-      cachedCreds = undefined;
-      identityCache = undefined;
-      vscode.window.showInformationMessage(
-        `${auto ? "Auto-rotate: s" : "S"}witched Claude Code to ${r.email}. New sessions use it; running sessions switch at their next token refresh.`,
-      );
-      await pollUsage(true);
-    } catch (e) {
-      log("switch failed: " + String(e));
-      vscode.window.showErrorMessage(`Agent Sessions: could not switch accounts (${String(e)})`);
-    } finally {
-      switchInflight = false;
-    }
-  }
-
-  function maybeAutoRotate(): void {
-    if (!allowed("rotation")) return;
-    const c = cfg();
-    const rc = {
-      autoRotate: autoRotateOn(c.get<boolean>("autoRotate", false), switchInstalled()), // claude-switch rotates by itself
-      rotateAtPercent: c.get<number>("rotateAtPercent", 90),
-    };
-    if (!rc.autoRotate || switchInflight) return;
-    const views = currentAccountCtx().accounts;
-    const active = views.find((a) => a.active);
-    const best = pickBestAccount(views);
-    if (!active || !best || !shouldAutoRotate(active, best, rc, lastSwitchTs, Date.now())) return;
-    if (readAccountsFile().activeId !== active.id) return; // another window already switched
-    void switchToAccount(best.id, true);
-  }
-
-  async function pickAndSwitchAccount(): Promise<void> {
-    const views = currentAccountCtx().accounts;
-    if (!views.length) {
-      vscode.window.showInformationMessage("Agent Sessions: only one Claude account is known. Log in with another one (claude /login) first.");
-      return;
-    }
-    const bestId = pickBestAccount(views)?.id;
-    const picked = await vscode.window.showQuickPick(
-      views.map((v) => ({
-        label: `${v.stale ? "$(circle-slash) " : ""}${v.email}${v.active ? " (active)" : ""}${v.id === bestId ? " ★" : ""}`,
-        description: v.stale ? "(needs /login)" : remainingSummary(v.gauges),
-        id: v.id,
-      })),
-      { placeHolder: "Switch Claude Code to which account?" },
-    );
-    if (picked) await switchToAccount(picked.id);
-  }
-
-  async function rotateToBest(): Promise<void> {
-    const views = currentAccountCtx().accounts;
-    const best = pickBestAccount(views);
-    if (!best) {
-      vscode.window.showInformationMessage("Agent Sessions: no other Claude account with usage data to rotate to.");
-      return;
-    }
-    if (best.active) {
-      vscode.window.showInformationMessage("Already on the account with the most headroom");
-      return;
-    }
-    await switchToAccount(best.id);
-  }
-
-  // --- Active login (pure resolution in src/activeAccount.ts) ---------------
-  // ~/.claude.json oauthAccount (a stat per tick, parsed on change) and a fresh
-  // claude-switch panel.json (only with its CLI installed) both name the active login; the fresher one becomes
-  // the registry's activeId right away. A usage fetch or a vault write used to be
-  // the only way to move it, and after a claude-switch switch neither happens:
-  // the usage API 429s the newly active token and the token is already vaulted.
-  let ownActive: ActiveCandidate | undefined; // last ~/.claude.json read that had an identity
-  let activeNow: ActiveCandidate | undefined; // the last resolved active login
-  let activeRuns = 0; // syncActive calls started
-  let activeApplied = 0; // newest call that resolved: an older one finishing later is dropped
-  let activeInflight = 0;
-
-  /** Re-resolve the active login (a tick skips while another call runs; `force` never does); true when activeId moved. */
-  async function syncActive(force = false): Promise<boolean> {
-    if (!force && activeInflight) return false;
-    const run = ++activeRuns;
-    activeInflight++;
-    try {
-      const mtimeMs = await claudeJsonMtimeMs();
-      const ident = mtimeMs === undefined ? undefined : await readIdentityFileAt(mtimeMs);
-      if (run < activeApplied) return false;
-      activeApplied = run;
-      if (ident && mtimeMs !== undefined) ownActive = { id: ident.id, email: ident.email, atMs: mtimeMs, source: "claude.json" };
-      activeNow = pickActive(ownActive, panelActive(installedPanel(), Date.now()));
-      return activeNow ? applyActive(activeNow) : false;
-    } finally {
-      activeInflight--;
-    }
-  }
-
-  /** Make `next` the registry's active login when it is not already; the next usage poll re-reads the keychain. */
-  function applyActive(next: ActiveCandidate): boolean {
-    if (next.id === accountsFile.activeId) return false;
-    const disk = readAccountsFile();
-    setAccounts(markActive(disk, next, Date.now() / 1000));
-    if (!alreadyActive(disk, next.id) && allowed("accountWrites")) writeAccountsFile(accountsFile); // every window follows the switch within a tick: only the first one writes
-    cachedCreds = undefined; // the keychain holds the new login's token now
-    const snap = readOfficialSnapshot(officialUsageFileFor(next.id)); // another window may have polled it more recently
-    const known = usageByAccount.get(next.id);
-    if (snap?.gauges.length && snap.ts && (!known?.usage || snap.ts > known.usage.ts)) {
-      usageByAccount.set(next.id, { usage: { gauges: snap.gauges, ts: snap.ts }, stale: !!snap.tokenStale });
-    }
-    log(`active: ${next.email} (acct ${next.id.slice(0, 8)}, from ${next.source})`);
-    return true;
-  }
-
-  /**
-   * Resolve the account list the panel renders (one card each) and the active
-   * login, whose gauges drive the burn-rate ETA and history.
-   */
-  function currentAccountCtx(): AccountCtx & { usage: OfficialUsage | null } {
-    const activeId = accountsFile.activeId ?? null;
-    const track = trackAllAccounts();
-    // Mirror the live poll into the active card, unless a background poll (any window) fetched this account more recently.
-    const own = activeId ? usageByAccount.get(activeId)?.usage ?? null : null;
-    if (activeId && officialUsage && officialUsageAcct === activeId && newerUsage(officialUsage, own) === officialUsage) usageByAccount.set(activeId, { usage: officialUsage, stale: false });
-    const selId = activeId;
-    const list = track ? accountsFile.accounts : accountsFile.accounts.filter((a) => a.id === activeId);
-    const labels = accountPillLabels(list.map((a) => a.email));
-    const skip = excludedEmails(installedPanel()); // claude-switch's skip boxes: no automatic pick (best, Rotate, auto-rotate) lands on one
-    const accounts: AccountView[] = list.map((a, i) => {
-      const e = usageByAccount.get(a.id);
-      return {
-        id: a.id,
-        email: a.email,
-        label: labels[i],
-        active: a.id === activeId,
-        selected: a.id === selId,
-        ts: e?.usage?.ts ?? null,
-        gauges: (e?.usage?.gauges ?? []).map((g) => ({ key: g.key, label: g.label, pct: g.pct, resetMs: g.resetMs })),
-        plan: planLabelFor(a.email) ?? claudePlanLabel(a.tier),
-        stale:
-          a.id === activeId
-            ? false
-            : (e?.stale ?? false) || a.needsLogin === true || (a.tokenExpiresAt != null && Date.now() > a.tokenExpiresAt),
-        needsLogin: a.id !== activeId && a.needsLogin === true,
-        excluded: skip.has(a.email.toLowerCase()),
-      };
-    });
-    return {
-      accounts: accounts.length > 1 ? accounts : [],
-      selectedId: selId,
-      activeId,
-      selectedStale: accounts.find((v) => v.id === selId)?.stale ?? false,
-      usage: activeUsage(),
-    };
-  }
-
-  /** The active login's usage for the panel, the status bar and auto-resume: the newer of its live poll and its last per-account fetch. */
-  function activeUsage(): OfficialUsage | null {
-    return usageForActive(accountsFile.activeId ?? null, { usage: officialUsage, acct: officialUsageAcct }, usageByAccount);
-  }
-
   /** Rebuild the sessions table payload (grouping, per-row stats, badge) and post it. */
   function pushSessions(views: SessionView[], allViews: SessionView[] = views): void {
     // Token hog: the biggest 5h consumer, only when it is a meaningful share.
@@ -2187,7 +908,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           return { provider: "claude", state: notice ? ("degraded" as const) : ("ready" as const), message: notice, updatedAt: Date.now() / 1000 };
         }),
         peer?.note ?? "",
-        accountsFile.accounts.map((a) => a.email),
+        accounts.file.accounts.map((a) => a.email),
         views.length
           ? ""
           : enabledProviders().length === 0
@@ -2210,24 +931,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
     sessionsView.setBadge(badge, `${badge} session(s) waiting / limited`);
   }
 
-  /** syncActive for ticks and watchers: re-render when the active login moved, or always when asked. */
-  function followActive(always = false): void {
-    void syncActive().then(
-      (moved) => {
-        if (moved || always) pushUsagePayload();
-      },
-      (e: unknown) => log("active sync error: " + String(e)),
-    );
-  }
-
   function pushUsagePayload(): void {
     try {
-      const c = currentAccountCtx();
+      const c = accounts.current();
       const payload = buildLimitsPayload(
           lastAllViews,
           tokenUsage,
           c.usage,
-          usageNote,
+          usage.note(),
           c,
           codexEnabled() ? codex.snapshot() : null,
           enabledProviders(),
@@ -2262,7 +973,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       limitsView.update({
         ...payload,
         providers,
-        switchHtml: installed ? renderSwitchBlock(panel, Date.now(), newestReadingSec(), readQuotaEngine()) : undefined,
+        switchHtml: installed ? renderSwitchBlock(panel, Date.now(), accounts.newestReadingSec(), readQuotaEngine()) : undefined,
         switchActivity: renderSwitchActivity(panel, Date.now()) ?? undefined, // panel is null without claude-switch
         switchBadges: allBadges(panel),
         panelFresh: fresh,
@@ -2271,9 +982,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         burnOn: claudeEnabled(),
         ui: { tab: isLimitsTab(savedTab) ? savedTab : "accounts", expandedAccounts: ctx.workspaceState.get<Record<string, boolean>>("csm.expandedAccounts", {}) },
         useEmails: fresh ? useTargets(panel) : [],
-        usePending: usePending?.email,
-        useResult: useDone && Date.now() < useDone.until ? { email: useDone.email, at: useDone.at, ok: useDone.ok, text: useDone.text, ...(useDone.running ? { running: true } : {}) } : undefined,
-        skipFailed: skipFailed && Date.now() < skipFailed.until ? { email: skipFailed.email, at: skipFailed.at } : undefined,
+        ...claudeSwitch.payload(),
         ...(installed && claudeEnabled() ? { resets: resets.payload(providers) } : {}),
       });
       renderStatusBar();
@@ -2284,13 +993,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   /** Every status bar update (panel pushes and the resource sampler) shows the active login's usage and, with 2+ accounts, its name. */
   function renderStatusBar(): void {
-    const act = accountsFile.accounts.length > 1 ? accountsFile.accounts.find((a) => a.id === accountsFile.activeId) : undefined;
+    const act = accounts.file.accounts.length > 1 ? accounts.file.accounts.find((a) => a.id === accounts.file.activeId) : undefined;
     updateStatusBar(
       statusBar,
       lastAllViews,
       resourceCache,
-      claudeEnabled() ? activeUsage() : null,
-      claudeEnabled() && act ? { name: activeName(act.email, accountsFile.accounts.map((a) => a.email)), email: act.email } : undefined,
+      claudeEnabled() ? accounts.activeUsage() : null,
+      claudeEnabled() && act ? { name: activeName(act.email, accounts.file.accounts.map((a) => a.email)), email: act.email } : undefined,
     );
   }
 
@@ -2348,36 +1057,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       }
     }
 
-    // Follow the active login on every tick (a stat, a parse only on change) and
-    // vault it, both independent of the usage API (and its 429 backoff): a
-    // keychain read only on change / every 60 s.
-    if (claudeEnabled()) followActive();
-    if (claudeEnabled()) void captureActiveLogin(false);
-
-    // Official usage poll — coordinated across ALL VS Code windows through the
-    // shared snapshot file (see pollUsage).
-    if (claudeEnabled() && now - lastUsageCheck > 5) {
-      lastUsageCheck = now;
-      void pollUsage(false);
-    }
-
-    // Non-active accounts: pick up registry changes other windows wrote, then
-    // refresh their usage in the background on a slower cadence.
-    if (claudeEnabled() && now - lastOthersCheck > 30) {
-      lastOthersCheck = now;
-      // Without registry writes (observer mode) the login applyActive followed lives in memory only: keep it.
-      const disk = readAccountsFile();
-      setAccounts(activeNow && !allowed("accountWrites") ? markActive(disk, activeNow, now) : disk);
-      const panel0 = installedPanel();
-      if (panelFresh(panel0, Date.now())) {
-        const merged = mergePanelAccounts(accountsFile, panel0);
-        if (merged !== accountsFile) {
-          setAccounts(merged);
-          if (allowed("accountWrites")) writeAccountsFile(accountsFile);
-        }
-      }
-      void pollOtherAccounts(false);
-    }
+    accountPolls.refresh({ now });
 
     const wsOnly = workspaceOnly();
 
@@ -2452,7 +1132,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (claudeEnabled()) {
       const recorded = await clock.wait(sessionAccounts.read(allViews.filter((v) => v.provider === "claude").map((v) => v.sessionId), Date.now()));
       if (disposed) return;
-      const emails = new Map(accountsFile.accounts.map((a) => [a.id, a.email] as const));
+      const emails = new Map(accounts.file.accounts.map((a) => [a.id, a.email] as const));
       allViews = allViews.map((v) => (v.provider === "claude" ? { ...v, account: emails.get(recorded.get(v.sessionId) ?? v.ownerId ?? "") } : v));
     }
     if (codexEnabled()) {
@@ -3008,73 +1688,15 @@ export function activate(ctx: vscode.ExtensionContext): void {
       vscode.window.setStatusBarMessage("Agent Sessions: refreshing usage…", 2500);
       await Promise.all([
         claudeEnabled()
-          ? captureActiveLogin(true).then(() => pollUsage(true)).then(() => pollOtherAccounts(true))
+          ? capture.capture(true).then(() => usage.pollUsage(true)).then(() => usage.pollOtherAccounts(true))
           : Promise.resolve(),
         codex.poll(true),
       ]);
-      try {
-        if (switchInstalled() && allowed("accountWrites")) {
-          const launch = switchRunner.start(["tick", "--fresh"]);
-          if (!launch.started) {
-            vscode.window.setStatusBarMessage(busyText(launch.running, Date.now()), 8000);
-          } else {
-            launch.done
-              .then(
-                (res) => {
-                  const ok = res.code === 0;
-                  const out = ok ? lastLine(res.stdout) || lastLine(res.stderr) || "done" : lastLine(res.stderr) || lastLine(res.stdout) || exitText(res, "tick --fresh");
-                  vscode.window.setStatusBarMessage(`claude-switch: ${out.slice(0, 160)}`, 8000);
-                  pushUsagePayload();
-                },
-                (e: unknown) => vscode.window.setStatusBarMessage(spawnFailureText(e, SWITCH_CLI), 8000),
-              )
-              .catch(() => {
-                /* never fail the refresh */
-              });
-          }
-        }
-      } catch {
-        /* never fail the refresh */
-      }
+      claudeSwitch.refreshPanel();
     }),
-    vscode.commands.registerCommand("claudeSessionMonitor.switchAccount", () => pickAndSwitchAccount()),
-    vscode.commands.registerCommand("claudeSessionMonitor.switchToBestAccount", () => rotateToBest()),
-    vscode.commands.registerCommand("claudeSessionMonitor.forgetOtherAccounts", async () => {
-      if (!observer.actionAllowed("accountWrites")) return;
-      setAccounts(readAccountsFile()); // another window may have a fresher registry
-      const keepId = accountsFile.activeId;
-      if (!keepId) {
-        vscode.window.showWarningMessage(
-          "Claude Sessions: the active account is not known yet — try again after the next usage refresh.",
-        );
-        return;
-      }
-      const drop = accountsFile.accounts.filter((a) => a.id !== keepId);
-      for (const a of drop) {
-        try {
-          await logins.delete(`csm.token.${a.id}`);
-          await logins.delete(vaultOauthKey(a.id));
-          await logins.delete(vaultIdentKey(a.id));
-        } catch {
-          /* ignore */
-        }
-        try {
-          fs.unlinkSync(officialUsageFileFor(a.id));
-        } catch {
-          /* may not exist */
-        }
-        usageByAccount.delete(a.id);
-      }
-      const active = accountsFile.accounts.find((a) => a.id === keepId);
-      setAccounts({ v: 1, accounts: active ? [active] : [], activeId: keepId });
-      writeAccountsFile(accountsFile);
-      vscode.window.showInformationMessage(
-        drop.length
-          ? `Claude Sessions: forgot ${drop.length} other account(s) and deleted their stored tokens.`
-          : "Claude Sessions: no other accounts stored.",
-      );
-      pushUsagePayload();
-    }),
+    vscode.commands.registerCommand("claudeSessionMonitor.switchAccount", () => accountSwitch.pickAndSwitchAccount()),
+    vscode.commands.registerCommand("claudeSessionMonitor.switchToBestAccount", () => accountSwitch.rotateToBest()),
+    vscode.commands.registerCommand("claudeSessionMonitor.forgetOtherAccounts", () => accountSwitch.forgetOtherAccounts()),
     vscode.commands.registerCommand("claudeSessionMonitor.focusNextNeedsYou", () => {
       const order: Record<string, number> = { limited: 0, waiting: 1, done: 2 };
       const cand = lastAllViews
@@ -3155,7 +1777,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   }
   if (switchInstalled()) {
     try {
-      const debouncedPanel = debounce(() => followActive(true), 1000);
+      const debouncedPanel = debounce(() => activeAccount.followActive(true), 1000);
       ctx.subscriptions.push({ dispose: () => debouncedPanel.cancel() });
       const w3 = fs.watch(SWITCH_STATE_DIR, (_ev, name) => {
         if (!name || name === path.basename(SWITCH_PANEL_FILE)) debouncedPanel();
@@ -3202,40 +1824,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }),
   );
 
-  // --- Remote bridge (optional) -------------------------------------------
-  // features/remote.ts runs its commands; the accounts it reports and switches stay here.
-  const remoteAccounts = () => {
-    const accounts = currentAccountCtx().accounts;
-    if (accounts.length) return { accounts, bestId: pickBestAccount(accounts)?.id ?? null };
-    const active = accountsFile.accounts.find((a) => a.id === accountsFile.activeId);
-    if (!active) return { accounts: [], bestId: null };
-    const u = activeUsage();
-    const one = {
-      id: active.id,
-      email: active.email,
-      plan: planLabelFor(active.email) ?? claudePlanLabel(active.tier),
-      active: true,
-      gauges: (u?.gauges ?? []).map((g) => ({ key: g.key, label: g.label, pct: g.pct, resetMs: g.resetMs })),
-    };
-    return { accounts: [one], bestId: null };
-  };
-
-  /** Remote switchAccount: through claude-switch when it is installed, else the extension's own switch (accountSwitch.ts). */
-  function remoteSwitch(account: string): Promise<CommandOutcome> {
-    return routeRemoteSwitch(account, {
-      accounts: () => currentAccountCtx().accounts,
-      switchInstalled: () => switchInstalled(),
-      readPanel: () => readPanel(),
-      nowMs: () => Date.now(),
-      busy: () => switchInflight,
-      startUse: (email) => useAccountViaCli(email),
-      switchDirect: async (id) => {
-        await switchToAccount(id);
-        return accountsFile.activeId === id;
-      },
-    });
-  }
-
   // Resolved once per activation; the remote path never runs a bare `claude`. Observer mode skips the `which` process.
   claudeBinaryPath = undefined;
   const which = (): Promise<string | null> => (allowed("remoteBridge") ? runTool("which", ["claude"], 3000) : Promise.resolve(null));
@@ -3252,11 +1840,39 @@ export function activate(ctx: vscode.ExtensionContext): void {
   // A closed resume terminal is no longer the session's.
   ctx.subscriptions.push(vscode.window.onDidCloseTerminal((t) => resumeTerminals.forget(t)));
 
-  const kernel: Kernel = { ctx, host, config, allowed, log };
   // Background polls a refresh starts before it collects the sessions; it does not wait for them.
   const polls = new FeatureRegistry<{ now: number }>(stages);
   const codex = codexFeature(kernel, { workspaceOnly, changed: () => autoRefresh() });
   ctx.subscriptions.push(polls.register(codex));
+
+  // The Claude logins and their usage. A refresh starts these once the transcript scans are done and does not wait for them.
+  const shared = { accounts, login, logins };
+  const vault = loginVault(kernel, { ...shared, usageHeaders: (token) => resets.usageRequest(token).headers });
+  const claudeSwitch = claudeSwitchCli(kernel, { accounts, syncActive: () => activeAccount.syncActive(true), refusal: () => observer.notice("accountWrites"), changed: pushUsagePayload });
+  const accountSwitch = accountSwitcher(kernel, {
+    ...shared,
+    vault,
+    pollUsage: () => usage.pollUsage(true),
+    use: (email) => claudeSwitch.useAccountViaCli(email),
+    mayWrite: () => observer.actionAllowed("accountWrites"),
+    changed: pushUsagePayload,
+  });
+  const activeAccount = activeAccountFeature(kernel, { ...shared, changed: pushUsagePayload });
+  const capture = captureFeature(kernel, { ...shared, vault, switching: accountSwitch.switching });
+  const usage = usageFeature(kernel, {
+    ...shared,
+    vault,
+    usageRequest: (token) => resets.usageRequest(token),
+    storeResets: (id, ts, status) => resets.store(id, ts, status),
+    loginSeen: capture.seen,
+    polled: (gauges) => {
+      notifications.usage(gauges);
+      accountSwitch.maybeAutoRotate();
+    },
+    changed: pushUsagePayload,
+  });
+  const accountPolls = new FeatureRegistry<{ now: number }>(stages);
+  for (const feature of [activeAccount, capture, usage]) accountPolls.register(feature);
 
   // Refresh in panel order. The bridge sees all windows' tabs, auto-resume only this window's.
   const features = new FeatureRegistry<{ now: number; views: SessionView[]; shown: SessionView[]; allViews: SessionView[]; shared: SessionView[] }>(stages);
@@ -3275,9 +1891,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
   burning.start();
   ctx.subscriptions.push(burning);
   const resets = resetsFeature(kernel, {
-    accounts: () => accountsFile,
-    usageFail: (id) => usageFail.get(id),
-    credentials: resetsCreds,
+    accounts: () => accounts.file,
+    usageFail: (id) => accounts.fails.get(id),
+    credentials: vault.claimCredentials,
     mayClaim: () => observer.actionAllowed("accountWrites"),
     save: writePrivateTextAtomic,
     changed: pushUsagePayload,
@@ -3289,7 +1905,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   // Observer mode (observerMode.ts) skips the bridge and the restart guard and keeps wakes and continuity disabled.
   const autoResume = autoResumeFeature(kernel, {
     rows: () => lastAllViews,
-    sessionResetMs: () => activeUsage()?.gauges.find((g) => g.key === "session")?.resetMs,
+    sessionResetMs: () => accounts.activeUsage()?.gauges.find((g) => g.key === "session")?.resetMs,
     gate: () => automationGate,
     sweeping: () => resumeActive,
     inThisWindow,
@@ -3297,8 +1913,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
   });
   const remote = remoteFeature(kernel, {
     rows: () => lastAllViews,
-    accounts: remoteAccounts,
-    switchAccount: remoteSwitch,
+    accounts: accountSwitch.remoteAccounts,
+    switchAccount: accountSwitch.remoteSwitch,
     claudeBinary: () => claudeBinary ?? Promise.resolve(undefined),
     resumeInBackground: (v) => resumeInTerminal(v, { show: false }),
     refresh,

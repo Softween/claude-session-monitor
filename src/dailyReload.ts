@@ -166,7 +166,7 @@ export interface ReloadSettings {
   turkish: boolean; // closingStatusMarkers, the switch for Turkish conventions
 }
 
-/** What the reload needs from extension.ts. */
+/** What the reload needs from runtime.ts. */
 export interface DailyReloadDeps {
   log(msg: string): void;
   idleMs(): Promise<number | undefined>; // since the last keyboard or mouse input; undefined: unreadable

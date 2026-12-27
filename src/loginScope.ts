@@ -6,7 +6,7 @@
 // A remote window therefore keeps its logins under keys that name the computer it runs
 // on. A local window keeps the plain keys, so nobody has to log in again; what a remote
 // window of an older build left under those is told apart by its missing mark.
-// Pure: extension.ts hands in ctx.secrets. Tokens are never logged.
+// Pure: runtime.ts hands in ctx.secrets. Tokens are never logged.
 
 import { tokenFingerprint } from "./capture";
 import { parseJsonObject, vaultOauthKey, type OAuthBlob } from "./rotation";

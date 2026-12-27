@@ -25,7 +25,7 @@
  * request as soon as the session goes on, so requests.json is read again right before the close.
  * The heartbeat's `viewed` tells the daemon when the user last looked at each Claude Code tab.
  *
- * No `vscode` import: extension.ts injects the editor side (ServerDeps).
+ * No `vscode` import: runtime.ts injects the editor side (ServerDeps).
  */
 import * as crypto from "crypto";
 import * as fs from "fs";

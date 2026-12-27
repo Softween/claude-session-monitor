@@ -9,7 +9,7 @@
  * focus…EditorGroup commands count them as laid out on screen, so a group is
  * focused by its viewColumn and confirmed (focusBySlot).
  *
- * No `vscode` import: extension.ts injects the command runner and the active group.
+ * No `vscode` import: runtime.ts injects the command runner and the active group.
  */
 import { focusBySlot } from "./continuity";
 

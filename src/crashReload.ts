@@ -169,7 +169,7 @@ export function shownOnDisk(fs: LocalFs, appName: string): ReportDisk {
   };
 }
 
-/** What the crash reload needs from extension.ts. */
+/** What the crash reload needs from runtime.ts. */
 export interface CrashReloadDeps {
   log(msg: string): void;
   busy(): boolean; // a tab wake or a resume sweep runs

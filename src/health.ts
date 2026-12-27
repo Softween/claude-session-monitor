@@ -38,7 +38,7 @@ export interface FeatureStages {
   stages: readonly string[];
 }
 
-/** The stage names extension.ts gives the stage guard, by feature. */
+/** The stage names runtime.ts gives the stage guard, by feature. */
 export const FEATURES: Readonly<Record<string, FeatureStages>> = {
   sessions: { stages: ["refresh", "collect", "session drops", "sessions", "sampling"] },
   limits: { stages: ["limits"] },

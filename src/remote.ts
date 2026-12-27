@@ -434,7 +434,7 @@ export class MachineSampler {
   }
 }
 
-/** Every command type the bridge runs (the remote command dispatcher in extension.ts). */
+/** Every command type the bridge runs (the remote command dispatcher in runtime.ts). */
 export const REMOTE_COMMAND_TYPES = ["resume", "kill", "resumeAll", "switchAccount", "send", "newSession", "autoResume", "answer"] as const;
 
 /** `remote.allowedCommands` while the user has not set it: every type but send, newSession and switchAccount. */

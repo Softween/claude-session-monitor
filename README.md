@@ -327,7 +327,8 @@ npm run build
 npm run package
 ```
 
-`npm run build` bundles `src/extension.ts` to `dist/extension.js`.
+`npm run build` bundles the loader VS Code starts (`src/extension.ts`) to
+`dist/extension.js` and everything it runs (`src/runtime.ts`) to `dist/runtime.js`.
 `npm run watch` rebuilds during Extension Development Host work. `npm run verify`
 reads real local Claude transcripts and prints diagnostic session metadata; do not
 use or share its output when transcript titles are sensitive.

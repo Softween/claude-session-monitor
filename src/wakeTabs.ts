@@ -19,7 +19,7 @@
  * before its show, its wait and its restore. A start keeps only the sessions whose
  * Claude Code tab is open: tabs closed while the waker was off are never reopened.
  *
- * No `vscode` import: extension.ts injects the editor side (WakeDeps).
+ * No `vscode` import: runtime.ts injects the editor side (WakeDeps).
  */
 import * as fs from "fs";
 import * as os from "os";

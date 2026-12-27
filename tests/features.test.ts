@@ -25,18 +25,12 @@ vi.mock("vscode", () => {
     window: { tabGroups: { all: [], activeTabGroup: {}, onDidChangeTabs }, state: { focused: false } },
   };
 });
-// The bridge and the guard themselves have their own tests; here only what the feature makes of them.
+// The bridge and the guard themselves have their own tests; here only what the feature makes of them (the loader hands out the guard).
 vi.mock("../src/remoteBridge", async (orig) => ({
   ...(await orig<typeof import("../src/remoteBridge")>()),
   registerRemoteBridge: (ctx: { subscriptions: unknown[] }) => {
     ctx.subscriptions.push(rec.bridge);
     return { running: rec.bridge.running, held: rec.bridge.held, onRows: (rows: unknown) => rec.bridge.onRows.push(rows) };
-  },
-}));
-vi.mock("../src/restartGuard", () => ({
-  activateRestartGuard: (ctx: { subscriptions: unknown[] }) => {
-    ctx.subscriptions.push("guard");
-    return { armed: () => true };
   },
 }));
 
@@ -68,7 +62,7 @@ function build(over: Partial<{ ctx: object; host: object }> = {}) {
   const off = new Set<string>(); // what observer mode keeps off
   const kernel = {
     ctx: over.ctx ?? { subscriptions: [], workspaceState: { get: () => undefined, update: async () => {} } },
-    host: over.host ?? { win: "test", version: "0.0.0", storage: undefined },
+    host: over.host ?? { win: "test", version: "0.0.0", storage: undefined, restartGuard: () => ({ armed: () => true }) },
     config: { claudeEnabled: () => on.claude, wake: () => on.wake, continuity: () => on.continuity, restartGuard: () => on.restartGuard },
     allowed: (id: string) => !off.has(id),
     log: () => {},
@@ -149,7 +143,12 @@ describe("feature modules", () => {
 
   it("report a failed start as their own error and leave the others running", () => {
     const broken = (what: string) => ({ get [what](): never { throw new Error(`no ${what}`); } });
-    const failing = { ...build({ ctx: broken("subscriptions") }).features, continuity: build({ host: broken("storage") }).features.continuity };
+    const failing = {
+      ...build({ ctx: broken("subscriptions") }).features,
+      continuity: build({ host: broken("storage") }).features.continuity,
+      restartGuard: build({ host: broken("restartGuard") }).features.restartGuard,
+    };
+    const missing = { remote: "subscriptions", continuity: "storage", wake: "subscriptions", restartGuard: "restartGuard" };
     for (const key of Object.keys(failing) as Array<keyof typeof failing>) {
       const stages = stageGuard(() => {}, () => 1000);
       const registry = new FeatureRegistry<{ shared: [] }>(stages);
@@ -158,7 +157,7 @@ describe("feature modules", () => {
       const handle = registry.register(feature);
       registry.register({ name: "sessions", refresh: () => void calls.push("sessions") });
       handle.start();
-      expect([...stages.counts().keys()]).toEqual([`${feature.name} start: Error: no ${key === "continuity" ? "storage" : "subscriptions"}`]);
+      expect([...stages.counts().keys()]).toEqual([`${feature.name} start: Error: no ${missing[key]}`]);
       registry.refresh({ shared: [] });
       expect(calls).toEqual(["sessions"]);
       const statuses = featureStatuses(Object.fromEntries(Object.keys(failing).map((k) => [k, true])), stages.lastFailures(), 100_000);

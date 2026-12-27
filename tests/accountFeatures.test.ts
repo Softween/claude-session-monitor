@@ -60,7 +60,7 @@ function signIn(id: string, token: string): void {
   fs.writeFileSync(path.join(HOME, ".claude.json"), JSON.stringify({ oauthAccount: identOf(id) }));
 }
 
-/** The account features wired as extension.ts does it, over a made-up server and login store. */
+/** The account features wired as runtime.ts does it, over a made-up server and login store. */
 function build() {
   const on = { claude: true, track: true, writes: true, polls: true, rotation: true, switching: false };
   const settings = new Map<string, unknown>();

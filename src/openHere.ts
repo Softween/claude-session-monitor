@@ -10,7 +10,7 @@
  * mix up its transcript. Claude Code's own check for that is skipped when a
  * claudeProcessWrapper is set. A working session stays where it is.
  *
- * No `vscode` import: extension.ts injects the editor side (MoveDeps).
+ * No `vscode` import: runtime.ts injects the editor side (MoveDeps).
  */
 import * as path from "path";
 import type { LiveSession } from "./wakeTabs";

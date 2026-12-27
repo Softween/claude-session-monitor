@@ -348,7 +348,7 @@ describe("ContinuityServer", () => {
     return { win, logs, read, write, srv };
   }
 
-  /** Refresh cycles every `stepMs` for `ms`, as extension.ts calls observe(). */
+  /** Refresh cycles every `stepMs` for `ms`, as runtime.ts calls observe(). */
   async function cycles(srv: ContinuityServer<string, string>, ms: number, stepMs = 10_000): Promise<void> {
     for (let t = 0; t < ms; t += stepMs) {
       srv.observe();

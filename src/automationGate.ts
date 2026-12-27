@@ -20,7 +20,7 @@
  * turns an automation off aborts its AbortSignal: a wake's wait and restore and a
  * running sweep stop.
  *
- * No `vscode` import: extension.ts injects the editor side (GateDeps).
+ * No `vscode` import: runtime.ts injects the editor side (GateDeps).
  */
 import * as fs from "fs";
 import * as os from "os";

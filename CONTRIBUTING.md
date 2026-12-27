@@ -14,7 +14,8 @@ Press `F5` in VS Code to launch an Extension Development Host with the extension
 
 ## Useful scripts
 
-- `npm run build` — esbuild bundle to `dist/extension.js`
+- `npm run build` — esbuild bundles to `dist/extension.js` (the loader VS Code starts) and `dist/runtime.js`
+  (everything else; it never imports the real `vscode` module, the loader hands it the API)
 - `npm run verify` — run the pure data layer (`src/core.ts`) against your real
   transcripts (no `vscode` dependency), handy for debugging state resolution
 - `npm run package` — produce a `.vsix`

@@ -628,7 +628,7 @@ describe("continuity requests (continuity.ts)", () => {
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  /** The waker and a continuity server wired as extension.ts wires them; the request's tab gets its process 3 s after it is shown. */
+  /** The waker and a continuity server wired as runtime.ts wires them; the request's tab gets its process 3 s after it is shown. */
   function wired(wakeOn: boolean) {
     const timeline: string[] = [];
     const at = () => ((Date.now() - NOW) / 1000).toFixed(1);

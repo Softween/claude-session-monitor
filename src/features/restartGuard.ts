@@ -1,7 +1,7 @@
-/** The restart guard (restartGuard.ts) as a kernel feature: ask before an extension restart stops every session in this window. */
+/** The restart guard (restartGuard.ts, held by the loader) as a kernel feature: ask before an extension restart stops every session in this window. */
 import { focusTabGroup } from "../kernel/editorTabs";
 import type { Kernel, SwitchableFeature } from "../kernel/features";
-import { activateRestartGuard, type GuardDeps, type RestartGuardState } from "../restartGuard";
+import type { GuardDeps, RestartGuardState } from "../restartGuard";
 
 export interface RestartGuardFeature extends SwitchableFeature<unknown> {
   armed(): boolean; // a restart asks first
@@ -14,7 +14,7 @@ export function restartGuardFeature(kernel: Kernel, deps: Pick<GuardDeps, "idleM
     name: "restart guard",
     enabled: () => kernel.allowed("restartGuard") && kernel.config.restartGuard(),
     start() {
-      guard = activateRestartGuard(kernel.ctx, { log: kernel.log, focusGroup: focusTabGroup, idleMs: deps.idleMs, register: deps.register });
+      guard = kernel.host.restartGuard({ log: kernel.log, focusGroup: focusTabGroup, idleMs: deps.idleMs, register: deps.register });
     },
     armed: () => guard?.armed() === true,
   };

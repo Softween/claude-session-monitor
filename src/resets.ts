@@ -352,21 +352,21 @@ export async function claimReset(
   return reply ? { ok: true, reply } : { ok: false, kind: "error", httpStatus: res.status };
 }
 
-/** True when the server may or may not have spent the reset (unavailable, network error, timeout, 5xx, unreadable 2xx): the next try on that grant reuses the request id. */
-export function claimUnresolved(o: ClaimOutcome): boolean {
+/** True when the server may or may not have spent the reset (unavailable, network error, timeout, 5xx, unreadable 2xx): the next try on that grant reuses the request id. On a retry, a rejected token or a rate limit leaves the earlier try as open as it was. */
+export function claimUnresolved(o: ClaimOutcome, retry = false): boolean {
   if (o.ok) return o.reply.result === "unavailable";
-  if (o.kind !== "error") return false;
+  if (o.kind !== "error") return retry && o.kind !== "invalid";
   return o.httpStatus === undefined || o.httpStatus >= 500 || o.httpStatus < 300;
 }
 
 const SAFE_RETRY = "Trying again is safe: it repeats the same request.";
 
 /** One user-facing sentence for a claim outcome. */
-export function describeClaim(o: ClaimOutcome, label: string, email: string, nowMs: number): string {
+export function describeClaim(o: ClaimOutcome, label: string, email: string, nowMs: number, retry = false): string {
   if (!o.ok) {
     if (o.kind === "invalid") return `The ${label} was not used: its ${o.field} looks malformed, so nothing was sent.`;
     if (o.kind === "rate_limited") return `Anthropic rate-limited the request; try again ${o.retryAfterSec ? `in ${o.retryAfterSec} s` : "in a few minutes"}.`;
-    if (o.kind === "auth") return `The token for ${email} was rejected (HTTP ${o.httpStatus ?? "?"}); the ${label} was not used.`;
+    if (o.kind === "auth") return `The token for ${email} was rejected (HTTP ${o.httpStatus ?? "?"}); the ${label} ${retry ? "may or may not have been used by the earlier try" : "was not used"}.`;
     if (o.httpStatus !== undefined && o.httpStatus >= 400 && o.httpStatus < 500) return `The server refused the ${label} on ${email} (HTTP ${o.httpStatus}).`;
     return `No clear answer from Anthropic${o.httpStatus ? ` (HTTP ${o.httpStatus})` : ""}: the ${label} on ${email} may or may not have been used. ${SAFE_RETRY}`;
   }

@@ -156,8 +156,8 @@ export function codexFeature(kernel: Kernel, deps: CodexFeatureDeps): CodexFeatu
           failures = 0;
           retryAfter = 0;
         }
+        if (await pollExtras(now, executable)) changed = true; // only while the connection stands: without one there is no executable
       }
-      if (await pollExtras(now, executable)) changed = true;
     } finally {
       inflight = false;
     }

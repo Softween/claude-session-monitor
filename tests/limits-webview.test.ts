@@ -10,7 +10,7 @@ import { allBadges, displayNames, headerChip, orderCards, poolSummary, renderSwi
 import { accountView, parseCedarEmber } from "../src/resets";
 
 function webviewScript(): string {
-  const src = readFileSync(join(__dirname, "..", "src", "extension.ts"), "utf8");
+  const src = readFileSync(join(__dirname, "..", "src", "webview", "limitsHtml.ts"), "utf8");
   const marker = src.indexOf("Waiting for usage-limit");
   const open = src.indexOf("<script", marker);
   const start = src.indexOf(">", open) + 1;

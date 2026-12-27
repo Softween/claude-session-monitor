@@ -24,15 +24,19 @@ import { BURN_WINDOWS, DEFAULT_BURN_WINDOW_MS, buildBurnPayload, burnShares, gau
 import { BurnTracker } from "./burnTracker";
 import { ViewPoster } from "./viewPost";
 import { WorksReader, type WorkSessionInput, type WorksPayload } from "./works";
-import { TYPED_REASON, deliverText, registerRemoteBridge, remoteCwdRoots, remoteFlag, type CommandOutcome, type FleetCommand, type PathAttempt, type RemoteBridge } from "./remoteBridge";
+import { remoteFlag, type CommandOutcome } from "./remoteBridge";
 import { PS, SECURITY, runTool } from "./remote";
-import { sanitizeRemoteLine } from "./remoteInput";
-import { TIMED_OUT, canStart, nodeForwardDeps } from "./remoteForward";
 import { backgroundByDue, fmtClock, markFollowed, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { stageGuard } from "./safeStage";
-import { FeatureRegistry } from "./kernel/features";
+import { continuityFeature } from "./features/continuity";
+import { remoteFeature } from "./features/remote";
+import { restartGuardFeature } from "./features/restartGuard";
+import { wakeFeature } from "./features/wake";
+import { findSessionTab, focusTab, focusTabGroup, isClaudePanelTab, matchCandidates, NO_TAB_MESSAGE, windowFocused } from "./kernel/editorTabs";
+import { FeatureRegistry, type Kernel } from "./kernel/features";
 import { hostGateway } from "./kernel/host";
+import { findSessionTerminal, resumeTerminals, verifyKillTarget, type TerminalTrace } from "./kernel/sessionTerminals";
 import { settings } from "./kernel/settings";
 import { DebugLog } from "./debugLog";
 import { readIfThere, saveErrors } from "./errorRegistry";
@@ -41,32 +45,23 @@ import { BusyClock, DurationRing, HEALTH_EVERY_MS, removeHealth, writeHealth, ty
 import { OverseerBeat, liveWindows, nodeBeatDeps, overseerBin } from "./overseerBeat";
 import { REFRESH_GAP_MS, codexSignature, monitorEventMatters, projectsEventMatters, singleFlight, throttle } from "./refreshGate";
 import { SessionCollector } from "./sessionCollector";
-import { sendToSession } from "./peerSend";
 import { activeName, alreadyActive, markActive, newerUsage, panelActive, pickActive, snapshotAccount, usageForActive, useOutcome, useStartMs, USE_STUCK_MS, type ActiveCandidate } from "./activeAccount";
 import { SwitchRunner, busyText, exitText, lastLine, spawnFailureText } from "./switchRunner";
 import { execFile } from "child_process";
 import { randomUUID } from "crypto";
-import { parseParentPid, pickSessionTerminal, pickUniqueLabel, type TerminalCandidate } from "./terminalMatch";
-import { ResumeRegistry, isClaudeCliCommand, isClaudeSessionCommand } from "./resumeRegistry";
-import { allowedCwds, mergeSeen, withoutPaths } from "./remoteCwds";
-import { startNewSession } from "./remoteNewSession";
-import { startNewTab, type NewTabDeps } from "./remoteNewTab";
 import { cliKeepsOwnVault, buildSeedBlob, decidePassiveSource, keeperWaiting, readCliVault, shouldSeed, writeCliVault } from "./cliVault";
-import { IDLE_MIN_MS, OPEN_COMMAND, TabWaker, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
+import { IDLE_MIN_MS, OPEN_COMMAND, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
 import { moveHere, startedIn, whereabouts, type Whereabouts } from "./openHere";
 import { WindowIdle } from "./windowIdle";
-import { ContinuityServer, continuityDir, readText, writeTextAtomic } from "./continuity";
-import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
+import { continuityDir, readText } from "./continuity";
 import { MachineLink, type Peers } from "./machines";
 import { SessionAccounts } from "./sessionAccounts";
 import { CodexAccounts } from "./codexAccounts";
 import { OTHER_PROJECT, projectOf, readProjectRules, tabOwner } from "./projects";
-import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepCovers, sweepQueue, withOverride } from "./autoResume";
-import { submitAnswer } from "./answers";
-import { focusSkip, nothingTyped, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
+import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepQueue, withOverride } from "./autoResume";
+import { focusSkip, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
 import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitForActive } from "./promptFocus";
 import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "./accountSwitch";
-import { activateRestartGuard } from "./restartGuard";
 import { activateDailyReload, inFlight } from "./dailyReload";
 import { tabMemoryProbe } from "./tabMemory";
 import { activateCrashReload } from "./crashReload";
@@ -180,7 +175,7 @@ import {
   readCodexHookStatuses,
   type CodexProviderSnapshot,
 } from "./providers/codex";
-import { CockpitStateReader, cockpitSendRefusal, cockpitStateFile, focusIfCockpit, mergeCockpitSessions } from "./providers/cockpit";
+import { CockpitStateReader, cockpitStateFile, focusIfCockpit, mergeCockpitSessions } from "./providers/cockpit";
 import {
   countProviders,
   filterProvider,
@@ -223,6 +218,7 @@ import {
   filterHistoryForAccount,
   topSessionRows,
   labelsMatchStrict,
+  truncate,
   type AccountView,
   type SessionTokenRow,
   type BurnEta,
@@ -1416,9 +1412,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let lastViews: SessionView[] = [];
   let lastAllViews: SessionView[] = []; // this Mac's sessions: everything that acts on a session reads these
   let lastShownViews: SessionView[] = []; // with the other Mac's, for the Sessions view alone
-  let remoteBridge: RemoteBridge | undefined; // optional remote bridge (remoteBridge.ts), off unless url + token are set
-  let tabWaker: TabWaker<TabMemo> | undefined; // wakeTabs.ts, inert unless claudeSessionMonitor.wakeDeadTabs is on
-  let continuity: ContinuityServer<vscode.TabGroup, vscode.Tab> | undefined; // continuity.ts, inert unless claudeSessionMonitor.continuityChannel is on
   let lastRecentScan = 0;
   let lastCleanup = 0;
   let lastResourceSample = 0;
@@ -3138,110 +3131,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return undefined;
   }
 
-  /**
-   * Remote path (b): type `text` + Enter into the session's Claude Code tab. Only
-   * when typing is allowed (`remote.typeFallback`), the session's tab is this
-   * window's one tab matching its title (labelsMatchStrict, truncated labels
-   * included, no other listed session matching it), and this window is focused,
-   * i.e. VS Code is already frontmost (it is never activated), and the automation gate lets
-   * remote typing through. The tab is then shown by its index and re-verified, and the
-   * typing osascript checks the frontmost app itself. Never prompts. `skip` = nothing
-   * was typed; only a failed keystroke is final. Nothing starts once `stop` aborted
-   * or with less than 10 s left before the command's `deadline`.
-   */
-  async function typeIntoSession(v: SessionView, text: string, stop?: AbortSignal, deadline?: number): Promise<PathAttempt> {
-    const skip = (reason: string, detail?: string): PathAttempt => ({ ok: false, skip: true, reason, detail });
-    if (!remoteFlag("remote.typeFallback")) return skip("typing disabled (remote.typeFallback is off)");
-    const held = automationGate.blocker("remoteTyping");
-    if (held) return skip(`typing disabled (${held})`);
-    if (process.platform !== "darwin") return skip("keystrokes need macOS");
-    if (v.provider !== "claude" || !v.capabilities.bulkInput) return skip("this session has no typable Claude input");
-    if (resumeActive) return skip("a typing sweep is running");
-    const rivals = rivalLabels(v);
-    const tab = findSessionTab(v, rivals);
-    if (!tab) return skip(NO_TAB_MESSAGE);
-    if (!windowFocused()) return skip(TYPED_REASON["not-frontmost"], "this VS Code window is not focused");
-    const s = sanitizeRemoteLine(text);
-    if (!s.ok) return { ok: false, skip: false, reason: s.reason };
-    if (stop?.aborted || !canStart(deadline)) return { ok: false, skip: false, reason: TIMED_OUT };
-    const signal = automationGate.signal("remoteTyping");
-    await focusTab(tab.gi, tab.ti); // also when active: showing it moves the keyboard focus into the tab
-    const r = await typeIntoFocusedSession(s.line, undefined, () => !disposed && !resumeActive && !signal.aborted && !stop?.aborted, {
-      activate: false,
-      tabActive: () => findSessionTab(v, rivals)?.active === true,
-      label: `remote ${v.key}`,
-    });
-    if (r.ok) return { ok: true };
-    // Only a failed keystroke or typing stopped midway is final: every other reason typed nothing.
-    return { ok: false, skip: nothingTyped(r.reason), reason: TYPED_REASON[r.reason] ?? r.reason, detail: r.detail };
-  }
-
-  /**
-   * Why a remote newSession cannot open in a Claude Code tab of this window
-   * (remoteNewTab.ts) and runs in a terminal instead, or undefined. A tab starts
-   * in the window's workspace folder, so that must be the session's folder; a
-   * first message needs Enter pressed by keystroke, so the typing rules must
-   * let it through right now.
-   */
-  function newTabBlocker(cmd: FleetCommand): string | undefined {
-    if (!vscode.extensions.getExtension(CLAUDE_CODE_ID)) return "Claude Code is not installed";
-    const own = ownFolders();
-    if (own.length !== 1 || own[0] !== cmd.cwd) return "the folder is not this window's one workspace folder";
-    if (typeof cmd.text !== "string" || cmd.text === "") return undefined;
-    if (process.platform !== "darwin") return "keystrokes need macOS";
-    if (!remoteFlag("remote.typeFallback")) return "typing disabled (remote.typeFallback is off)";
-    const held = automationGate.blocker("remoteTyping");
-    if (held) return `typing disabled (${held})`;
-    if (resumeActive) return "a typing sweep is running";
-    if (!windowFocused()) return "this VS Code window is not focused";
-    return undefined;
-  }
-
-  /** remoteNewTab.ts's deps: Claude Code's open command, this host's Claude processes, Enter by keystroke into the new tab. */
-  function newTabDeps(stop: AbortSignal): NewTabDeps {
-    let tab: vscode.Tab | undefined;
-    const claudeTabs = (): vscode.Tab[] => vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab));
-    const where = (): { gi: number; ti: number } | undefined => {
-      const groups = vscode.window.tabGroups.all;
-      for (let gi = 0; gi < groups.length; gi++) {
-        const ti = tab ? groups[gi].tabs.indexOf(tab) : -1;
-        if (ti >= 0) return { gi, ti };
-      }
-      return undefined;
-    };
-    return {
-      allowed: () => remoteCwds(true),
-      ownSessions: async () => {
-        const parents = await readParentPids();
-        return parents && ownSessions(readLiveSessions(), parents, process.pid);
-      },
-      open: async (prompt) => {
-        const before = new Set(claudeTabs());
-        // Claude Code's own new-tab request: an editor tab whatever the preferred location, the prompt only fills the input.
-        await vscode.commands.executeCommand(OPEN_COMMAND, undefined, prompt, undefined, undefined, undefined, { programmatic: "pin-to-panel" });
-        for (let i = 0; i < 10 && !tab; i++) {
-          tab = claudeTabs().find((t) => !before.has(t));
-          if (!tab) await sleep(300);
-        }
-      },
-      pressEnter: async () => {
-        const at = where();
-        if (!at) return tab ? "the new tab was closed" : "the new tab was not found";
-        if (!windowFocused()) return TYPED_REASON["not-frontmost"];
-        const signal = automationGate.signal("remoteTyping");
-        await focusTab(at.gi, at.ti);
-        const r = await typeIntoFocusedSession("", 0, () => !disposed && !resumeActive && !signal.aborted && !stop.aborted, {
-          activate: false,
-          tabActive: () => vscode.window.tabGroups.activeTabGroup.activeTab === tab,
-          label: "remote newSession tab",
-        });
-        return r.ok ? undefined : (TYPED_REASON[r.reason] ?? r.reason);
-      },
-      monitorDir: MONITOR_DIR,
-      sleep,
-    };
-  }
-
   /** Title candidates of every other listed session: a tab or terminal name they match too is ambiguous. */
   function rivalLabels(v: SessionView): string[] {
     return lastAllViews.filter((o) => o.sessionId !== v.sessionId).flatMap((o) => matchCandidates(o));
@@ -3250,43 +3139,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
   /** The sessions among `views` whose one matching tab (findSessionTab) is in this window: the typing sweep's queue. */
   function inThisWindow(views: SessionView[]): SessionView[] {
     return views.filter((v) => findSessionTab(v, rivalLabels(v)) !== null);
-  }
-
-  /** This window holds the session for a tab-bound remote command (remoteForward.ts): a live terminal it started or registered, or its one matching tab. */
-  function holdsSession(v: SessionView): boolean {
-    if (v.here !== undefined) return false; // another window has its tab
-    if (resumeTerminals.liveTerminalFor(v.sessionId)) return true;
-    return v.provider === "claude" && groupOf(v) !== "ended" && findSessionTab(v, rivalLabels(v)) !== null;
-  }
-
-  /**
-   * Remote path (a): write `text` + Return straight into the VS Code terminal
-   * that hosts the session (process-tree match first, else the one terminal
-   * named exactly like the session, else the live terminal this window resumed
-   * it in, whose hook record may have no pid). No `show()`, no focus change: the
-   * user keeps working where they are. `skip` when no terminal here is the
-   * session's; the text must pass sanitizeRemoteLine before it is written.
-   */
-  async function sendToSessionTerminal(v: SessionView, text: string, stop?: AbortSignal): Promise<PathAttempt> {
-    if (v.provider !== "claude" || !v.capabilities.bulkInput) {
-      return { ok: false, skip: true, reason: "this session has no typable Claude input" };
-    }
-    let term: vscode.Terminal | undefined;
-    try {
-      term = await findSessionTerminal(v, matchCandidates(v), rivalLabels(v));
-    } catch (e) {
-      return { ok: false, skip: true, reason: "terminal lookup failed", detail: String(e) };
-    }
-    if (!term) return { ok: false, skip: true, reason: "no terminal for this session in this window" };
-    const s = sanitizeRemoteLine(text);
-    if (!s.ok) return { ok: false, skip: false, reason: s.reason };
-    if (stop?.aborted) return { ok: false, skip: false, reason: TIMED_OUT };
-    try {
-      term.sendText(s.line + "\r", false);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, skip: false, reason: "terminal write failed", detail: String(e) };
-    }
   }
 
   /** No keyboard or mouse input for IDLE_MIN_MS, the rule wake and continuity use for "nobody is at it"; unreadable counts as someone there. */
@@ -3623,7 +3475,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
       );
     }),
     vscode.commands.registerCommand("claudeSessionMonitor.wakeDeadTabsNow", async () => {
-      if (tabWaker && observer.actionAllowed("wake")) vscode.window.showInformationMessage(summaryText(await tabWaker.runNow()));
+      const run = observer.actionAllowed("wake") ? wake.runNow() : undefined;
+      if (run) vscode.window.showInformationMessage(summaryText(await run));
     }),
     vscode.commands.registerCommand("claudeSessionMonitor.setModelAll", async () => {
       const queue = lastAllViews.filter(
@@ -3924,10 +3777,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   );
 
   // --- Remote bridge (optional) -------------------------------------------
-  // Commands arriving from the relay run through the same actions as the panel,
-  // minus every prompt: a session without a tab here fails instead of asking.
-  // kill skips the modal: the remote request is the confirmation, the pid is still
-  // re-verified. resumeAll keeps its own modal before any unattended typing.
+  // features/remote.ts runs its commands; the accounts it reports and switches stay here.
   const remoteAccounts = () => {
     const accounts = currentAccountCtx().accounts;
     if (accounts.length) return { accounts, bestId: pickBestAccount(accounts)?.id ?? null };
@@ -3944,50 +3794,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return { accounts: [one], bestId: null };
   };
 
-  // Folders a remote newSession may use (remoteCwds.ts). While the bridge runs,
-  // every window adds its workspace folders while it trusts them (and drops them
-  // while it does not) and the cwds of the sessions it lists, in globalState
-  // shared by all windows, so each window offers and accepts the same list.
-  const TRUSTED_FOLDERS_KEY = "remote.trustedFolders";
-  const SESSION_CWDS_KEY = "remote.sessionCwds";
-  let lastFolderRecord = 0;
-  let cwdsCache: { at: number; list: string[] } | undefined;
-  const ownFolders = () =>
-    (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file").map((f) => f.uri.fsPath);
-  const isRealDirectory = (p: string): boolean => {
-    try {
-      return fs.statSync(p).isDirectory() && fs.realpathSync(p) === p;
-    } catch {
-      return false;
-    }
-  };
-  function recordRemoteFolders(now: number): void {
-    if (now - lastFolderRecord < 60_000) return;
-    lastFolderRecord = now;
-    const own = ownFolders();
-    const known = mergeSeen(ctx.globalState.get(TRUSTED_FOLDERS_KEY), [], now);
-    const trusted = vscode.workspace.isTrusted ? mergeSeen(known, own.map((p) => [p, now] as const), now) : withoutPaths(known, own);
-    const cwds = lastAllViews.filter((v) => v.cwd).map((v) => [v.cwd as string, v.lastActivityMs] as const);
-    void ctx.globalState.update(TRUSTED_FOLDERS_KEY, trusted);
-    void ctx.globalState.update(SESSION_CWDS_KEY, mergeSeen(ctx.globalState.get(SESSION_CWDS_KEY), cwds, now));
-    cwdsCache = undefined;
-  }
-  /** The snapshot's allowedCwds, recomputed at most every 30 s unless `fresh` (a newSession check). */
-  function remoteCwds(fresh = false): string[] {
-    const now = Date.now();
-    recordRemoteFolders(now);
-    if (!fresh && cwdsCache && now - cwdsCache.at < 30_000) return cwdsCache.list;
-    const list = allowedCwds({
-      trusted: mergeSeen(ctx.globalState.get(TRUSTED_FOLDERS_KEY), [], now),
-      sessions: mergeSeen(ctx.globalState.get(SESSION_CWDS_KEY), [], now),
-      now,
-      exists: isRealDirectory,
-      cwdRoots: remoteCwdRoots(),
-    });
-    cwdsCache = { at: now, list };
-    return list;
-  }
-
   /** Remote switchAccount: through claude-switch when it is installed, else the extension's own switch (accountSwitch.ts). */
   function remoteSwitch(account: string): Promise<CommandOutcome> {
     return routeRemoteSwitch(account, {
@@ -4002,132 +3808,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
         return accountsFile.activeId === id;
       },
     });
-  }
-
-  /**
-   * Runs a remote command; once `signal` aborts (its 60 s are up, at `deadline`) nothing more is written,
-   * typed, opened or killed, and typing or an inbox send does not start with less than 10 s left.
-   */
-  async function executeRemote(cmd: FleetCommand, signal: AbortSignal, deadline: number): Promise<CommandOutcome> {
-    const find = () => (cmd.sessionId ? lastAllViews.find((v) => v.sessionId === cmd.sessionId) : undefined);
-    switch (cmd.type) {
-      case "resume": {
-        const v = find();
-        if (!v) return { ok: false, message: `unknown session ${cmd.sessionId}` };
-        if (!v.capabilities.resume) return { ok: false, message: "this provider cannot resume the session" };
-        // An open session gets the word "resume" written into its own terminal
-        // (no tab switch, no focus change), the live terminal this window resumed
-        // it in included. Only a session with no terminal is reopened, in the
-        // background, so the user keeps working where they are.
-        const written = await sendToSessionTerminal(v, "resume", signal);
-        if (written.ok) return { ok: true, message: `"resume" written into the open session "${truncate(v.title, 40)}"` };
-        if (!written.skip) return { ok: false, message: `"resume" could not be written into the session's terminal: ${written.reason}` };
-        if (v.pid && pidAlive(v.pid)) {
-          // The session is running somewhere without a terminal we can address
-          // (the Claude Code extension's own tab): a second `claude --resume`
-          // would duplicate it, so type into the tab, only under the keystroke rules.
-          const typed = await typeIntoSession(v, "resume", signal, deadline);
-          if (typed.ok) return { ok: true, message: `"resume" typed into the running session "${truncate(v.title, 40)}"` };
-          if (typed.reason === NO_TAB_MESSAGE) return { ok: false, message: NO_TAB_MESSAGE };
-          return {
-            ok: false,
-            message: `session is running but "resume" could not be delivered: ${typed.reason}${typed.detail ? ` (${typed.detail})` : ""}`,
-          };
-        }
-        // An exited session is reopened by the claude executable's absolute path only.
-        if (v.provider === "claude" && !(await claudeBinary)) {
-          return { ok: false, message: "claude executable not found on this Mac; remote resume refused" };
-        }
-        if (signal.aborted) return { ok: false, message: TIMED_OUT };
-        resumeInTerminal(v, { show: false });
-        return { ok: true, message: `resume terminal opened in the background for "${truncate(v.title, 40)}"` };
-      }
-      case "kill": {
-        const v = find();
-        // No hook pid: the live terminal this window resumed the session in runs claude itself.
-        const term = v && !v.pid && v.provider === "claude" ? resumeTerminals.liveTerminalFor(v.sessionId) : undefined;
-        const pid = term
-          ? await Promise.resolve(term.processId).then(undefined, () => undefined)
-          : v?.capabilities.kill
-            ? v.pid
-            : undefined;
-        if (!v || !pid) return { ok: false, message: "no process id known for this session" };
-        if (!(await verifyKillTarget(v, pid))) return { ok: false, message: "the recorded process has exited or no longer matches" };
-        if (signal.aborted) return { ok: false, message: TIMED_OUT };
-        try {
-          process.kill(pid, "SIGTERM");
-        } catch (e) {
-          return { ok: false, message: "kill failed: " + String(e) };
-        }
-        refresh();
-        return { ok: true, message: `sent SIGTERM to pid ${pid}` };
-      }
-      case "resumeAll":
-        await vscode.commands.executeCommand("claudeSessionMonitor.resumeAll");
-        return {
-          ok: true,
-          message: cfg().get<boolean>("resumeAutoType", true)
-            ? "resume sweep requested; it starts at once if nobody has used this machine's keyboard or mouse for 20 s, else after the confirmation on it"
-            : "resume sweep started",
-        };
-      case "switchAccount":
-        return cmd.account ? remoteSwitch(cmd.account) : { ok: false, message: "account is required" };
-      case "newSession": {
-        // A new Claude Code tab in this window when it can (remoteNewTab.ts), else a new claude in a
-        // background terminal of this window, registered like a resume.
-        const tabBlocked = newTabBlocker(cmd);
-        if (tabBlocked === undefined) return startNewTab(cmd, newTabDeps(signal));
-        log(`remote newSession: terminal, not a tab: ${tabBlocked}`);
-        return startNewSession(cmd, {
-          allowed: () => remoteCwds(true),
-          claudeBinary: () => claudeBinary ?? Promise.resolve(undefined),
-          open: (spec) => vscode.window.createTerminal(spec),
-          register: (id, term) => resumeTerminals.register(id, term),
-          monitorDir: MONITOR_DIR,
-          sleep,
-        });
-      }
-      case "answer": {
-        // An AskUserQuestion answer from the phone, handed to the waiting PermissionRequest hook (answers.ts).
-        return submitAnswer(cmd, { nowSec: Date.now() / 1000, askPending: !!find()?.askPending });
-      }
-      case "autoResume": {
-        // One limited session in or out of the auto-resume sweep (autoResume.ts).
-        const v = find();
-        if (!v) return { ok: false, message: `unknown session ${cmd.sessionId}` };
-        if (v.provider !== "claude") return { ok: false, message: "auto-resume is supported for Claude sessions only" };
-        if (typeof cmd.enabled !== "boolean") return { ok: false, message: "enabled (true or false) is required" };
-        if (groupOf(v) !== "limited") return { ok: false, message: "the session is not stopped by a limit" };
-        if (!sweepCovers(v)) return { ok: false, message: `auto-resume runs after the 5-hour reset; this session is stopped by the ${v.sub}` };
-        await ctx.globalState.update(OVERRIDES_KEY, withOverride(autoResumeOverrides(), v.sessionId, cmd.enabled, Date.now()));
-        maybeScheduleAutoResume(lastAllViews);
-        const when = cmd.enabled && autoResumeAt ? `; the resume sweep runs at ${new Date(autoResumeAt).toLocaleTimeString()}` : "";
-        return { ok: true, message: `auto-resume ${cmd.enabled ? "on" : "off"} for "${truncate(v.title, 40)}"${when}` };
-      }
-      case "send": {
-        if (!cmd.sessionId || typeof cmd.text !== "string" || !cmd.text) {
-          return { ok: false, message: "sessionId and text are required" };
-        }
-        // Only a session in the local list is a target; the inbox gets its pid too,
-        // so a session id prefix can never reach another session.
-        const v = find();
-        if (!v) return { ok: false, message: "session not found" };
-        if (v.provider !== "claude") return { ok: false, message: "send is supported for Claude sessions only" };
-        const hostedRefusal = cockpitSendRefusal(v);
-        if (hostedRefusal) return { ok: false, message: hostedRefusal };
-        const text = cmd.text;
-        return deliverText({
-          text,
-          terminal: () => sendToSessionTerminal(v, text, signal),
-          typed: () => typeIntoSession(v, text, signal, deadline),
-          uds: (line) => sendToSession({ pid: v.pid, sessionId: v.sessionId, text: line, timeoutMs: 5000, waitTranscriptMs: 15_000, signal }),
-          signal,
-          deadline,
-        });
-      }
-      default:
-        return { ok: false, message: `unknown command type ${cmd.type}` };
-    }
   }
 
   // Resolved once per activation; the remote path never runs a bare `claude`. Observer mode skips the `which` process.
@@ -4162,25 +3842,33 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   // Each feature start below fails alone: the others and the first refresh still run.
   // Observer mode (observerMode.ts) skips the bridge and the restart guard and keeps wakes and continuity disabled.
-  const startBridge = () => registerRemoteBridge(ctx, {
-    log,
+  const kernel: Kernel = { ctx, host, config, allowed, log };
+  const remote = remoteFeature(kernel, {
+    rows: () => lastAllViews,
     accounts: remoteAccounts,
-    execute: executeRemote,
-    allowedCwds: () => remoteCwds(),
-    autoResume: (v) => rowAutoResume(v, autoResumeOverrides(), autoResumeAll(), autoResumeAt),
-    // A tab-bound command goes to the window holding its session; the health file lists the sessions this one holds.
-    forward: nodeForwardDeps({ win, monitorDir: MONITOR_DIR, healthDir: HEALTH_DIR, shared: () => allowed("sharedFiles"), holds: holdsSession, log }),
+    switchAccount: remoteSwitch,
+    claudeBinary: () => claudeBinary ?? Promise.resolve(undefined),
+    resumeInBackground: (v) => resumeInTerminal(v, { show: false }),
+    refresh,
+    gate: () => automationGate,
+    sweeping: () => resumeActive,
+    disposed: () => disposed,
+    rivalLabels,
+    typeIntoFocused: typeIntoFocusedSession,
+    autoResume: {
+      row: (v) => rowAutoResume(v, autoResumeOverrides(), autoResumeAll(), autoResumeAt),
+      set: async (v, on) => {
+        await ctx.globalState.update(OVERRIDES_KEY, withOverride(autoResumeOverrides(), v.sessionId, on, Date.now()));
+        maybeScheduleAutoResume(lastAllViews);
+      },
+      sweepAt: () => autoResumeAt,
+    },
+    dirs: { monitorDir: MONITOR_DIR, healthDir: HEALTH_DIR },
     holdsChanged: () => healthNow?.(),
   });
-  if (allowed("remoteBridge")) features.register({
-    name: "remote bridge",
-    start() { remoteBridge = startBridge(); },
-    refresh: ({ shared }) => remoteBridge?.onRows(shared),
-  }).start();
+  if (allowed("remoteBridge")) features.register(remote).start();
   features.register({ name: "auto-resume", refresh: ({ allViews }) => maybeScheduleAutoResume(allViews) });
 
-  // After a restart, show each limit-stopped Claude Code tab once so its process runs
-  // again (wakeTabs.ts). Started before the first refresh, which updates its registry.
   const machine = nodeProbes();
   const probes = vscode.env.remoteName ? { ...machine, idleMs: windowIdleMs(ctx) } : machine;
   // Every tab automation asks this gate right before it shows or moves a tab or types (automationGate.ts).
@@ -4211,101 +3899,26 @@ export function activate(ctx: vscode.ExtensionContext): void {
       automationGate.configChanged((setting) => e.affectsConfiguration(setting));
       // Turning the wake on starts it without a restart (start() does nothing while it is off).
       if (e.affectsConfiguration("claudeSessionMonitor.wakeDeadTabs") || e.affectsConfiguration("claudeSessionMonitor.enableClaude")) {
-        wake.start("configuration");
+        waking.start("configuration");
       }
     }),
   );
-  const createWaker = () => new TabWaker<TabMemo>({
-    ...probes,
-    enabled: () => allowed("wake") && claudeEnabled() && config.wake(),
-    store: ctx.workspaceState,
-    log,
-    now: () => Date.now(),
-    hostPid: process.pid,
+  const wake = wakeFeature(kernel, {
+    probes,
+    gate: automationGate,
     titleOf: (sid) => lastAllViews.find((v) => v.provider === "claude" && v.sessionId === sid)?.title,
-    windowFocused: () => vscode.window.state.focused,
-    commandExists: async (id) => (await host.commands()).includes(id),
-    executeCommand: (id, ...args) => vscode.commands.executeCommand(id, ...args),
-    snapshotTabs,
-    activeTab: () => vscode.window.tabGroups.activeTabGroup.activeTab,
-    activeClaudeLabel: () => {
-      const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
-      return tab && isClaudePanelTab(tab) ? tab.label : undefined;
-    },
-    restoreTabs,
-    claudeTabLabels: () => vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab).map((t) => t.label)),
-    yieldTo: () => continuity?.pending() === true,
-    gate: automationGate.wakeGate("wake"),
+    yieldTo: () => continuity.pending(),
   });
+  const continuity = continuityFeature(kernel, { probes, machineIdleMs: machine.idleMs, gate: automationGate, othersBusy: wake.busy });
   // Wake starts first, but continuity has priority on each refresh.
-  const channel = features.register({
-    name: "continuity",
-    start() { continuity = createContinuity(); },
-    refresh: () => continuity?.observe(),
-    dispose: () => continuity?.dispose(),
-  });
-  const wake = features.register({
-    name: "tab wake",
-    start(reason) {
-      if (reason === "configuration") return tabWaker?.start(true);
-      tabWaker = createWaker();
-      tabWaker.start();
-    },
-    refresh: () => tabWaker?.observe(),
-    dispose: () => tabWaker?.dispose(),
-  });
-  wake.start();
-  ctx.subscriptions.push(
-    wake,
-    vscode.window.tabGroups.onDidChangeTabs((e) => {
-      for (const t of e.closed) if (isClaudePanelTab(t)) tabWaker?.tabClosed(t.label);
-    }),
-  );
-
-  // Show the dormant Claude Code tabs the continuity daemon asks this window for
-  // (continuity.ts), each in its existing tab, ahead of the limit-stopped tab wakes.
-  const createContinuity = () => new ContinuityServer<vscode.TabGroup, vscode.Tab>({
-    ...probes,
-    enabled: () => allowed("continuity") && claudeEnabled() && config.continuity(),
-    storage: host.storage,
-    version,
-    pid: process.pid,
-    dir: continuityDir(),
-    now: () => Date.now(),
-    log,
-    read: readText,
-    write: writeTextAtomic,
-    windowFocused,
-    othersBusy: () => tabWaker?.isBusy() === true,
-    tabs: () =>
-      vscode.window.tabGroups.all.flatMap((group) =>
-        group.tabs.map((tab) => ({ group, tab, label: tab.label, claude: isClaudePanelTab(tab), active: tab.isActive })),
-      ),
-    activeGroup: () => vscode.window.tabGroups.activeTabGroup,
-    activeTabOf: (group) => group.activeTab,
-    reveal: revealTab,
-    focusGroup: focusTabGroup,
-    closeTab: (tab) => vscode.window.tabGroups.close(tab, true),
-    remote: vscode.env.remoteName !== undefined,
-    // A remote window's extension host cannot read the keyboard: there only VS Code's own activity flag counts.
-    userPresent: async () => {
-      if (vscode.env.remoteName) return (vscode.window.state as { active?: boolean }).active === true;
-      const idle = await machine.idleMs();
-      return idle !== undefined && idle < 60_000;
-    },
-    gate: automationGate.wakeGate("continuity"),
-  });
+  const channel = features.register(continuity);
+  const waking = features.register(wake);
+  waking.start();
   channel.start();
-  ctx.subscriptions.push(channel);
+  ctx.subscriptions.push(waking, channel);
 
-  // Ask before an extension restart stops every session in this window (restartGuard.ts).
-  const startGuard = () => activateRestartGuard(ctx, {
-    log,
-    focusGroup: focusTabGroup,
-    idleMs: machine.idleMs, // also in a remote window: windowIdleMs stays 0 while it has the focus, and the guard would wait for that to end
-  });
-  let restartGuard: ReturnType<typeof startGuard> | undefined;
-  if (allowed("restartGuard")) features.register({ name: "restart guard", start() { restartGuard = startGuard(); } }).start();
+  const restartGuard = restartGuardFeature(kernel, { idleMs: machine.idleMs });
+  if (allowed("restartGuard")) features.register(restartGuard).start();
   /** The running sessions and which of them this window's Claude Code tabs host; `own` undefined: unreadable. */
   const tabSessions = async () => {
     const live = probes.liveSessions();
@@ -4321,14 +3934,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
       const { live, own } = await tabSessions();
       return inFlight(live, lastAllViews.filter((v) => groupOf(v) === "working").map((v) => v.sessionId), own);
     },
-    busy: () => tabWaker?.isBusy() === true || resumeActive,
+    busy: () => wake.busy() || resumeActive,
     tabMemory: tabMemoryProbe(ctx, win, async () => (await tabSessions()).own?.size),
   });
   if (allowed("dailyReload")) features.register({ name: "daily reload", start: startDailyReload }).start();
   // Reload the window when the renderer that draws its Claude Code tabs crashed and left them grey (crashReload.ts).
   const startCrashReload = () => void activateCrashReload(ctx, {
     log,
-    busy: () => tabWaker?.isBusy() === true || resumeActive,
+    busy: () => wake.busy() || resumeActive,
     claudeTabs: () => vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.filter(isClaudePanelTab).length, 0),
   });
   if (allowed("crashReload")) features.register({ name: "crash reload", start: startCrashReload }).start();
@@ -4354,17 +3967,17 @@ export function activate(ctx: vscode.ExtensionContext): void {
     enabled: () => ({
       sessions: claudeEnabled() || codexEnabled(),
       limits: claudeEnabled(),
-      remote: remoteBridge?.running === true,
+      remote: remote.enabled(),
       autoResume: allowed("autoResume") && claudeEnabled() && autoResumeAll(),
-      continuity: allowed("continuity") && claudeEnabled() && config.continuity(),
-      wake: allowed("wake") && claudeEnabled() && config.wake(),
-      restartGuard: allowed("restartGuard") && config.restartGuard(),
+      continuity: continuity.enabled(),
+      wake: wake.enabled(),
+      restartGuard: restartGuard.enabled(),
       dailyReload: allowed("dailyReload") && config.dailyReload(),
     }),
     failures: () => stages.lastFailures(),
     refresh: refreshMs,
-    guardArmed: () => restartGuard?.armed() === true,
-    holds: () => remoteBridge?.held(),
+    guardArmed: restartGuard.armed,
+    holds: remote.held,
     openTabs: () => openTabs,
     shared: () => allowed("sharedFiles"),
     write: writePrivateTextAtomic,
@@ -4418,44 +4031,6 @@ function sampleResources(pids: number[], cache: Map<number, ResStat>, done: () =
     }
     for (const [pid, v] of cache) if (now - v.ts > 60) cache.delete(pid);
     done();
-  });
-}
-
-/**
- * True when `pid` still runs this session's provider: Codex (never a shared
- * app-server), the Claude Code extension's binary or a `claude` CLI. The pid of
- * the session's live resume terminal needs no hook record but must be exactly
- * `claude --resume <session id>`.
- */
-function verifyKillTarget(view: SessionView, pid = view.pid): Promise<boolean> {
-  const resumed = !!pid && view.provider === "claude" && resumeTerminals.livePids().get(view.sessionId) === pid;
-  if (!pid || (!resumed && !view.capabilities.kill)) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    execFile(
-      PS,
-      ["-p", String(pid), "-o", "command="],
-      { timeout: 3000 },
-      (error, stdout) => {
-        if (error || !stdout) {
-          resolve(false);
-          return;
-        }
-        const raw = String(stdout).trim();
-        const command = raw.toLowerCase();
-        if (view.provider === "codex") {
-          resolve(
-            /(?:^|[/\s])codex(?:\s|$)/.test(command) &&
-              !/(?:^|\s)app-server(?:\s|$)/.test(command),
-          );
-          return;
-        }
-        if (resumed) {
-          resolve(isClaudeSessionCommand(raw, view.sessionId));
-          return;
-        }
-        resolve((command.includes("anthropic.claude-code") && command.includes("resources")) || isClaudeCliCommand(raw));
-      },
-    );
   });
 }
 
@@ -4783,155 +4358,12 @@ function nativeNotify(c: vscode.WorkspaceConfiguration, title: string, message: 
 // Click actions
 // ---------------------------------------------------------------------------
 
-/** The editor side of tabFocus.ts. */
-const TAB_FOCUS: TabFocusDeps<vscode.TabGroup> = {
-  run: (command, ...args) => vscode.commands.executeCommand(command, ...args),
-  activeGroup: () => vscode.window.tabGroups.activeTabGroup,
-};
-
 function writeTabDebug(dbg: unknown): void {
   try {
     writePrivateTextAtomic(MONITOR_DIR + "/tabs-debug.json", JSON.stringify(dbg, null, 2));
   } catch {
     /* ignore */
   }
-}
-
-/** Every cleaned title candidate for `v`, falling back to just its title. */
-function matchCandidates(v: SessionView): string[] {
-  return v.matchLabels?.length ? v.matchLabels : [v.title];
-}
-
-/** Parent chain of `pid` (nearest first), at most 8 levels, stopping at launchd. */
-async function ancestorPids(pid: number | undefined): Promise<number[]> {
-  const out: number[] = [];
-  let cur = pid;
-  for (let depth = 0; cur && cur > 1 && depth < 8; depth++) {
-    const stdout = await runTool(PS, ["-o", "ppid=", "-p", String(cur)]);
-    const parent = stdout === null ? null : parseParentPid(stdout);
-    if (!parent || parent <= 1) break;
-    out.push(parent);
-    cur = parent;
-  }
-  return out;
-}
-
-/** What a terminal lookup saw (tabs-debug.json): the window's terminals, the session's pid chain, how it matched. */
-interface TerminalTrace {
-  terminals?: TerminalCandidate[];
-  pidChain?: number[];
-  via?: "match" | "registry" | null;
-}
-
-/**
- * The terminal in this window that hosts the session: the one whose shell pid is
- * the session's process or an ancestor of it, else the one terminal named
- * strictly like a `labels` entry (no name match when `labels` is empty), else the
- * live terminal this window started or resumed the session in (its hook record
- * may have no pid yet). Rejects when the terminal lookup itself fails. Fills
- * `trace`, when given, with what the lookup saw.
- */
-async function findSessionTerminal(
-  v: SessionView,
-  labels: string[] = [],
-  rivals: string[] = [],
-  trace?: TerminalTrace,
-): Promise<vscode.Terminal | undefined> {
-  const terms = vscode.window.terminals;
-  const pids = await Promise.all(terms.map((t) => Promise.resolve(t.processId).catch(() => undefined)));
-  const candidates = terms.map((t, i) => ({ name: t.name, pid: pids[i] ?? undefined }));
-  const pidChain = v.pid && terms.length ? [v.pid, ...(await ancestorPids(v.pid))] : [];
-  const hit = terms[pickSessionTerminal(candidates, labels, pidChain, rivals)];
-  const term = hit ?? resumeTerminals.liveTerminalFor(v.sessionId);
-  if (trace) {
-    trace.terminals = candidates;
-    trace.pidChain = pidChain;
-    trace.via = hit ? "match" : term ? "registry" : null;
-  }
-  return term;
-}
-
-/** Answer of a remote command whose session has no tab (or several same-titled ones) in this window. */
-const NO_TAB_MESSAGE = "no tab for this session in this window";
-
-interface TabHit {
-  gi: number;
-  ti: number;
-  active: boolean; // the active tab of the active group
-}
-
-/**
- * The session's tab in this window for the remote paths: the one tab whose label
- * strictly matches a title candidate, its truncated form included
- * (labelsMatchStrict via pickUniqueLabel), or null when none matches, several
- * do, or the label matches one of the `rivals` (other sessions' titles) too.
- */
-function findSessionTab(v: SessionView, rivals: string[]): TabHit | null {
-  const tabs: Array<TabHit & { label: string }> = [];
-  vscode.window.tabGroups.all.forEach((g, gi) =>
-    g.tabs.forEach((t, ti) => tabs.push({ gi, ti, label: t.label, active: g.isActive && t.isActive })),
-  );
-  const k = pickUniqueLabel(tabs.map((t) => t.label), matchCandidates(v), rivals);
-  return k >= 0 ? tabs[k] : null;
-}
-
-/**
- * Make tab `ti` of editor group `gi` (tabGroups.all order) the active editor, by its
- * index in the group focused by its screen slot (tabFocus.ts); returns the action
- * taken (tabs-debug.json). Throws when the group or tab is gone or cannot be focused.
- */
-async function focusTab(gi: number, ti: number): Promise<string> {
-  const group = vscode.window.tabGroups.all[gi];
-  if (!group) throw new Error(`editor group ${gi} is gone`);
-  await revealTabByIndex(group, ti, TAB_FOCUS);
-  return `openEditorAtIndex ${ti} in editor group ${group.viewColumn}`;
-}
-
-/** Each editor group's active tab and the active group, taken before a tab wake (wakeTabs.ts). */
-interface TabMemo {
-  group: vscode.TabGroup;
-  actives: Array<[vscode.TabGroup, vscode.Tab | undefined]>;
-}
-
-function snapshotTabs(): TabMemo {
-  const groups = vscode.window.tabGroups;
-  return {
-    group: groups.activeTabGroup,
-    actives: groups.all.map((g): [vscode.TabGroup, vscode.Tab | undefined] => [g, g.activeTab]),
-  };
-}
-
-/** Make every remembered tab its group's active tab again, then focus the remembered group (by index and screen slot, tabFocus.ts). */
-async function restoreTabs(memo: TabMemo): Promise<void> {
-  const all = vscode.window.tabGroups.all;
-  for (const [g, tab] of memo.actives) {
-    const ti = tab ? g.tabs.indexOf(tab) : -1;
-    if (all.includes(g) && ti >= 0 && g.activeTab !== tab) await revealTabByIndex(g, ti, TAB_FOCUS);
-  }
-  if (all.includes(memo.group) && vscode.window.tabGroups.activeTabGroup !== memo.group) {
-    await focusGroupBySlot(memo.group, TAB_FOCUS);
-  }
-}
-
-/**
- * Make `tab` its group's active tab and focus the group (continuity.ts), by its index
- * in the group focused by its screen slot (tabFocus.ts), so a tab past the ninth is
- * reached without showing the tabs before it.
- */
-async function revealTab(group: vscode.TabGroup, tab: vscode.Tab): Promise<void> {
-  const ti = group.tabs.indexOf(tab);
-  if (ti < 0) return; // closed meanwhile
-  await revealTabByIndex(group, ti, TAB_FOCUS);
-}
-
-/** Focus `group` by its screen slot (viewColumn); throws unless it became the active group. */
-function focusTabGroup(group: vscode.TabGroup): Promise<void> {
-  return focusGroupBySlot(group, TAB_FOCUS);
-}
-
-/** A Claude Code editor tab (the anthropic.claude-code `claudeVSCodePanel` webview). */
-function isClaudePanelTab(tab: vscode.Tab): boolean {
-  return tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith("claudeVSCodePanel");
 }
 
 /**
@@ -5161,9 +4593,6 @@ function asView(arg?: SessionView): SessionView | undefined {
 let claudeBinaryPath: string | undefined;
 let claudeBinary: Promise<string | undefined> | undefined;
 
-// The terminals resumeInTerminal opened, by session id (resumeRegistry.ts).
-const resumeTerminals = new ResumeRegistry<vscode.Terminal>();
-
 function resumeInTerminal(arg: SessionView, opts: { show?: boolean } = {}): void {
   const v = asView(arg);
   if (!v || !v.capabilities.resume) {
@@ -5205,10 +4634,6 @@ function openTranscript(arg?: SessionView): void {
   );
 }
 
-function truncate(s: string, n: number): string {
-  return s.length > n ? s.slice(0, n - 1) + "…" : s;
-}
-
 interface CancelableDebounced {
   (): void;
   cancel(): void;
@@ -5240,11 +4665,6 @@ function activateEditorApp(): Promise<void> {
   return new Promise((res) => {
     execFile("osascript", ["-e", 'tell application "Visual Studio Code" to activate'], { timeout: 4000 }, () => res());
   });
-}
-
-/** True when this VS Code window has OS focus: VS Code is the frontmost app and this is its focused window. */
-function windowFocused(): boolean {
-  return vscode.window.state?.focused === true;
 }
 
 /** The idle time in a remote window: since the window was last used, not since the last input on the computer this extension host runs on. */

@@ -513,3 +513,7 @@ export function subtreeTotals(rows: PsRow[], rootPid: number): { cpu: number; rs
   }
   return { cpu, rssMb };
 }
+
+export function truncate(s: string, n: number): string {
+  return s.length > n ? s.slice(0, n - 1) + "…" : s;
+}

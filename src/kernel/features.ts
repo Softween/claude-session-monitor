@@ -1,5 +1,19 @@
+import type * as vscode from "vscode";
+import type { ObserverFeature } from "../observerMode";
 import type { StageGuard } from "../safeStage";
+import type { hostGateway } from "./host";
+import type { settings } from "./settings";
 
+/** What every feature module gets from extension.ts. */
+export interface Kernel {
+  readonly ctx: vscode.ExtensionContext;
+  readonly host: ReturnType<typeof hostGateway>;
+  readonly config: ReturnType<typeof settings>;
+  allowed(id: ObserverFeature): boolean; // false: observer mode keeps the feature off
+  log(msg: string, feature?: string): void;
+}
+
+/** "configuration" is a second start in the same activation: only for a feature that handles it (tab wake), the others would register twice. */
 type StartReason = "activation" | "configuration";
 
 /** A feature's name is its refresh stage in the error registry and health file. */
@@ -8,6 +22,14 @@ export interface Feature<Input> {
   start?(reason: StartReason): void | PromiseLike<void>;
   refresh?(input: Input): void | PromiseLike<void>;
   dispose?(): void | PromiseLike<void>;
+}
+
+/**
+ * A feature with its own switch. `enabled` is what the health file shows (health.ts): the settings as they are now,
+ * for the remote bridge whether it runs. It does not say whether to call start.
+ */
+export interface SwitchableFeature<Input> extends Feature<Input> {
+  enabled(): boolean;
 }
 
 /**

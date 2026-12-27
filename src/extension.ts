@@ -49,7 +49,7 @@ import { FeatureRegistry, type Kernel } from "./kernel/features";
 import { hostGateway } from "./kernel/host";
 import { findSessionTerminal, resumeTerminals, verifyKillTarget, type TerminalTrace } from "./kernel/sessionTerminals";
 import { settings } from "./kernel/settings";
-import { DebugLog } from "./debugLog";
+import { DebugLog, withoutBearer } from "./debugLog";
 import { readIfThere, saveErrors } from "./errorRegistry";
 import { SUMMARY_EVERY_SEC, SessionDrops, liveKeys, sessionSummary } from "./sessionLog";
 import { BusyClock, DurationRing, HEALTH_EVERY_MS, removeHealth, writeHealth, type HealthDeps } from "./health";
@@ -199,7 +199,7 @@ let logSink: ((msg: string) => void) | undefined; // observer mode (observerMode
 /** Observer mode's log: a dev host never writes the shared csm-debug.log, it logs to an Output channel of its own. */
 function observerLog(ctx: vscode.ExtensionContext): (msg: string) => void {
   const channel = vscode.window.createOutputChannel("Agent Session Monitor (observer)", { log: true });
-  const sink = (msg: string): void => channel.info(msg);
+  const sink = (msg: string): void => channel.info(withoutBearer(msg));
   ctx.subscriptions.push(channel, {
     dispose: () => {
       if (logSink === sink) logSink = undefined;

@@ -5,6 +5,7 @@
 // swap the active login by rewriting those two places.
 
 import { classifyRefreshFailure } from "./capture";
+import { profileAskable } from "./loginOwner";
 
 export const KEYCHAIN_SERVICE = "Claude Code-credentials";
 export const OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token";
@@ -198,21 +199,23 @@ export function parseJsonObject(s: string | undefined): Record<string, unknown> 
 }
 
 export interface SwitchDeps {
-  /** Takes the cross-window switch lock (accountSwitch.ts); its release, or null while another switch holds it. */
-  lock(): (() => void) | null;
+  /** Takes the cross-window switch lock (accountSwitch.ts); its release, or null while another switch or a renewal holds it. */
+  lock(): (() => void) | null | Promise<(() => void) | null>;
   readKeychain(): Promise<string | undefined>;
   writeKeychain(json: string): Promise<void>;
   getSecret(key: string): Promise<string | undefined>;
   setSecret(key: string, value: string): Promise<void>;
   readClaudeJson(): Promise<string | undefined>;
   writeClaudeJson(text: string): Promise<void>; // must be atomic (temp file + rename)
+  /** The account a login belongs to according to its profile; null when the profile does not say. */
+  ownerOf(login: OAuthBlob): Promise<string | null>;
   fetchFn: FetchLike;
   now(): number;
 }
 
 export type SwitchResult =
   | { ok: true; email: string; refreshed?: OAuthBlob }
-  | { ok: false; error: string };
+  | { ok: false; error: string; busy?: true }; // busy: the lock was held, nothing was read
 
 /** The active login as read now: the keychain item, ~/.claude.json, and the account they name. */
 interface ActiveLogin {
@@ -240,15 +243,63 @@ async function vaultLogin(deps: SwitchDeps, login: ActiveLogin): Promise<void> {
   await deps.setSecret(vaultIdentKey(login.id), JSON.stringify(login.ident));
 }
 
+interface OwnedLogin {
+  login: ActiveLogin;
+  owner: string | null; // null: nobody could say (an expired login)
+}
+
+/** Whose login this is: the account its profile names or, without an answer, the one whose stored login has the same refresh token. */
+async function askOwner(deps: SwitchDeps, login: ActiveLogin, targetId: string): Promise<string | null> {
+  const oauth = login.oauth as OAuthBlob;
+  const named = await deps.ownerOf(oauth);
+  if (named || !oauth.refreshToken) return named;
+  for (const id of [targetId, login.id!]) {
+    if (parseJsonObject(await deps.getSecret(vaultOauthKey(id)))?.refreshToken === oauth.refreshToken) return id;
+  }
+  return null;
+}
+
+/** Whether the login may be filed under the account ~/.claude.json names. */
+const namedRight = (l: OwnedLogin): boolean => l.owner === null || l.owner === l.login.id;
+const sameLogin = (a: ActiveLogin, b: ActiveLogin): boolean => a.id === b.id && JSON.stringify(a.oauth) === JSON.stringify(b.oauth);
+
+/**
+ * The active login as read now, once its owner was asked: a login that changed since `known` (or during the question)
+ * is asked about again, so the caller always files the newest one. An error when it belongs to a third account, or
+ * may do so: filed under the one ~/.claude.json names it would replace that one's login and be renewed as it.
+ */
+async function ownedLogin(deps: SwitchDeps, targetId: string, known?: OwnedLogin): Promise<OwnedLogin | { error: string }> {
+  for (let asked = 0; asked <= 3; asked++) {
+    const login = await readActiveLogin(deps);
+    if (!login) return { error: "could not read the current Claude Code login" };
+    if (known && sameLogin(known.login, login)) return { login, owner: known.owner };
+    const fileable = !!login.id && !!login.oauth && typeof login.oauth === "object";
+    const owner = fileable ? await askOwner(deps, login, targetId) : null;
+    if (owner && owner !== login.id && owner !== targetId) {
+      return { error: "the keychain holds the login of another account than ~/.claude.json names. Log in once with the account you want (claude /login)" };
+    }
+    if (fileable && !owner && profileAskable(login.oauth as OAuthBlob, deps.now())) {
+      return { error: "could not confirm whose login Claude Code uses right now. Try again in a moment, or log in once with the account you want (claude /login)" };
+    }
+    known = { login, owner };
+  }
+  return { error: "the Claude Code login is changing right now. Try again in a moment" };
+}
+
+/** The target's login when the keychain already holds one: a switch that only got that far, or a /login. */
+const heldLogin = (l: OwnedLogin, targetId: string): OAuthBlob | undefined => (l.owner === targetId ? (l.login.oauth as OAuthBlob) : undefined);
+const newerLogin = (a: OAuthBlob | undefined, b: OAuthBlob | undefined): OAuthBlob | undefined => ((a?.expiresAt ?? 0) > (b?.expiresAt ?? 0) ? a : b);
+
 /**
  * Swap the active Claude Code login, under the cross-window switch lock. Steps:
- * snapshot the current login into the vault, load the target, refresh it when
+ * snapshot the current login into the vault (not when its profile names another
+ * account: it would be filed, and later renewed, under the wrong one), load the target, refresh it when
  * about to expire, rewrite the keychain (only claudeAiOauth) and ~/.claude.json
  * (only oauthAccount) from reads taken right before the writes.
  */
 export async function performSwitch(deps: SwitchDeps, targetId: string, targetEmail: string): Promise<SwitchResult> {
-  const release = deps.lock();
-  if (!release) return { ok: false, error: "another account switch is running" };
+  const release = await deps.lock();
+  if (!release) return { ok: false, busy: true, error: "another account switch or a token renewal is running. Try again in a moment" };
   try {
     return await switchLocked(deps, targetId, targetEmail);
   } finally {
@@ -258,13 +309,14 @@ export async function performSwitch(deps: SwitchDeps, targetId: string, targetEm
 
 async function switchLocked(deps: SwitchDeps, targetId: string, targetEmail: string): Promise<SwitchResult> {
   // 1) snapshot the current active login so it can be switched back to.
-  const first = await readActiveLogin(deps);
-  if (!first) return { ok: false, error: "could not read the current Claude Code login" };
-  await vaultLogin(deps, first);
-  if (first.id === targetId) return { ok: true, email: targetEmail };
+  const first = await ownedLogin(deps, targetId);
+  if ("error" in first) return { ok: false, error: first.error };
+  if (namedRight(first)) await vaultLogin(deps, first.login);
+  if (first.login.id === targetId) return { ok: true, email: targetEmail };
 
-  // 2) load the target.
-  const tOauth = parseJsonObject(await deps.getSecret(vaultOauthKey(targetId))) as OAuthBlob | undefined;
+  // 2) load the target. After a switch that only got as far as the keychain, the login there may be newer than the stored one.
+  const stored = parseJsonObject(await deps.getSecret(vaultOauthKey(targetId))) as OAuthBlob | undefined;
+  const tOauth = newerLogin(heldLogin(first, targetId), stored);
   const tIdent = parseJsonObject(await deps.getSecret(vaultIdentKey(targetId)));
   if (!tOauth || !tIdent || !tOauth.accessToken) {
     return { ok: false, error: "Log in once with this account so its token is captured" };
@@ -285,10 +337,11 @@ async function switchLocked(deps: SwitchDeps, targetId: string, targetEmail: str
   // have refreshed its token or rewritten ~/.claude.json while step 3 waited on
   // the network. That fresh login is vaulted first (unless it already is the
   // target, whose vault entry step 3 may just have refreshed).
-  const now = await readActiveLogin(deps);
-  if (!now) return { ok: false, error: "could not read the current Claude Code login" };
-  if (now.id !== targetId) await vaultLogin(deps, now);
-  await deps.writeKeychain(buildKeychainPayload(now.kcRaw, oauth));
-  await deps.writeClaudeJson(JSON.stringify({ ...now.claudeJson, oauthAccount: tIdent }, null, 2));
+  const now = await ownedLogin(deps, targetId, first);
+  if ("error" in now) return { ok: false, error: now.error };
+  if (now.login.id !== targetId && namedRight(now)) await vaultLogin(deps, now.login);
+  oauth = newerLogin(heldLogin(now, targetId), oauth)!; // Claude Code may have renewed the target's login meanwhile
+  await deps.writeKeychain(buildKeychainPayload(now.login.kcRaw, oauth));
+  await deps.writeClaudeJson(JSON.stringify({ ...now.login.claudeJson, oauthAccount: tIdent }, null, 2));
   return { ok: true, email: typeof tIdent.emailAddress === "string" ? tIdent.emailAddress : targetEmail, refreshed };
 }

@@ -6,24 +6,23 @@
 import { execFile } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
-import * as path from "path";
 import * as vscode from "vscode";
-import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "../accountSwitch";
+import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch, waitForSwitchLock } from "../accountSwitch";
 import { readCliVault } from "../cliVault";
-import { MONITOR_DIR, officialUsageFileFor, readAccountsFile } from "../core";
+import { officialUsageFileFor, readAccountsFile } from "../core";
 import type { Kernel } from "../kernel/features";
 import { SECURITY } from "../remote";
 import type { CommandOutcome } from "../remoteBridge";
 import { KEYCHAIN_SERVICE, performSwitch, pickBestAccount, remainingSummary, shouldAutoRotate, vaultIdentKey, vaultOauthKey, type SwitchDeps } from "../rotation";
 import { readPanel, switchInstalled } from "../switchPanel";
 import { claudePlanLabel } from "../view";
-import type { LoginVault, SharedAccounts } from "./loginVault";
+import { SWITCH_LOCK_FILE, type LoginVault, type SharedAccounts } from "./loginVault";
 import type { RemoteFeatureDeps } from "./remote";
 
 type RemoteAccounts = ReturnType<RemoteFeatureDeps["accounts"]>;
 
 export interface AccountSwitcherDeps extends SharedAccounts {
-  vault: Pick<LoginVault, "readVaultOauth" | "readOwnLogin">;
+  vault: Pick<LoginVault, "readVaultOauth" | "readOwnLogin" | "askProfile">;
   pollUsage(): Promise<void>; // the new login's usage, now
   use(email: string): string | null; // switch through claude-switch; why not when it did not start
   mayWrite(): boolean; // false in observer mode, which tells the user why
@@ -63,7 +62,7 @@ export function accountSwitcher(kernel: Kernel, deps: AccountSwitcherDeps): Acco
   }
 
   const switchDeps: SwitchDeps = {
-    lock: () => acquireSwitchLock(path.join(MONITOR_DIR, "account-switch.lock")),
+    lock: () => waitForSwitchLock(SWITCH_LOCK_FILE),
     readKeychain: async () => {
       const user = process.env.USER || os.userInfo().username || "";
       try {
@@ -98,6 +97,7 @@ export function accountSwitcher(kernel: Kernel, deps: AccountSwitcherDeps): Acco
       await fs.promises.writeFile(tmp, text, { mode });
       await fs.promises.rename(tmp, file);
     },
+    ownerOf: async (blob) => (await vault.askProfile(blob)).uuid,
     fetchFn: (url, init) => fetch(url, init),
     now: () => Date.now(),
   };
@@ -120,12 +120,18 @@ export function accountSwitcher(kernel: Kernel, deps: AccountSwitcherDeps): Acco
       return;
     }
     switching = true;
+    const before = lastSwitchTs;
+    if (auto) lastSwitchTs = Date.now(); // a refused automatic switch waits its 10 minutes too
     try {
       if (switchInstalled() && (await vault.readVaultOauth(targetId)) && !(await vault.readOwnLogin(targetId, (await readCliVault(targetId, log))?.claudeAiOauth))) {
         vscode.window.showErrorMessage(`Agent Sessions: the stored login of ${target.email} may belong to another computer. Log in with it once here (claude /login).`);
         return;
       }
-      const r = await performSwitch(switchDeps, targetId, target.email);
+      const r = await performSwitch(auto ? { ...switchDeps, lock: () => acquireSwitchLock(SWITCH_LOCK_FILE) } : switchDeps, targetId, target.email);
+      if (!r.ok && r.busy && auto) {
+        lastSwitchTs = before; // another window switches or renews: the next poll decides again
+        return;
+      }
       if (!r.ok) {
         vscode.window.showErrorMessage(`Agent Sessions: ${r.error}`);
         return;
@@ -200,6 +206,19 @@ export function accountSwitcher(kernel: Kernel, deps: AccountSwitcherDeps): Acco
   /** Command: drop every account but the active one, with its stored tokens and usage. */
   async function forgetOtherAccounts(): Promise<void> {
     if (!deps.mayWrite()) return;
+    const release = await waitForSwitchLock(SWITCH_LOCK_FILE); // a renewal under way would store the account's new tokens again
+    if (!release) {
+      vscode.window.showWarningMessage("Agent Sessions: an account switch or a token renewal is running. Try again in a moment.");
+      return;
+    }
+    try {
+      await forgetUnderLock();
+    } finally {
+      release();
+    }
+  }
+
+  async function forgetUnderLock(): Promise<void> {
     accounts.adopt(readAccountsFile()); // another window may have a fresher registry
     const keepId = accounts.file.activeId;
     if (!keepId) {

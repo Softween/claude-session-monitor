@@ -81,6 +81,9 @@ function renameIfThere(from: string, to: string): void {
   }
 }
 
+/** `msg` without the token of an Authorization header: fetch repeats a header value it refuses (a line break in it) in its error. */
+export const withoutBearer = (msg: string): string => msg.replace(/Bearer [\s\S]*(?=" is an invalid)|Bearer [^"]*/g, "Bearer …");
+
 export class DebugLog {
   private win: string;
   private ver = "";
@@ -106,6 +109,7 @@ export class DebugLog {
   /** Appends one line (feature and level from the message unless given); never throws. */
   write(msg: string, feature?: string, lvl?: LogLevel): void {
     try {
+      msg = withoutBearer(msg);
       const c = classify(msg);
       const line: LogLine = {
         ts: new Date(this.o.nowMs?.() ?? Date.now()).toISOString(),

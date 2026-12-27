@@ -40,7 +40,9 @@ export function activeAccountFeature(kernel: Kernel, deps: ActiveAccountFeatureD
       if (run < activeApplied) return false;
       activeApplied = run;
       if (ident && mtimeMs !== undefined) ownActive = { id: ident.id, email: ident.email, atMs: mtimeMs, source: "claude.json" };
+      const before = accounts.activeNow?.id;
       accounts.activeNow = pickActive(ownActive, panelActive(installedPanel(), Date.now()));
+      if (accounts.activeNow?.id !== before) login.forgetIdentity(); // a poll between the two writes of a switch read the new token under the old account
       return accounts.activeNow ? applyActive(accounts.activeNow) : false;
     } finally {
       activeInflight--;

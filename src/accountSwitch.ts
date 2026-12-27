@@ -65,6 +65,16 @@ export async function remoteSwitch(account: string, deps: RemoteSwitchDeps): Pro
   return { ok: true, message: `started: claude-switch use ${listed.email}; the account list shows the result when it finishes` };
 }
 
+/** acquireSwitchLock, tried for up to 20 s: a token renewal holds it for a second or two, 15 s at most. */
+export async function waitForSwitchLock(file: string): Promise<(() => void) | null> {
+  const until = Date.now() + 20_000;
+  for (;;) {
+    const release = acquireSwitchLock(file);
+    if (release || Date.now() >= until) return release;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
 /** The extension's auto-rotate runs only when it is turned on and claude-switch, which rotates by itself, is not installed. */
 export function autoRotateOn(setting: boolean, switchInstalled: boolean): boolean {
   return setting && !switchInstalled;

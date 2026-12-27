@@ -129,6 +129,7 @@ describe("performSwitch", () => {
           held = false;
         };
       },
+      ownerOf: async (l) => `u${l.accessToken![0]}`, // the first letter of a token is its owner
       readKeychain: async () => {
         log.push("read keychain");
         return state.keychain;
@@ -182,8 +183,12 @@ describe("performSwitch", () => {
       "lock",
       "read keychain",
       "read claude.json",
+      "read keychain",
+      "read claude.json",
       "refresh",
       "read keychain",
+      "read claude.json",
+      "read keychain", // it changed: read again after its owner was asked
       "read claude.json",
       "write keychain (locked)",
       "write claude.json (locked)",
@@ -198,9 +203,113 @@ describe("performSwitch", () => {
       return null;
     };
     const before = { ...w.state };
-    expect(await performSwitch(w.deps, "ub", "b@x.com")).toEqual({ ok: false, error: "another account switch is running" });
+    expect(await performSwitch(w.deps, "ub", "b@x.com")).toEqual({ ok: false, busy: true, error: "another account switch or a token renewal is running. Try again in a moment" });
     expect(w.log).toEqual(["lock busy"]);
     expect(w.state).toEqual(before);
+  });
+
+  describe("whose login the keychain holds", () => {
+    const login = (accessToken: string, expiresAt = NOW + 3_600_000) => ({ accessToken, refreshToken: `r-${accessToken}`, expiresAt });
+    /** `during` runs while a profile is asked. */
+    function owned(token: string, during: (state: { keychain: string }) => void = () => undefined) {
+      const w = world();
+      const put = (t: string) => (w.state.keychain = JSON.stringify({ claudeAiOauth: login(t) }));
+      put(token);
+      w.secrets.set(vaultOauthKey("ub"), JSON.stringify(login("b1")));
+      const asked: string[] = [];
+      w.deps.ownerOf = async (l) => {
+        asked.push(l.accessToken!);
+        during(w.state);
+        return `u${l.accessToken![0]}`;
+      };
+      const stored = (id: string) => JSON.parse(w.secrets.get(vaultOauthKey(id)) ?? "null")?.accessToken;
+      const now = () => [JSON.parse(w.state.keychain).claudeAiOauth.accessToken, JSON.parse(w.state.claudeJson).oauthAccount.emailAddress];
+      return { ...w, put, asked, stored, now };
+    }
+    const foreign = { ok: false, error: expect.stringContaining("another account than") };
+
+    it("a third account's: nothing is filed or written", async () => {
+      const w = owned("c1");
+      expect(await performSwitch(w.deps, "ub", "b@x.com")).toEqual(foreign);
+      expect([w.stored("ua"), ...w.now()]).toEqual([undefined, "c1", "a@x.com"]);
+    });
+
+    it("a third account's that arrives while the first one is asked about: the same", async () => {
+      const w = owned("a1", (state) => (state.keychain = JSON.stringify({ claudeAiOauth: login("c1") })));
+      expect(await performSwitch(w.deps, "ub", "b@x.com")).toEqual(foreign);
+      expect(w.asked).toEqual(["a1", "c1"]);
+      expect([w.stored("ua"), ...w.now()]).toEqual([undefined, "c1", "a@x.com"]);
+    });
+
+    it("the active account's, renewed by the CLI meanwhile: the newer one is filed", async () => {
+      const w = owned("a1", (state) => (state.keychain = JSON.stringify({ claudeAiOauth: login("a2") })));
+      expect(await performSwitch(w.deps, "ub", "b@x.com")).toMatchObject({ ok: true });
+      expect([w.stored("ua"), ...w.now()]).toEqual(["a2", "b1", "b@x.com"]);
+    });
+
+    it("the target's, after a switch that only wrote the keychain: finished, with the newer of its two logins", async () => {
+      const w = owned("b2");
+      w.secrets.set(vaultOauthKey("ub"), JSON.stringify(login("b1", NOW + 1_800_000)));
+      expect(await performSwitch(w.deps, "ub", "b@x.com")).toMatchObject({ ok: true });
+      expect([w.stored("ua"), ...w.now()]).toEqual([undefined, "b2", "b@x.com"]);
+      w.state.claudeJson = JSON.stringify({ oauthAccount: A });
+      w.secrets.set(vaultOauthKey("ub"), JSON.stringify(login("b1", NOW - 1))); // its refresh token was spent for b2
+      await performSwitch(w.deps, "ub", "b@x.com");
+      expect([w.log.includes("refresh"), ...w.now()]).toEqual([false, "b2", "b@x.com"]);
+      w.state.claudeJson = JSON.stringify({ oauthAccount: A });
+      w.secrets.set(vaultOauthKey("ub"), JSON.stringify(login("b3", NOW + 7_200_000)));
+      await performSwitch(w.deps, "ub", "b@x.com");
+      expect(w.now()).toEqual(["b3", "b@x.com"]);
+    });
+
+    it("the target's, renewed by the CLI while the switch prepares: the newest one stays", async () => {
+      const w = owned("b2");
+      const get = w.deps.getSecret;
+      w.deps.getSecret = async (key) => {
+        if (key === vaultIdentKey("ub")) w.state.keychain = JSON.stringify({ claudeAiOauth: login("b3", NOW + 7_200_000) });
+        return get(key);
+      };
+      expect(await performSwitch(w.deps, "ub", "b@x.com")).toMatchObject({ ok: true });
+      expect([w.stored("ua"), ...w.now()]).toEqual([undefined, "b3", "b@x.com"]);
+    });
+
+    describe("without an answer from the profile", () => {
+      function silent(token: string, expiresAt?: number) {
+        const w = owned(token);
+        w.state.keychain = JSON.stringify({ claudeAiOauth: login(token, expiresAt) });
+        w.secrets.set(vaultOauthKey("ua"), JSON.stringify(login("a1")));
+        w.deps.ownerOf = async () => null;
+        return w;
+      }
+
+      it("the target's stored one: the half-done switch is finished, the other account keeps its login", async () => {
+        const w = silent("b1");
+        expect(await performSwitch(w.deps, "ub", "b@x.com")).toMatchObject({ ok: true });
+        expect([w.stored("ua"), ...w.now()]).toEqual(["a1", "b1", "b@x.com"]);
+      });
+
+      it("the active account's stored one: the switch goes on", async () => {
+        const w = silent("a1");
+        expect(await performSwitch(w.deps, "ub", "b@x.com")).toMatchObject({ ok: true });
+        expect([w.stored("ua"), ...w.now()]).toEqual(["a1", "b1", "b@x.com"]);
+      });
+
+      it("one nobody stored: refused while it is live, filed once it has expired", async () => {
+        const w = silent("x1");
+        expect(await performSwitch(w.deps, "ub", "b@x.com")).toEqual({ ok: false, error: expect.stringContaining("could not confirm whose login") });
+        expect([w.stored("ua"), ...w.now()]).toEqual(["a1", "x1", "a@x.com"]);
+        const old = silent("x1", NOW - 1);
+        expect(await performSwitch(old.deps, "ub", "b@x.com")).toMatchObject({ ok: true });
+        expect([old.stored("ua"), ...old.now()]).toEqual(["x1", "b1", "b@x.com"]);
+      });
+    });
+
+    it("one that never stands still: the switch gives up", async () => {
+      let n = 1;
+      const w = owned("a1", (state) => (state.keychain = JSON.stringify({ claudeAiOauth: login(`a${++n}`) })));
+      expect(await performSwitch(w.deps, "ub", "b@x.com")).toEqual({ ok: false, error: expect.stringContaining("changing right now") });
+      expect(w.now()[1]).toBe("a@x.com");
+    });
   });
 
   it("releases the lock when a write fails", async () => {

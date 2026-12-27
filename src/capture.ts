@@ -12,11 +12,12 @@ export interface CaptureInput {
   vaulted: OAuthBlob | null;
 }
 
-/** "store" when the active login has a real identity and its keychain blob differs from the vaulted one. */
+/** "store" when the active login has a real identity and its keychain blob differs from the vaulted one, which is not newer. */
 export function decideCapture(input: CaptureInput): "store" | "skip" {
   const { identity, keychain, vaulted } = input;
   if (!identity || !identity.id || identity.id === "default" || !identity.email || !keychain) return "skip";
   if (!vaulted) return "store";
+  if ((vaulted.expiresAt ?? 0) > (keychain.expiresAt ?? Infinity)) return "skip"; // a switch or a renewal stored a newer one; this refresh token may be spent
   const changed =
     vaulted.refreshToken !== keychain.refreshToken ||
     vaulted.accessToken !== keychain.accessToken ||

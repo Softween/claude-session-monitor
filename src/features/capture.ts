@@ -3,13 +3,14 @@
  * later switches, on every tick it changed, independent of the usage API and its 429 backoff. The keychain is
  * read only on a change and every 60 s.
  */
+import { waitForSwitchLock } from "../accountSwitch";
 import { CAPTURE_MOVE_SETTLE_MS, CAPTURE_SETTLE_MS, classifyIdentityChange, decideCapture, settleCapture, type PendingCapture } from "../capture";
 import { readAccountsFile, upsertActiveAccount } from "../core";
 import type { ActiveIdentity, ClaudeCredentials } from "../kernel/claudeLogin";
 import type { Feature, Kernel } from "../kernel/features";
 import { CAPTURE_HOLDS, heldFor, judgeOwner, ownerKey, type OwnerHold } from "../loginOwner";
 import { vaultIdentKey, vaultOauthKey, type OAuthBlob } from "../rotation";
-import type { LoginVault, SharedAccounts } from "./loginVault";
+import { SWITCH_LOCK_FILE, type LoginVault, type SharedAccounts } from "./loginVault";
 
 export interface CaptureFeatureDeps extends SharedAccounts {
   vault: Pick<LoginVault, "readVaultOauth" | "storedHere" | "askProfile" | "loginStored">;
@@ -125,15 +126,26 @@ export function captureFeature(kernel: Kernel, deps: CaptureFeatureDeps): Captur
     capturePending = settle.pending;
     if (settle.action === "wait") return "waiting";
     if (!(await captureOwnerConfirmed(ident, creds.oauth))) return "unconfirmed";
+    const release = await waitForSwitchLock(SWITCH_LOCK_FILE); // no switch may store a newer login between the last check and the store
+    if (!release) return "unconfirmed";
+    try {
+      return await storeConfirmed(ident, creds, owners);
+    } finally {
+      release();
+    }
+  }
+
+  async function storeConfirmed(ident: ActiveIdentity, creds: ClaudeCredentials, owners: string[]): Promise<"stored" | "unconfirmed" | "failed"> {
+    const mtimeMs = await login.identityMtimeMs();
+    const current = mtimeMs === undefined ? undefined : await login.identityAt(mtimeMs);
+    const moved = current?.id !== ident.id; // another login while the profile was asked: this one is still kept for later
+    // A switch, here or in another window, stores the login it replaces itself, maybe with a newer token.
+    if (deps.switching() || !(await captureWanted(ident, creds))) return "unconfirmed";
     if (!(await writeVault(ident, creds, owners))) return "failed";
     vault.loginStored(ident.id);
-    accounts.save(
-      upsertActiveAccount(
-        readAccountsFile(),
-        { id: ident.id, email: ident.email, tokenExpiresAt: creds.expiresAt, tier: creds.tier },
-        Date.now() / 1000,
-      ),
-    );
+    const disk = readAccountsFile();
+    const next = upsertActiveAccount(disk, { id: ident.id, email: ident.email, tokenExpiresAt: creds.expiresAt, tier: creds.tier }, Date.now() / 1000);
+    accounts.save(moved ? { ...next, activeId: disk.activeId } : next);
     log(`capture: vaulted login (acct ${ident.id.slice(0, 8)})`);
     return "stored";
   }

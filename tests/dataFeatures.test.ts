@@ -123,7 +123,7 @@ afterEach(() => {
 
 it("the features carry the stage names the health file looks for", () => {
   for (const [key, feature] of Object.entries(build().features)) {
-    expect(FEATURES[key]).toEqual({ stages: [feature.name], ...(feature.start ? { start: `${feature.name} start` } : {}) });
+    expect(FEATURES[key]).toEqual({ stages: [feature.name] });
   }
 });
 
@@ -393,6 +393,15 @@ describe("notifications", () => {
     void notifications.refresh?.({ now: 2, allViews: [row("a", "busy"), row("b", "limited")] });
     expect(toasts()).toEqual([expect.stringContaining('limited: "b"')]);
     expect(featureStatuses({ notifications: true, sessions: true }, stages.lastFailures(), Date.now())).toMatchObject({ notifications: "error", sessions: "ok" });
+  });
+
+  it("a threshold that is no number alerts nothing", () => {
+    const { features: { notifications }, settings, load } = build();
+    for (const key of ["stuckAlertMinutes", "idleRamWarnMb", "usageWarnPercent"]) settings.set(key, "off");
+    for (const key of ["a", "b"]) load.set(key, { cpu: 0, rssMb: 5000 });
+    for (const now of [10_000, 10_001]) void notifications.refresh?.({ now, allViews: [row("a", "done", { lastActivityMs: 0 }), row("b", "done", { lastActivityMs: 0 }), row("c", "busy", { lastActivityMs: 1 })] });
+    notifications.usage(gauge(100));
+    expect(toasts()).toEqual([]);
   });
 
   it("are off once every alert's own setting is off", () => {

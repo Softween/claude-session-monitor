@@ -3256,10 +3256,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   // Background polls a refresh starts before it collects the sessions; it does not wait for them.
   const polls = new FeatureRegistry<{ now: number }>(stages);
   const codex = codexFeature(kernel, { workspaceOnly, changed: () => autoRefresh() });
-  const burn = burnFeature(kernel, { rows: () => lastAllViews, show: (payload) => limitsView.updateBurn(payload), open: (v) => void jumpToSession(v) });
-  const burning = polls.register(burn);
-  burning.start();
-  ctx.subscriptions.push(polls.register(codex), burning);
+  ctx.subscriptions.push(polls.register(codex));
 
   // Refresh in panel order. The bridge sees all windows' tabs, auto-resume only this window's.
   const features = new FeatureRegistry<{ now: number; views: SessionView[]; shown: SessionView[]; allViews: SessionView[]; shared: SessionView[] }>(stages);
@@ -3273,6 +3270,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
       limitsView.updateWorks(worksReader.build(workInputs(allViews), folders, Date.now()));
     },
   });
+  const burn = burnFeature(kernel, { rows: () => lastAllViews, show: (payload) => limitsView.updateBurn(payload), open: (v) => void jumpToSession(v) });
+  const burning = features.register(burn);
+  burning.start();
+  ctx.subscriptions.push(burning);
   const resets = resetsFeature(kernel, {
     accounts: () => accountsFile,
     usageFail: (id) => usageFail.get(id),

@@ -2,7 +2,7 @@
  * Limit burn as a kernel feature: what each session spends, read from the transcripts
  * (subagents included) every few seconds, turned into 5h-limit percent with the account's
  * own gauge history and ranked on the Usage limits view's Burn tab. A refresh starts a
- * tick and does not wait for it.
+ * tick, once it has collected the sessions a ranking names, and does not wait for it.
  */
 import * as path from "path";
 import { calibrate } from "../burn";

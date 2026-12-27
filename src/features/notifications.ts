@@ -66,7 +66,7 @@ export function notificationsFeature(kernel: Kernel, deps: NotificationsFeatureD
   /** Waiting or your-turn sessions silent for over an hour that hold real memory, at most once an hour. */
   function checkIdleRam(views: SessionView[], now: number): void {
     const threshold = idleRamMb();
-    if (threshold <= 0 || now - lastIdleRamWarn <= 3600) return;
+    if (!(threshold > 0) || now - lastIdleRamWarn <= 3600) return; // a setting that is no number alerts nothing
     let rss = 0;
     let count = 0;
     for (const v of views) {
@@ -102,7 +102,7 @@ export function notificationsFeature(kernel: Kernel, deps: NotificationsFeatureD
       const r = deps.resources(v);
       const cpuBusy = !!r && r.cpu >= 5;
       const age = v.lastActivityMs ? now - v.lastActivityMs / 1000 : 0;
-      if (age <= mins * 60 || cpuBusy) {
+      if (!(age > mins * 60) || cpuBusy) {
         stuckNotified.delete(v.key);
         continue;
       }

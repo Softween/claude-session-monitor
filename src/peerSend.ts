@@ -21,6 +21,7 @@ import * as fs from "fs";
 import * as net from "net";
 import * as os from "os";
 import * as path from "path";
+import { PS } from "./remote";
 
 export const TAG = "cross-session-message";
 export const MAX_LINE = 1048576; // uJe @160972491
@@ -169,7 +170,7 @@ function pidAlive(pid: number): boolean {
 export function procStart(pid: number): Promise<string | null> {
   return new Promise((resolve) => {
     execFile(
-      "ps",
+      PS,
       ["-o", "lstart=", "-p", String(pid)],
       { timeout: 5000, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } },
       (err, stdout) => resolve(err ? null : String(stdout).trim() || null),

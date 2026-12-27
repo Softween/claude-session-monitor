@@ -26,7 +26,7 @@ import * as os from "os";
 import * as path from "path";
 import { PROJECTS_DIR, lastAssistantStop, pidAlive, type AssistantStop } from "./core";
 import { loadRecords, type SessionRecord } from "./peerSend";
-import { runTool } from "./remote";
+import { IOREG, PS, SYSCTL, runTool } from "./remote";
 import { labelsMatchStrict, parsePsOutput } from "./view";
 import type { WakeGate } from "./automationGate";
 
@@ -527,7 +527,7 @@ export function readLiveSessions(dir = SESSIONS_DIR, alive: (pid: number) => boo
 
 /** Parent pid of every process from one `ps` snapshot (the resource sampler's format); undefined when ps failed. */
 export async function readParentPids(run: typeof runTool = runTool): Promise<Map<number, number> | undefined> {
-  const out = await run("ps", ["-axo", "pid=,ppid=,pcpu=,rss="], 4000);
+  const out = await run(PS, ["-axo", "pid=,ppid=,pcpu=,rss="], 4000);
   if (out === null) return undefined;
   const parents = new Map<number, number>();
   for (const r of parsePsOutput(out)) if (r.ppid !== undefined) parents.set(r.pid, r.ppid);
@@ -590,7 +590,7 @@ export function nodeProbes(run: typeof runTool = runTool): MachineDeps {
       return file ? lastAssistantStop(file) : undefined;
     },
     idleMs: async () =>
-      process.platform === "darwin" ? parseIdleMs(await run("ioreg", ["-r", "-c", "IOHIDSystem", "-d", "1"], 3000)) : undefined,
-    pressureLevel: async () => parsePressure(await run("sysctl", ["-n", "kern.memorystatus_vm_pressure_level"], 3000)),
+      process.platform === "darwin" ? parseIdleMs(await run(IOREG, ["-r", "-c", "IOHIDSystem", "-d", "1"], 3000)) : undefined,
+    pressureLevel: async () => parsePressure(await run(SYSCTL, ["-n", "kern.memorystatus_vm_pressure_level"], 3000)),
   };
 }

@@ -46,6 +46,7 @@ vi.mock("child_process", async () => {
   const { PassThrough } = await import("stream");
   return {
     execFile: (...args: any[]) => {
+      args[0] = String(args[0]).replace(/^\/(usr\/)?s?bin\//, ""); // system tools run by full path; the tests name them
       rec.execFiles.push(args);
       const cb = args[args.length - 1];
       if (rec.execFileImpl?.(args)) return { on() {} } as any;

@@ -25,7 +25,7 @@ import { BurnTracker } from "./burnTracker";
 import { ViewPoster } from "./viewPost";
 import { WorksReader, type WorkSessionInput, type WorksPayload } from "./works";
 import { TYPED_REASON, deliverText, registerRemoteBridge, remoteCwdRoots, remoteFlag, type CommandOutcome, type FleetCommand, type PathAttempt, type RemoteBridge } from "./remoteBridge";
-import { runTool } from "./remote";
+import { PS, SECURITY, runTool } from "./remote";
 import { sanitizeRemoteLine } from "./remoteInput";
 import { TIMED_OUT, canStart, nodeForwardDeps } from "./remoteForward";
 import { backgroundByDue, fmtClock, markFollowed, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
@@ -794,7 +794,7 @@ function readClaudeCredentials(): Promise<ClaudeCredentials | undefined> {
   return new Promise((resolve) => {
     const user = process.env.USER || os.userInfo().username || "";
     execFile(
-      "security",
+      SECURITY,
       ["find-generic-password", "-a", user, "-w", "-s", "Claude Code-credentials"],
       { encoding: "utf8", timeout: 5000 },
       (err, stdout) => {
@@ -3200,7 +3200,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return new Promise((resolve, reject) => {
       // Never propagate `err` itself: execFile errors embed the full argv (which
       // may carry credentials) in err.message/err.cmd. Report code + stderr only.
-      execFile("security", args, { encoding: "utf8", timeout: 8000 }, (err, stdout, stderr) => {
+      execFile(SECURITY, args, { encoding: "utf8", timeout: 8000 }, (err, stdout, stderr) => {
         if (err) {
           const code = (err as NodeJS.ErrnoException).code ?? "error";
           reject(new Error(`security ${args[0]} failed (${String(code)}): ${String(stderr || "").trim().slice(0, 200)}`));
@@ -4020,7 +4020,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     stages.safe("transitions", () => detectClosed(allViews, lastClosing, firstPaintDone, c));
     firstPaintDone = true;
 
-    if (now - lastResourceSample > Math.max(1000, c.get<number>("resourceSampleMs", 3000)) / 1000) {
+    if (now - lastResourceSample > Math.max(1000, c.get<number>("resourceSampleMs", 8000)) / 1000) {
       lastResourceSample = now;
       const pids = allViews.map((v) => v.pid).filter((p): p is number => !!p);
       stages.safe("sampling", () => sampleResources(pids, resourceCache, () => stages.safe("sessions", () => {
@@ -5334,7 +5334,7 @@ function sampleResources(pids: number[], cache: Map<number, ResStat>, done: () =
   // a session's real footprint includes ~14 MCP-server children plus tool
   // subprocesses, invisible to a single top-level pid sample. subtreeTotals
   // walks the ppid tree from this one snapshot to sum each session's subtree.
-  execFile("ps", ["-axo", "pid=,ppid=,pcpu=,rss="], { timeout: 4000 }, (err, stdout) => {
+  execFile(PS, ["-axo", "pid=,ppid=,pcpu=,rss="], { timeout: 4000 }, (err, stdout) => {
     const now = Date.now() / 1000;
     if (!err && stdout) {
       const rows = parsePsOutput(String(stdout));
@@ -5359,7 +5359,7 @@ function verifyKillTarget(view: SessionView, pid = view.pid): Promise<boolean> {
   if (!pid || (!resumed && !view.capabilities.kill)) return Promise.resolve(false);
   return new Promise((resolve) => {
     execFile(
-      "ps",
+      PS,
       ["-p", String(pid), "-o", "command="],
       { timeout: 3000 },
       (error, stdout) => {
@@ -5734,7 +5734,7 @@ async function ancestorPids(pid: number | undefined): Promise<number[]> {
   const out: number[] = [];
   let cur = pid;
   for (let depth = 0; cur && cur > 1 && depth < 8; depth++) {
-    const stdout = await runTool("ps", ["-o", "ppid=", "-p", String(cur)]);
+    const stdout = await runTool(PS, ["-o", "ppid=", "-p", String(cur)]);
     const parent = stdout === null ? null : parseParentPid(stdout);
     if (!parent || parent <= 1) break;
     out.push(parent);
@@ -5767,7 +5767,7 @@ async function findSessionTerminal(
   const terms = vscode.window.terminals;
   const pids = await Promise.all(terms.map((t) => Promise.resolve(t.processId).catch(() => undefined)));
   const candidates = terms.map((t, i) => ({ name: t.name, pid: pids[i] ?? undefined }));
-  const pidChain = v.pid ? [v.pid, ...(await ancestorPids(v.pid))] : [];
+  const pidChain = v.pid && terms.length ? [v.pid, ...(await ancestorPids(v.pid))] : [];
   const hit = terms[pickSessionTerminal(candidates, labels, pidChain, rivals)];
   const term = hit ?? resumeTerminals.liveTerminalFor(v.sessionId);
   if (trace) {

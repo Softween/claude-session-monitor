@@ -1,6 +1,6 @@
 /**
  * gitInfo.ts — the remote snapshot's per-session `git` field: branch and changed-file
- * count of the session's cwd (`git status`, cached 30 s) and, for a branch other than
+ * count of the session's cwd (`git status`, cached 2 min) and, for a branch other than
  * main / master / develop, its pull request with the checks rollup (`gh pr view --json`,
  * cached 3 min, at most 10 gh calls a minute). get() never waits: it answers from the
  * cache and queues a refresh; one git or gh process runs at a time. Any failure caches
@@ -21,7 +21,7 @@ export interface FleetGit {
   pr: FleetPr | null;
 }
 
-export const GIT_TTL_MS = 30_000;
+export const GIT_TTL_MS = 120_000;
 export const PR_TTL_MS = 180_000;
 export const GH_MAX_PER_MIN = 10;
 const CACHE_MAX = 500;

@@ -371,6 +371,15 @@ export function freePctFromMemoryPressure(text: string): number | null {
   return pct >= 0 && pct <= 100 ? pct : null;
 }
 
+/**
+ * System tools by full path: a bare name costs one failed process per PATH entry before the right one (libuv tries
+ * them in turn, measured 2026-12-27: 14 process ids per `ps` with 14 entries), and these run every few seconds.
+ */
+export const PS = "/bin/ps";
+export const SYSCTL = "/usr/sbin/sysctl";
+export const IOREG = "/usr/sbin/ioreg";
+export const SECURITY = "/usr/bin/security";
+
 /** stdout of a short tool run (async execFile), or null when it fails or runs past `timeoutMs`. */
 export function runTool(cmd: string, args: string[] = [], timeoutMs = 1000): Promise<string | null> {
   return new Promise((resolve) => {

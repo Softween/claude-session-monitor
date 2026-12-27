@@ -17,6 +17,7 @@ import { machineHost, readPinnedHost } from "./machineHost";
 import type { PeerSendResult } from "./peerSend";
 import type { SessionView } from "./providers/types";
 import {
+  SYSCTL,
   MAX_COMMANDS_PER_POLL,
   allowedCommandTypes,
   buildSnapshot,
@@ -360,7 +361,7 @@ export class RemoteBridge implements vscode.Disposable {
   private samplePressure(now: number): void {
     if (process.platform !== "darwin" || now - this.lastPressureSample < PRESSURE_SAMPLE_MS) return;
     this.lastPressureSample = now;
-    execFile("sysctl", ["-n", "kern.memorystatus_vm_pressure_level"], { timeout: 2000 }, (err, stdout) => {
+    execFile(SYSCTL, ["-n", "kern.memorystatus_vm_pressure_level"], { timeout: 2000 }, (err, stdout) => {
       const n = err ? NaN : Number(String(stdout).trim());
       this.pressure = pressureLabel(Number.isFinite(n) ? n : null);
     });

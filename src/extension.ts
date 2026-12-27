@@ -31,6 +31,9 @@ import { TIMED_OUT, canStart, nodeForwardDeps } from "./remoteForward";
 import { backgroundByDue, fmtClock, markFollowed, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { stageGuard } from "./safeStage";
+import { FeatureRegistry } from "./kernel/features";
+import { hostGateway } from "./kernel/host";
+import { settings } from "./kernel/settings";
 import { DebugLog } from "./debugLog";
 import { readIfThere, saveErrors } from "./errorRegistry";
 import { SUMMARY_EVERY_SEC, SessionDrops, liveKeys, sessionSummary } from "./sessionLog";
@@ -52,7 +55,7 @@ import { cliKeepsOwnVault, buildSeedBlob, decidePassiveSource, keeperWaiting, re
 import { IDLE_MIN_MS, OPEN_COMMAND, TabWaker, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
 import { moveHere, startedIn, whereabouts, type Whereabouts } from "./openHere";
 import { WindowIdle } from "./windowIdle";
-import { ContinuityServer, continuityDir, readText, storageDir, windowKey, writeTextAtomic } from "./continuity";
+import { ContinuityServer, continuityDir, readText, writeTextAtomic } from "./continuity";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "./tabFocus";
 import { MachineLink, type Peers } from "./machines";
 import { SessionAccounts } from "./sessionAccounts";
@@ -1872,30 +1875,12 @@ setInterval(render, 1000); // keep countdowns live
 // ---------------------------------------------------------------------------
 
 export function activate(ctx: vscode.ExtensionContext): void {
-  // One key per window in the debug log, the health file and the continuity heartbeat (continuity.ts windowKey).
-  const win = windowKey(storageDir(ctx.storageUri?.fsPath), process.pid);
-  const version = (ctx.extension?.packageJSON as { version?: string } | undefined)?.version ?? "0.0.0";
+  const host = hostGateway(ctx);
+  const { win, version, configuration: cfg, workspaceCwd } = host;
   debugLog.identify(win, version);
-  const cfg = () => vscode.workspace.getConfiguration("claudeSessionMonitor");
-  const showTokenStats = (): boolean => cfg().get<boolean>("showTokenStats", false);
-  const workspaceCwd = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  const trackAllAccounts = () => cfg().get<boolean>("trackAllAccounts", true);
+  const config = settings(host);
+  const { claudeEnabled, codexEnabled, enabledProviders, showTokenStats, trackAllAccounts, planLabels, planLabelFor, autoResumeAll } = config;
   const logins = loginStore(ctx.secrets, loginKeySuffix(vscode.env.remoteName, readPinnedHost() ?? os.hostname())); // every stored Claude login (loginScope.ts)
-  // planLabels: { "<email>" | "claude" | "codex": "$200 Max" } — manual override
-  // for the plan shown on each usage card (keys are case-insensitive).
-  const planLabels = (): Record<string, string> => {
-    const raw = cfg().get<Record<string, unknown>>("planLabels", {}) ?? {};
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(raw)) if (typeof v === "string" && v.trim()) out[k.trim().toLowerCase()] = v.trim();
-    return out;
-  };
-  const planLabelFor = (key: string): string | null => planLabels()[key.toLowerCase()] ?? null;
-  const claudeEnabled = () => cfg().get<boolean>("enableClaude", true);
-  const codexEnabled = () => cfg().get<boolean>("enableCodex", true);
-  const enabledProviders = (): AgentProvider[] => [
-    ...(claudeEnabled() ? (["claude"] as const) : []),
-    ...(codexEnabled() ? (["codex"] as const) : []),
-  ];
   const savedProviderFilter = ctx.globalState.get<string>("providerFilter", "all");
   let providerFilter: AgentProvider | "all" =
     savedProviderFilter === "claude" || savedProviderFilter === "codex" ? savedProviderFilter : "all";
@@ -1910,11 +1895,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let continuityWatch: Map<string, WatchEntry> | null = null; // continuity's status.json watch map, read once per refresh while the channel is on
   const stages = stageGuard(log); // a refresh stage or feature start that throws is logged and skipped (safeStage.ts)
   // An Extension Development Host only reads and shows both panels; dev.enableFeatures lists what it may do besides (observerMode.ts).
-  const observer = observerMode({
-    development: ctx.extensionMode === vscode.ExtensionMode.Development,
-    enableFeatures: cfg().get<unknown>("dev.enableFeatures", []),
-    notify: (text) => void vscode.window.showInformationMessage(text),
-  });
+  const observer = observerMode({ development: host.development, enableFeatures: config.devFeatures(), notify: host.notify });
   const allowed = observer.featureAllowed;
   logSink = allowed("sharedFiles") ? undefined : observerLog(ctx);
   log(`activated: version ${version} pid ${process.pid} window ${win}`, "activation");
@@ -1955,9 +1936,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     else if (action === "kill") void vscode.commands.executeCommand("claudeSessionMonitor.killProcess", v);
     else if (action === "remove") void vscode.commands.executeCommand("claudeSessionMonitor.removeSession", v);
   });
-  ctx.subscriptions.push(
-    vscode.window.registerWebviewViewProvider("claudeSessionMonitor.view", sessionsView),
-  );
+  host.registerView("claudeSessionMonitor.view", sessionsView);
 
   // Multi-account state: every account seen as the active login is remembered
   // (registry file shared across windows; tokens in SecretStorage), and the
@@ -2308,9 +2287,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     void vscode.commands.executeCommand("claudeSessionMonitor.refreshUsage"); // its polls bring the refilled limits and the resets
   }
 
-  ctx.subscriptions.push(
-    vscode.window.registerWebviewViewProvider("claudeSessionMonitor.limits", limitsView),
-  );
+  host.registerView("claudeSessionMonitor.limits", limitsView);
 
   // Limit burn: what each session spends, read from the transcripts (subagents
   // included) every few seconds and ranked on the Usage limits view's Burn tab.
@@ -2474,7 +2451,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     autoResumeAt = 0;
   }
 
-  const autoResumeAll = () => cfg().get<boolean>("autoResumeAfterReset", false);
   const autoResumeOverrides = () => readOverrides(ctx.globalState.get(OVERRIDES_KEY), Date.now());
 
   function maybeScheduleAutoResume(views: SessionView[]): void {
@@ -3464,7 +3440,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (codexExtrasInflight || now - lastCodexExtrasRefresh < 60) return false;
     const mainHome = expandHomePath(process.env.CODEX_HOME || "~/.codex");
     // User value only: a workspace must not point the app-server at a CODEX_HOME (and its config.toml) of its choosing.
-    const userHomes = vscode.workspace.isTrusted ? cfg().inspect<string[]>("codexExtraHomes")?.globalValue : undefined;
+    const userHomes = config.codexExtraHomes();
     const homes = [...new Set((Array.isArray(userHomes) ? userHomes : [])
       .filter((h): h is string => typeof h === "string" && (h.trim().startsWith("~/") || path.isAbsolute(h.trim())))
       .map(expandHomePath))]
@@ -3972,18 +3948,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       log(sessionSummary(allViews, dismissed.size));
     }
 
-    stages.safe("sessions", () => pushSessions(views, shown));
-    if (now - lastWorksTick >= WORKS_EVERY_SEC) {
-      lastWorksTick = now;
-      const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-      stages.safe("works", () => limitsView.updateWorks(worksReader.build(workInputs(allViews), folders, Date.now())));
-    }
-    pushUsagePayload(); // reports its own errors (stage "limits")
-    stages.safe("remote bridge", () => remoteBridge?.onRows(shared));
-
-    stages.safe("auto-resume", () => maybeScheduleAutoResume(allViews));
-    stages.safe("continuity", () => continuity?.observe());
-    stages.safe("tab wake", () => tabWaker?.observe());
+    features.refresh({ now, views, shown, allViews, shared });
 
     // Idle RAM advisory: waiting/your-turn sessions silent >1h holding real memory.
     const idleThr = c.get<number>("idleRamWarnMb", 2000);
@@ -4835,14 +4800,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
     /* recursive watch unsupported here; polling covers it */
   }
 
-  const pollMs = Math.max(500, cfg().get<number>("pollIntervalMs", 1500));
-  let pollTimer = setInterval(autoRefresh, pollMs);
+  let pollTimer = setInterval(autoRefresh, config.pollMs());
   ctx.subscriptions.push({ dispose: () => clearInterval(pollTimer) });
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("claudeSessionMonitor.pollIntervalMs")) {
         clearInterval(pollTimer);
-        pollTimer = setInterval(autoRefresh, Math.max(500, cfg().get<number>("pollIntervalMs", 1500)));
+        pollTimer = setInterval(autoRefresh, config.pollMs());
       }
       if (e.affectsConfiguration("claudeSessionMonitor.showTokenStats")) pushUsagePayload();
       if (
@@ -5107,9 +5071,23 @@ export function activate(ctx: vscode.ExtensionContext): void {
   // A closed resume terminal is no longer the session's.
   ctx.subscriptions.push(vscode.window.onDidCloseTerminal((t) => resumeTerminals.forget(t)));
 
+  // Refresh in panel order. The bridge sees all windows' tabs, auto-resume only this window's.
+  const features = new FeatureRegistry<{ now: number; views: SessionView[]; shown: SessionView[]; allViews: SessionView[]; shared: SessionView[] }>(stages);
+  features.register({ name: "sessions", refresh: ({ views, shown }) => pushSessions(views, shown) });
+  features.register({
+    name: "works",
+    refresh({ now, allViews }) {
+      if (now - lastWorksTick < WORKS_EVERY_SEC) return;
+      lastWorksTick = now;
+      const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+      limitsView.updateWorks(worksReader.build(workInputs(allViews), folders, Date.now()));
+    },
+  });
+  features.register({ name: "limits", refresh: pushUsagePayload });
+
   // Each feature start below fails alone: the others and the first refresh still run.
   // Observer mode (observerMode.ts) skips the bridge and the restart guard and keeps wakes and continuity disabled.
-  remoteBridge = allowed("remoteBridge") ? stages.safe("remote bridge start", () => registerRemoteBridge(ctx, {
+  const startBridge = () => registerRemoteBridge(ctx, {
     log,
     accounts: remoteAccounts,
     execute: executeRemote,
@@ -5118,7 +5096,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
     // A tab-bound command goes to the window holding its session; the health file lists the sessions this one holds.
     forward: nodeForwardDeps({ win, monitorDir: MONITOR_DIR, healthDir: HEALTH_DIR, shared: () => allowed("sharedFiles"), holds: holdsSession, log }),
     holdsChanged: () => healthNow?.(),
-  })) : undefined;
+  });
+  if (allowed("remoteBridge")) features.register({
+    name: "remote bridge",
+    start() { remoteBridge = startBridge(); },
+    refresh: ({ shared }) => remoteBridge?.onRows(shared),
+  }).start();
+  features.register({ name: "auto-resume", refresh: ({ allViews }) => maybeScheduleAutoResume(allViews) });
 
   // After a restart, show each limit-stopped Claude Code tab once so its process runs
   // again (wakeTabs.ts). Started before the first refresh, which updates its registry.
@@ -5126,8 +5110,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const probes = vscode.env.remoteName ? { ...machine, idleMs: windowIdleMs(ctx) } : machine;
   // Every tab automation asks this gate right before it shows or moves a tab or types (automationGate.ts).
   const automationOn: Record<Automation, () => boolean> = {
-    wake: () => cfg().get<boolean>("wakeDeadTabs", false) === true,
-    continuity: () => cfg().get<boolean>("continuityChannel", false) === true,
+    wake: config.wake,
+    continuity: config.continuity,
     autoResume: () => autoResumeAll() || Object.values(autoResumeOverrides()).some((o) => o.enabled),
     typingSweep: () => true,
     remoteTyping: () => remoteFlag("remote.typeFallback"),
@@ -5135,23 +5119,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const automationGate = new AutomationGate({
     log,
     now: () => Date.now(),
-    masterOn: () => cfg().get<boolean>("tabAutomation", true) !== false,
+    masterOn: config.tabAutomation,
     featureOn: (a) => claudeEnabled() && automationOn[a](),
     totalMemory: () => os.totalmem(),
     pressureLevel: probes.pressureLevel,
     pulseStage: () => readPulseStage(Date.now()),
-    claudeCode: () => {
-      const cc = vscode.extensions.getExtension(CLAUDE_CODE_ID);
-      return cc ? { version: String((cc.packageJSON as { version?: unknown } | undefined)?.version ?? ""), active: cc.isActive } : undefined;
-    },
-    commands: () => vscode.commands.getCommands(true),
-    tabViews: () =>
-      vscode.window.tabGroups.all.flatMap((g) =>
-        g.tabs.flatMap((t) => {
-          const viewType = (t.input as { viewType?: unknown } | undefined)?.viewType;
-          return typeof viewType === "string" ? [{ label: t.label, viewType }] : [];
-        }),
-      ),
+    claudeCode: () => host.extensionInfo(CLAUDE_CODE_ID),
+    commands: host.commands,
+    tabViews: host.tabViews,
     claudeTitles: () => lastAllViews.filter((v) => v.provider === "claude").map((v) => v.title),
   });
   void automationGate.checkCompat();
@@ -5161,20 +5136,20 @@ export function activate(ctx: vscode.ExtensionContext): void {
       automationGate.configChanged((setting) => e.affectsConfiguration(setting));
       // Turning the wake on starts it without a restart (start() does nothing while it is off).
       if (e.affectsConfiguration("claudeSessionMonitor.wakeDeadTabs") || e.affectsConfiguration("claudeSessionMonitor.enableClaude")) {
-        stages.safe("tab wake start", () => tabWaker?.start(true));
+        wake.start("configuration");
       }
     }),
   );
-  tabWaker = stages.safe("tab wake start", () => new TabWaker<TabMemo>({
+  const createWaker = () => new TabWaker<TabMemo>({
     ...probes,
-    enabled: () => allowed("wake") && claudeEnabled() && cfg().get<boolean>("wakeDeadTabs", false) === true,
+    enabled: () => allowed("wake") && claudeEnabled() && config.wake(),
     store: ctx.workspaceState,
     log,
     now: () => Date.now(),
     hostPid: process.pid,
     titleOf: (sid) => lastAllViews.find((v) => v.provider === "claude" && v.sessionId === sid)?.title,
     windowFocused: () => vscode.window.state.focused,
-    commandExists: async (id) => (await vscode.commands.getCommands(true)).includes(id),
+    commandExists: async (id) => (await host.commands()).includes(id),
     executeCommand: (id, ...args) => vscode.commands.executeCommand(id, ...args),
     snapshotTabs,
     activeTab: () => vscode.window.tabGroups.activeTabGroup.activeTab,
@@ -5186,10 +5161,27 @@ export function activate(ctx: vscode.ExtensionContext): void {
     claudeTabLabels: () => vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab).map((t) => t.label)),
     yieldTo: () => continuity?.pending() === true,
     gate: automationGate.wakeGate("wake"),
-  }));
-  stages.safe("tab wake start", () => tabWaker?.start());
+  });
+  // Wake starts first, but continuity has priority on each refresh.
+  const channel = features.register({
+    name: "continuity",
+    start() { continuity = createContinuity(); },
+    refresh: () => continuity?.observe(),
+    dispose: () => continuity?.dispose(),
+  });
+  const wake = features.register({
+    name: "tab wake",
+    start(reason) {
+      if (reason === "configuration") return tabWaker?.start(true);
+      tabWaker = createWaker();
+      tabWaker.start();
+    },
+    refresh: () => tabWaker?.observe(),
+    dispose: () => tabWaker?.dispose(),
+  });
+  wake.start();
   ctx.subscriptions.push(
-    { dispose: () => tabWaker?.dispose() },
+    wake,
     vscode.window.tabGroups.onDidChangeTabs((e) => {
       for (const t of e.closed) if (isClaudePanelTab(t)) tabWaker?.tabClosed(t.label);
     }),
@@ -5197,11 +5189,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   // Show the dormant Claude Code tabs the continuity daemon asks this window for
   // (continuity.ts), each in its existing tab, ahead of the limit-stopped tab wakes.
-  continuity = stages.safe("continuity start", () => new ContinuityServer<vscode.TabGroup, vscode.Tab>({
+  const createContinuity = () => new ContinuityServer<vscode.TabGroup, vscode.Tab>({
     ...probes,
-    enabled: () => allowed("continuity") && claudeEnabled() && cfg().get<boolean>("continuityChannel", false) === true,
-    storage: storageDir(ctx.storageUri?.fsPath),
-    version: (ctx.extension?.packageJSON as { version?: string } | undefined)?.version ?? "0.0.0",
+    enabled: () => allowed("continuity") && claudeEnabled() && config.continuity(),
+    storage: host.storage,
+    version,
     pid: process.pid,
     dir: continuityDir(),
     now: () => Date.now(),
@@ -5227,15 +5219,18 @@ export function activate(ctx: vscode.ExtensionContext): void {
       return idle !== undefined && idle < 60_000;
     },
     gate: automationGate.wakeGate("continuity"),
-  }));
-  ctx.subscriptions.push({ dispose: () => continuity?.dispose() });
+  });
+  channel.start();
+  ctx.subscriptions.push(channel);
 
   // Ask before an extension restart stops every session in this window (restartGuard.ts).
-  const restartGuard = allowed("restartGuard") ? stages.safe("restart guard start", () => activateRestartGuard(ctx, {
+  const startGuard = () => activateRestartGuard(ctx, {
     log,
     focusGroup: focusTabGroup,
     idleMs: machine.idleMs, // also in a remote window: windowIdleMs stays 0 while it has the focus, and the guard would wait for that to end
-  })) : undefined;
+  });
+  let restartGuard: ReturnType<typeof startGuard> | undefined;
+  if (allowed("restartGuard")) features.register({ name: "restart guard", start() { restartGuard = startGuard(); } }).start();
   /** The running sessions and which of them this window's Claude Code tabs host; `own` undefined: unreadable. */
   const tabSessions = async () => {
     const live = probes.liveSessions();
@@ -5243,7 +5238,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return { live, own: parents ? new Set(ownSessions(live, parents, process.pid)) : undefined };
   };
   // Reload the window at a calm moment once it has been open dailyReloadAfterHours or the Claude Code tabs hold dailyReloadMemoryGB (dailyReload.ts).
-  if (allowed("dailyReload")) stages.safe("daily reload start", () => activateDailyReload(ctx, {
+  const startDailyReload = () => void activateDailyReload(ctx, {
     log,
     idleMs: probes.idleMs,
     // This window's sessions with work in flight (inFlight); every session when ownership cannot be read.
@@ -5253,13 +5248,15 @@ export function activate(ctx: vscode.ExtensionContext): void {
     },
     busy: () => tabWaker?.isBusy() === true || resumeActive,
     tabMemory: tabMemoryProbe(ctx, win, async () => (await tabSessions()).own?.size),
-  }));
+  });
+  if (allowed("dailyReload")) features.register({ name: "daily reload", start: startDailyReload }).start();
   // Reload the window when the renderer that draws its Claude Code tabs crashed and left them grey (crashReload.ts).
-  if (allowed("crashReload")) stages.safe("crash reload start", () => activateCrashReload(ctx, {
+  const startCrashReload = () => void activateCrashReload(ctx, {
     log,
     busy: () => tabWaker?.isBusy() === true || resumeActive,
     claudeTabs: () => vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.filter(isClaudePanelTab).length, 0),
-  }));
+  });
+  if (allowed("crashReload")) features.register({ name: "crash reload", start: startCrashReload }).start();
   // The commands of a feature observer mode keeps off say so instead of "command not found".
   for (const { command, feature } of observer.offCommands()) {
     ctx.subscriptions.push(vscode.commands.registerCommand(command, () => observer.actionAllowed(feature)));
@@ -5284,10 +5281,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
       limits: claudeEnabled(),
       remote: remoteBridge?.running === true,
       autoResume: allowed("autoResume") && claudeEnabled() && autoResumeAll(),
-      continuity: allowed("continuity") && claudeEnabled() && cfg().get<boolean>("continuityChannel", false) === true,
-      wake: allowed("wake") && claudeEnabled() && cfg().get<boolean>("wakeDeadTabs", false) === true,
-      restartGuard: allowed("restartGuard") && cfg().get<boolean>("restartGuard", false) === true,
-      dailyReload: allowed("dailyReload") && cfg().get<boolean>("dailyReload", false) === true,
+      continuity: allowed("continuity") && claudeEnabled() && config.continuity(),
+      wake: allowed("wake") && claudeEnabled() && config.wake(),
+      restartGuard: allowed("restartGuard") && config.restartGuard(),
+      dailyReload: allowed("dailyReload") && config.dailyReload(),
     }),
     failures: () => stages.lastFailures(),
     refresh: refreshMs,

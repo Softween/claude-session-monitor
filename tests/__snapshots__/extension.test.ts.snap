@@ -1,0 +1,486 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`golden panel payloads > shows busy, idle, waiting, moved and limited sessions across machines > limits 1`] = `
+{
+  "accountNote": null,
+  "accounts": [],
+  "burnOn": true,
+  "eta": null,
+  "gauges": [
+    {
+      "key": "5h",
+      "label": "Session (5h)",
+      "pct": 100,
+      "resetMs": 1781526600000,
+    },
+    {
+      "key": "7d",
+      "label": "Weekly (7d)",
+      "pct": 42,
+      "resetMs": 1781611200000,
+    },
+  ],
+  "limited": [
+    {
+      "provider": "claude",
+      "resetMs": null,
+      "sub": "session limit",
+      "title": "session limited",
+    },
+  ],
+  "model": "sample",
+  "models": [],
+  "official": true,
+  "panelFresh": false,
+  "providers": [
+    {
+      "active": true,
+      "cols": {
+        "session": {
+          "key": "5h",
+          "label": "Session (5h)",
+          "pct": 100,
+          "resetMs": 1781526600000,
+        },
+        "weekly": {
+          "key": "7d",
+          "label": "Weekly (7d)",
+          "pct": 42,
+          "resetMs": 1781611200000,
+        },
+      },
+      "email": "Claude",
+      "gauges": [
+        {
+          "key": "5h",
+          "label": "Session (5h)",
+          "pct": 100,
+          "resetMs": 1781526600000,
+        },
+        {
+          "key": "7d",
+          "label": "Weekly (7d)",
+          "pct": 42,
+          "resetMs": 1781611200000,
+        },
+      ],
+      "id": "claude",
+      "label": "Claude",
+      "lifetimeTokens": null,
+      "loginNeeded": false,
+      "note": null,
+      "official": true,
+      "plan": null,
+      "provider": "claude",
+      "sevenDayTokens": null,
+      "ts": 1781524785,
+    },
+  ],
+  "sessions": [],
+  "showTokenStats": false,
+  "switchBadges": {},
+  "tokens": null,
+  "ts": 1781524785,
+  "type": "update",
+  "ui": {
+    "expandedAccounts": {},
+    "tab": "accounts",
+  },
+  "usageNote": null,
+  "useEmails": [],
+}
+`;
+
+exports[`golden panel payloads > shows busy, idle, waiting, moved and limited sessions across machines > sessions 1`] = `
+{
+  "accounts": false,
+  "effort": "",
+  "emptyMessage": "",
+  "filter": "",
+  "groups": [
+    {
+      "count": 1,
+      "key": "limited",
+      "label": "Limited",
+      "rows": [
+        {
+          "account": "",
+          "canKill": false,
+          "canResume": true,
+          "canTranscript": true,
+          "closing": "",
+          "closingText": "",
+          "cpu": null,
+          "cpuHog": false,
+          "dir": "repo",
+          "due": "",
+          "effort": "",
+          "ended": false,
+          "hog": false,
+          "id": "claude:limited",
+          "lastMs": 1781524780000,
+          "late": "",
+          "machine": "south",
+          "model": "",
+          "project": "",
+          "projectIdx": -1,
+          "provider": "claude",
+          "providerLabel": "Claude",
+          "reset": "",
+          "rssMb": null,
+          "share": 0,
+          "stale": false,
+          "sub": "session limit",
+          "tip": "session limited
+provider: Claude
+status: session limit
+cwd: /repo
+source: claude-vscode
+last activity: 20s ago
+id: limited",
+          "title": "session limited",
+          "tokens": "",
+          "watch": "",
+          "who": "",
+        },
+      ],
+    },
+    {
+      "count": 1,
+      "key": "waiting",
+      "label": "Waiting for you",
+      "rows": [
+        {
+          "account": "",
+          "canKill": false,
+          "canResume": true,
+          "canTranscript": false,
+          "closing": "",
+          "closingText": "",
+          "cpu": null,
+          "cpuHog": false,
+          "dir": "garden",
+          "due": "",
+          "effort": "",
+          "ended": false,
+          "hog": false,
+          "id": "claude:waiting",
+          "lastMs": 1781524755000,
+          "late": "",
+          "machine": "south",
+          "model": "",
+          "project": "garden",
+          "projectIdx": 0,
+          "provider": "claude",
+          "providerLabel": "Claude",
+          "reset": "",
+          "rssMb": null,
+          "share": 0,
+          "stale": false,
+          "sub": "",
+          "tip": "Garden waiting
+provider: Claude
+status: waiting for you
+cwd: /garden
+last activity: 45s ago
+id: waiting",
+          "title": "Garden waiting",
+          "tokens": "",
+          "watch": "",
+          "who": "",
+        },
+      ],
+    },
+    {
+      "count": 1,
+      "key": "done",
+      "label": "Your turn",
+      "rows": [
+        {
+          "account": "",
+          "canKill": false,
+          "canResume": true,
+          "canTranscript": false,
+          "closing": "",
+          "closingText": "",
+          "cpu": null,
+          "cpuHog": false,
+          "dir": "garden",
+          "due": "",
+          "effort": "",
+          "ended": false,
+          "hog": false,
+          "id": "claude:idle",
+          "lastMs": 1781524730000,
+          "late": "",
+          "machine": "south",
+          "model": "",
+          "project": "garden",
+          "projectIdx": 0,
+          "provider": "claude",
+          "providerLabel": "Claude",
+          "reset": "",
+          "rssMb": null,
+          "share": 0,
+          "stale": false,
+          "sub": "",
+          "tip": "Garden idle
+provider: Claude
+status: your turn
+cwd: /garden
+last activity: 1m ago
+id: idle",
+          "title": "Garden idle",
+          "tokens": "",
+          "watch": "",
+          "who": "",
+        },
+      ],
+    },
+    {
+      "count": 1,
+      "key": "background",
+      "label": "In background",
+      "rows": [
+        {
+          "account": "",
+          "canKill": false,
+          "canResume": true,
+          "canTranscript": true,
+          "closing": "",
+          "closingText": "",
+          "cpu": null,
+          "cpuHog": false,
+          "dir": "repo",
+          "due": "",
+          "effort": "",
+          "ended": false,
+          "hog": false,
+          "id": "claude:moved",
+          "lastMs": 1781524780000,
+          "late": "",
+          "machine": "south",
+          "model": "",
+          "project": "",
+          "projectIdx": -1,
+          "provider": "claude",
+          "providerLabel": "Claude",
+          "reset": "",
+          "rssMb": null,
+          "share": 0,
+          "stale": false,
+          "sub": "moved to a new tab",
+          "tip": "session moved
+provider: Claude
+status: moved to a new tab
+cwd: /repo
+source: claude-vscode
+last activity: 20s ago
+id: moved",
+          "title": "session moved",
+          "tokens": "",
+          "watch": "",
+          "who": "",
+        },
+      ],
+    },
+    {
+      "count": 2,
+      "key": "working",
+      "label": "Working",
+      "rows": [
+        {
+          "account": "",
+          "canKill": false,
+          "canResume": true,
+          "canTranscript": false,
+          "closing": "",
+          "closingText": "",
+          "cpu": null,
+          "cpuHog": false,
+          "dir": "garden",
+          "due": "",
+          "effort": "",
+          "ended": false,
+          "hog": false,
+          "id": "claude:busy",
+          "lastMs": 1781524795000,
+          "late": "",
+          "machine": "south",
+          "model": "",
+          "project": "garden",
+          "projectIdx": 0,
+          "provider": "claude",
+          "providerLabel": "Claude",
+          "reset": "",
+          "rssMb": null,
+          "share": 0,
+          "stale": false,
+          "sub": "",
+          "tip": "Garden busy
+provider: Claude
+status: working
+cwd: /garden
+last activity: 5s ago
+id: busy",
+          "title": "Garden busy",
+          "tokens": "",
+          "watch": "",
+          "who": "",
+        },
+        {
+          "account": "",
+          "canKill": false,
+          "canResume": false,
+          "canTranscript": false,
+          "closing": "",
+          "closingText": "",
+          "cpu": null,
+          "cpuHog": false,
+          "dir": "orchard",
+          "due": "",
+          "effort": "",
+          "ended": false,
+          "hog": false,
+          "id": "claude:orchard",
+          "lastMs": 0,
+          "late": "",
+          "machine": "north",
+          "model": "",
+          "project": "",
+          "projectIdx": -1,
+          "provider": "claude",
+          "providerLabel": "Claude",
+          "reset": "",
+          "rssMb": null,
+          "share": 0,
+          "stale": false,
+          "sub": "",
+          "tip": "Orchard map
+provider: Claude
+status: working
+cwd: /orchard
+id: orchard
+computer: north",
+          "title": "Orchard map",
+          "tokens": "",
+          "watch": "",
+          "who": "",
+        },
+      ],
+    },
+  ],
+  "health": [
+    {
+      "provider": "claude",
+      "state": "ready",
+      "updatedAt": 1781524800,
+    },
+  ],
+  "machineNote": "",
+  "machines": {
+    "counts": {
+      "north": 1,
+      "south": 5,
+    },
+    "filter": "all",
+    "names": [
+      "south",
+      "north",
+    ],
+  },
+  "projects": {
+    "counts": {
+      "garden": 3,
+      "other": 3,
+    },
+    "filter": "all",
+    "names": [
+      "garden",
+    ],
+  },
+  "providerCounts": {
+    "all": 6,
+    "claude": 6,
+    "codex": 0,
+  },
+  "providerFilter": "all",
+  "totalCpu": null,
+  "totalRss": null,
+  "type": "update",
+}
+`;
+
+exports[`golden panel payloads > shows empty panels with no data > limits 1`] = `
+{
+  "accountNote": null,
+  "accounts": [],
+  "burnOn": true,
+  "eta": null,
+  "gauges": [],
+  "limited": [],
+  "model": null,
+  "models": [],
+  "official": false,
+  "panelFresh": false,
+  "providers": [
+    {
+      "active": true,
+      "cols": {},
+      "email": "Claude",
+      "gauges": [],
+      "id": "claude",
+      "label": "Claude",
+      "lifetimeTokens": null,
+      "loginNeeded": false,
+      "note": "Official Claude usage unavailable (macOS keychain access to "Claude Code-credentials" is required).",
+      "official": false,
+      "plan": null,
+      "provider": "claude",
+      "sevenDayTokens": null,
+      "ts": null,
+    },
+  ],
+  "sessions": [],
+  "showTokenStats": false,
+  "switchBadges": {},
+  "tokens": null,
+  "ts": null,
+  "type": "update",
+  "ui": {
+    "expandedAccounts": {},
+    "tab": "accounts",
+  },
+  "usageNote": null,
+  "useEmails": [],
+}
+`;
+
+exports[`golden panel payloads > shows empty panels with no data > sessions 1`] = `
+{
+  "accounts": false,
+  "effort": "",
+  "emptyMessage": "No recent Claude or Codex sessions. Start one and it will appear here.",
+  "filter": "",
+  "groups": [],
+  "health": [
+    {
+      "provider": "claude",
+      "state": "ready",
+      "updatedAt": 1781524800,
+    },
+  ],
+  "machineNote": "",
+  "machines": null,
+  "projects": null,
+  "providerCounts": {
+    "all": 0,
+    "claude": 0,
+    "codex": 0,
+  },
+  "providerFilter": "all",
+  "totalCpu": null,
+  "totalRss": null,
+  "type": "update",
+}
+`;

@@ -19,9 +19,7 @@ import * as os from "os";
 import * as path from "path";
 import { SWITCH_CLI, SWITCH_PANEL_FILE, SWITCH_STATE_DIR, allBadges, readQuotaEngine, displayNames, excludedEmails, excludedOf, servesLine, headerChip, installedPanel, loginState, mergePanelAccounts, orderCards, panelFresh, poolSummary, readPanel, renderSwitchBlock, renderSwitchActivity, headerGauges, switchInstalled, useTargets, type CardHeader, type PoolSummary } from "./switchPanel";
 import { gaugeColumn } from "./compact";
-import { calibrate } from "./burn";
-import { BURN_WINDOWS, DEFAULT_BURN_WINDOW_MS, buildBurnPayload, burnShares, gaugeSamplesFromHistory, resolveScale, type BurnPayload } from "./burnPayload";
-import { BurnTracker } from "./burnTracker";
+import type { BurnPayload } from "./burnPayload";
 import { ViewPoster } from "./viewPost";
 import { WorksReader, type WorkSessionInput, type WorksPayload } from "./works";
 import { remoteFlag, type CommandOutcome } from "./remoteBridge";
@@ -29,6 +27,7 @@ import { PS, SECURITY, runTool } from "./remote";
 import { backgroundByDue, fmtClock, markFollowed, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { stageGuard } from "./safeStage";
+import { burnFeature } from "./features/burn";
 import { codexFeature, type CodexAccountsCtx } from "./features/codex";
 import { continuityFeature } from "./features/continuity";
 import { remoteFeature } from "./features/remote";
@@ -1024,7 +1023,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     },
     (email, excluded, clickedAt) => setExcludedViaCli(email, excluded, clickedAt),
     (key, clickedAt) => void useResetFromPanel(key, clickedAt),
-    onBurnAction,
+    (action, value) => burn.action(action, value),
   );
 
   type UseFinish = (ok: boolean, text: string, cliMs: number | null, running?: boolean) => void;
@@ -1343,16 +1342,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   host.registerView("claudeSessionMonitor.limits", limitsView);
 
-  // Limit burn: what each session spends, read from the transcripts (subagents
-  // included) every few seconds and ranked on the Usage limits view's Burn tab.
-  const BURN_HORIZON_MS = 5.5 * 3_600_000;
-  const burnTracker = new BurnTracker({ projectsDir: PROJECTS_DIR, horizonMs: BURN_HORIZON_MS });
-  const storedBurnWindow = ctx.globalState.get<number>("burnWindowMs", DEFAULT_BURN_WINDOW_MS);
-  let burnWindowMs = BURN_WINDOWS.some((w) => w.ms === storedBurnWindow) ? storedBurnWindow : DEFAULT_BURN_WINDOW_MS;
-  let burnScaleCache: Readonly<Record<string, number>> = ctx.globalState.get<Record<string, number>>("burnScaleByAcct") ?? {};
-  let burnShareBySession: Map<string, number> | null = null; // null until the first transcript scan finished
-  let burnHogId: string | null = null;
-  let lastBurnTick = 0;
   // Works tab: the plans live sessions work on, rebuilt every WORKS_EVERY_SEC from the session rows (works.ts).
   const WORKS_EVERY_SEC = 10;
   const worksReader = new WorksReader();
@@ -1367,20 +1356,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       transcriptPath: v.transcriptPath,
       planRefs: v.planRefs,
     }));
-  /** A Burn tab click: one of BURN_WINDOWS, or a session row to open. */
-  function onBurnAction(action: "open" | "window", value: string): void {
-    if (action === "window") {
-      const ms = Number(value);
-      if (!BURN_WINDOWS.some((w) => w.ms === ms)) return;
-      burnWindowMs = ms;
-      void ctx.globalState.update("burnWindowMs", ms);
-      void burnTick();
-      return;
-    }
-    const v = lastAllViews.find((session) => session.key === value);
-    if (v) void jumpToSession(v);
-  }
-
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   statusBar.command = "claudeSessionMonitor.focus";
   statusBar.show();
@@ -2455,8 +2430,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
   function pushSessions(views: SessionView[], allViews: SessionView[] = views): void {
     // Token hog: the biggest 5h consumer, only when it is a meaningful share.
     let hogId: string | null = null;
-    if (burnShareBySession) {
-      hogId = burnHogId; // priced and with subagents, so it decides once it is available
+    if (burn.shares()) {
+      hogId = burn.hogId(); // priced and with subagents, so it decides once it is available
     } else if (tokenUsage?.bySession5h) {
       const top = Object.entries(tokenUsage.bySession5h).sort((a, b) => b[1] - a[1])[0];
       if (top && top[1] >= 200_000 && top[1] >= tokenUsage.fiveHour * 0.25) hogId = top[0];
@@ -2492,7 +2467,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
             : providerFilter !== "all" || needsYouOnly || (machineStrip && machineStrip.filter !== "all") || (projectStrip && projectFilter !== "all")
               ? "No sessions match the active filters."
               : "No recent Claude or Codex sessions. Start one and it will appear here.",
-        burnShareBySession,
+        burn.shares(),
         projectStrip,
         machineStrip,
         continuityWatch,
@@ -2505,47 +2480,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       if (g === "limited" || g === "waiting") badge++;
     }
     sessionsView.setBadge(badge, `${badge} session(s) waiting / limited`);
-  }
-
-  // Limit burn tick: tail the transcripts, turn spend into 5h-limit percent with
-  // the account's own gauge history, and push the ranked list to the Burn tab.
-  async function burnTick(): Promise<void> {
-    try {
-      await burnTracker.refresh();
-      if (disposed) return;
-      const nowMs = Date.now();
-      const samples = gaugeSamplesFromHistory(readLimitsHistory(240));
-      const latest = samples.length ? samples[samples.length - 1] : null;
-      const fresh = calibrate(samples, burnTracker.records(), { sinceTs: nowMs - BURN_HORIZON_MS });
-      const resolved = resolveScale(fresh, latest?.acct ?? null, burnScaleCache);
-      if (resolved.cache !== burnScaleCache) {
-        burnScaleCache = resolved.cache;
-        void ctx.globalState.update("burnScaleByAcct", burnScaleCache);
-      }
-      const summary5h = burnTracker.summary(5 * 3_600_000);
-      const top = summary5h.sessions[0];
-      burnShareBySession = burnShares(summary5h);
-      burnHogId = top && top.share >= 0.25 && top.cost >= 10 ? top.sessionId : null;
-      const listed = new Map(
-        lastAllViews.filter((v) => v.provider === "claude").map((v) => [v.sessionId, v] as const),
-      );
-      limitsView.updateBurn(
-        buildBurnPayload({
-          summary: burnTracker.summary(burnWindowMs),
-          scale: resolved.scale,
-          sessionPct: latest && nowMs - latest.ts <= 600_000 ? latest.pct : null,
-          nowMs,
-          lookup: (id) => {
-            const v = listed.get(id);
-            if (v) return { title: v.title, openId: v.key, ended: groupOf(v) === "ended" };
-            const dir = path.basename(burnTracker.cwdOf(id) ?? "");
-            return { title: burnTracker.titleOf(id) ?? `${dir || "session"} ${id.slice(0, 8)}`, openId: "", ended: true };
-          },
-        }),
-      );
-    } catch (e) {
-      log("burn tick error: " + String(e));
-    }
   }
 
   /** syncActive for ticks and watchers: re-render when the active login moved, or always when asked. */
@@ -2684,11 +2618,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       } catch {
         /* ignore */
       }
-    }
-
-    if (claudeEnabled() && now - lastBurnTick > 5) {
-      lastBurnTick = now;
-      void burnTick();
     }
 
     // Follow the active login on every tick (a stat, a parse only on change) and
@@ -3639,7 +3568,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
   // Background polls a refresh starts before it collects the sessions; it does not wait for them.
   const polls = new FeatureRegistry<{ now: number }>(stages);
   const codex = codexFeature(kernel, { workspaceOnly, changed: () => autoRefresh() });
-  ctx.subscriptions.push(polls.register(codex));
+  const burn = burnFeature(kernel, { rows: () => lastAllViews, show: (payload) => limitsView.updateBurn(payload), open: (v) => void jumpToSession(v) });
+  const burning = polls.register(burn);
+  burning.start();
+  ctx.subscriptions.push(polls.register(codex), burning);
 
   // Refresh in panel order. The bridge sees all windows' tabs, auto-resume only this window's.
   const features = new FeatureRegistry<{ now: number; views: SessionView[]; shown: SessionView[]; allViews: SessionView[]; shared: SessionView[] }>(stages);
@@ -3782,6 +3714,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       sessions: claudeEnabled() || codexEnabled(),
       limits: claudeEnabled(),
       codex: codex.enabled(),
+      burn: burn.enabled(),
       remote: remote.enabled(),
       autoResume: allowed("autoResume") && claudeEnabled() && autoResumeAll(),
       continuity: continuity.enabled(),

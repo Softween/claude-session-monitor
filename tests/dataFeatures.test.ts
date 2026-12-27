@@ -26,27 +26,33 @@ vi.mock("../src/providers/codex", async (orig) => ({
   },
 }));
 
+import { BurnTracker } from "../src/burnTracker";
+import { burnFeature } from "../src/features/burn";
 import { codexFeature } from "../src/features/codex";
 import { FEATURES, featureStatuses } from "../src/health";
 import { FeatureRegistry, type Kernel, type SwitchableFeature } from "../src/kernel/features";
+import type { SessionView } from "../src/providers/types";
 import { stageGuard } from "../src/safeStage";
 
 /** The features by their health file key, over one kernel whose switches and settings a test sets. */
 function build() {
   const on = { claude: true, codex: true };
   const settings = new Map<string, unknown>();
+  const stored = new Map<string, unknown>(); // globalState
+  const rows: SessionView[] = [];
   const asked: string[] = []; // what the features asked extension.ts to do
   const kernel = {
-    ctx: { subscriptions: [] },
+    ctx: { globalState: { get: (key: string, fallback: unknown) => stored.get(key) ?? fallback, update: async (key: string, value: unknown) => void stored.set(key, value) } },
     host: { workspaceCwd: () => "/w", configuration: () => ({ get: (key: string, fallback: unknown) => (settings.has(key) ? settings.get(key) : fallback) }) },
     config: { claudeEnabled: () => on.claude, codexEnabled: () => on.codex, codexExtraHomes: () => settings.get("codexExtraHomes") },
     allowed: () => true,
     log: () => {},
   } as unknown as Kernel;
   const features = {
+    burn: burnFeature(kernel, { rows: () => rows, show: (p) => void asked.push(`burn ${p.windowMs}`), open: (v) => void asked.push(`open ${v.key}`) }),
     codex: codexFeature(kernel, { workspaceOnly: () => false, changed: () => void asked.push("codex changed") }),
   };
-  return { on, settings, asked, features };
+  return { on, settings, stored, rows, asked, features };
 }
 
 /** Refreshes one feature as extension.ts does and returns its status in the health file. */
@@ -66,7 +72,51 @@ afterEach(() => {
 });
 
 it("the features carry the stage names the health file looks for", () => {
-  for (const [key, feature] of Object.entries(build().features)) expect(FEATURES[key].stages).toEqual([feature.name]);
+  for (const [key, feature] of Object.entries(build().features)) {
+    expect(FEATURES[key]).toEqual({ stages: [feature.name], ...(feature.start ? { start: `${feature.name} start` } : {}) });
+  }
+});
+
+describe("burn", () => {
+  const HOUR = 3_600_000;
+
+  it("scans at most every 5 s, and only while Claude is on", async () => {
+    const { features: { burn }, on, asked } = build();
+    expect([burn.shares(), burn.hogId()]).toEqual([null, null]);
+    for (const now of [100, 105, 105.1]) await burn.refresh?.({ now });
+    expect(asked).toHaveLength(2);
+    expect(burn.shares()).toEqual(new Map());
+    on.claude = false;
+    await burn.refresh?.({ now: 200 });
+    expect(burn.enabled()).toBe(false);
+    expect(asked).toHaveLength(2);
+  });
+
+  it("keeps a listed window for the next start, ignores any other and opens a listed session", async () => {
+    const { features: { burn }, stored, rows, asked } = build();
+    stored.set("burnWindowMs", HOUR);
+    void burn.start?.("activation");
+    await burn.refresh?.({ now: 100 });
+    burn.action("window", "12345");
+    burn.action("window", String(5 * HOUR));
+    await vi.waitFor(() => expect(asked).toEqual([`burn ${HOUR}`, `burn ${5 * HOUR}`]));
+    expect(stored.get("burnWindowMs")).toBe(5 * HOUR);
+    rows.push({ key: "claude:s1" } as SessionView);
+    burn.action("open", "claude:gone");
+    burn.action("open", "claude:s1");
+    expect(asked.slice(2)).toEqual(["open claude:s1"]);
+  });
+
+  it("shows nothing once disposed, and a scan that throws puts burn in error in the health file", async () => {
+    const closed = build();
+    const last = closed.features.burn.refresh?.({ now: 100 });
+    void closed.features.burn.dispose?.();
+    await last;
+    expect(closed.asked).toEqual([]);
+    expect(await statusAfterRefresh("burn", build().features.burn, { now: 100 })).toBe("ok");
+    vi.spyOn(BurnTracker.prototype, "refresh").mockRejectedValue(new Error("unreadable"));
+    expect(await statusAfterRefresh("burn", build().features.burn, { now: 100 })).toBe("error");
+  });
 });
 
 describe("codex", () => {

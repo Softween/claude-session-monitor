@@ -3647,7 +3647,7 @@ describe("the health file and the overseer heartbeat", () => {
       pid: process.pid,
       version: "9.9.9",
       ts: Math.floor(Date.now() / 1000),
-      features: { sessions: "ok", limits: "ok", codex: "disabled", remote: "disabled", autoResume: "disabled", continuity: "disabled", wake: "disabled", restartGuard: "disabled", dailyReload: "disabled" },
+      features: { sessions: "ok", limits: "ok", codex: "disabled", burn: "ok", remote: "disabled", autoResume: "disabled", continuity: "disabled", wake: "disabled", restartGuard: "disabled", dailyReload: "disabled" },
       refreshP95Ms: expect.any(Number),
       refreshSamples: expect.any(Number),
       guardArmed: false,

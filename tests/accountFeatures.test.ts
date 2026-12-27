@@ -94,7 +94,8 @@ function build() {
   const logins = loginStore({ get: async (key) => secrets.get(key), store: async (key, value) => void secrets.set(key, value), delete: async (key) => void secrets.delete(key) }, "");
   const shared = { accounts: new AccountState(kernel.config), login: claudeLogin(), logins };
   const usageRequest = (token: string) => ({ url: "https://api.anthropic.com/api/oauth/usage", headers: { Authorization: `Bearer ${token}` } });
-  const changed = () => {};
+  const redraws = vi.fn(); // each finished poll asks for one
+  const changed = () => void redraws();
   const vault = loginVault(kernel, { ...shared, usageHeaders: (token) => usageRequest(token).headers });
   const switcher = accountSwitcher(kernel, { ...shared, vault, pollUsage: () => usage.pollUsage(true), use: () => null, mayWrite: () => on.writes, changed });
   const active = activeAccountFeature(kernel, { ...shared, changed });
@@ -113,7 +114,7 @@ function build() {
   /** One tick of the extension: the three features in its order. */
   const tick = () => [active, capture, usage].forEach((feature) => void feature.refresh!({ now: Date.now() / 1000 }));
   const sent = (kind: string) => asked.filter((line) => line.startsWith(kind));
-  return { on, settings, secrets, asked, sent, logs, used, owner, renew, ...shared, vault, switcher, active, capture, usage, keep, stored, card, tick };
+  return { on, settings, secrets, asked, sent, logs, used, owner, renew, ...shared, redraws, vault, switcher, active, capture, usage, keep, stored, card, tick };
 }
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -244,7 +245,8 @@ describe("usage polls and stored logins", () => {
     signIn(A, "a1");
     w.on.claude = true;
     w.tick();
-    await vi.waitFor(() => expect(w.sent("usage").sort()).toEqual(["usage a1", "usage b1"]));
+    await vi.waitFor(() => expect(w.redraws).toHaveBeenCalledTimes(2));
+    expect(w.sent("usage").sort()).toEqual(["usage a1", "usage b1"]);
     later(5_000);
     w.tick();
     later(1_000);
@@ -257,6 +259,7 @@ describe("usage polls and stored logins", () => {
     later(25_000);
     w.tick();
     expect(w.accounts.file.accounts.map((a) => a.id)).toEqual([A]);
+    await w.active.syncActive(true); // the ticks' own reads that are still running are dropped, not left to the next test
   });
 
   it("without account writes the login it follows stays in memory, through the 30 s registry read too", async () => {

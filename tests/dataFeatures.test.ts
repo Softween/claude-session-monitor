@@ -1,14 +1,28 @@
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const rec = vi.hoisted(() => ({
   codex: [] as Array<{ home?: string; disposed: boolean; answer(snapshot: unknown): void; fail(error: Error): void }>, // the app-server clients, oldest first
+  asks: [] as string[], // the warnings and modals shown
+  answer: (async () => undefined) as (text: string) => Promise<string | undefined>, // what the user picks in them
+  notes: [] as string[], // information and status bar messages
+  commands: [] as string[],
 }));
 
 vi.mock("os", async (orig) => {
   const real = await orig<typeof import("os")>();
   return { ...real, homedir: () => real.tmpdir() + "/csm-data-features-test-home" };
 });
-vi.mock("vscode", () => ({}));
+vi.mock("vscode", () => ({
+  window: {
+    showWarningMessage: (text: string) => (rec.asks.push(text), rec.answer(text)),
+    showInformationMessage: async (text: string) => void rec.notes.push(text),
+    setStatusBarMessage: (text: string) => void rec.notes.push(text),
+  },
+  commands: { executeCommand: async (id: string) => void rec.commands.push(id) },
+}));
 vi.mock("../src/providers/codex", async (orig) => ({
   ...(await orig<typeof import("../src/providers/codex")>()),
   CodexAppServerClient: class {
@@ -27,16 +41,24 @@ vi.mock("../src/providers/codex", async (orig) => ({
 }));
 
 import { BurnTracker } from "../src/burnTracker";
+import type { AccountsFile } from "../src/core";
 import { burnFeature } from "../src/features/burn";
 import { codexFeature } from "../src/features/codex";
+import { resetsFeature } from "../src/features/resets";
 import { FEATURES, featureStatuses } from "../src/health";
 import { FeatureRegistry, type Kernel, type SwitchableFeature } from "../src/kernel/features";
 import type { SessionView } from "../src/providers/types";
+import { resetsFileText, type CedarEmber } from "../src/resets";
 import { stageGuard } from "../src/safeStage";
+
+const HOME = os.homedir(); // the mock's
+const MONITOR = path.join(HOME, ".claude", "session-monitor");
+const ACCOUNT = "11111111-1111-4111-8111-111111111111";
+const ORG = "22222222-2222-4222-8222-222222222222";
 
 /** The features by their health file key, over one kernel whose switches and settings a test sets. */
 function build() {
-  const on = { claude: true, codex: true };
+  const on = { claude: true, codex: true, claims: true };
   const settings = new Map<string, unknown>();
   const stored = new Map<string, unknown>(); // globalState
   const rows: SessionView[] = [];
@@ -50,6 +72,14 @@ function build() {
   } as unknown as Kernel;
   const features = {
     burn: burnFeature(kernel, { rows: () => rows, show: (p) => void asked.push(`burn ${p.windowMs}`), open: (v) => void asked.push(`open ${v.key}`) }),
+    resets: resetsFeature(kernel, {
+      accounts: () => ({ version: 1, activeId: ACCOUNT, accounts: [{ id: ACCOUNT, email: "a@x.com" }] }) as unknown as AccountsFile,
+      usageFail: () => undefined,
+      credentials: async () => (asked.push("credentials"), { token: "token-a", orgUuid: ORG, why: "" }),
+      mayClaim: () => on.claims,
+      save: (file, text) => fs.writeFileSync(file, text),
+      changed: () => void asked.push("resets changed"),
+    }),
     codex: codexFeature(kernel, { workspaceOnly: () => false, changed: () => void asked.push("codex changed") }),
   };
   return { on, settings, stored, rows, asked, features };
@@ -68,7 +98,10 @@ async function statusAfterRefresh<Input>(key: string, feature: SwitchableFeature
 
 afterEach(() => {
   vi.restoreAllMocks();
-  rec.codex.length = 0;
+  vi.unstubAllGlobals();
+  for (const list of [rec.codex, rec.asks, rec.notes, rec.commands]) list.length = 0;
+  rec.answer = async () => undefined;
+  fs.rmSync(HOME, { recursive: true, force: true });
 });
 
 it("the features carry the stage names the health file looks for", () => {
@@ -180,5 +213,109 @@ describe("codex", () => {
   it("a poll that throws puts codex in error in the health file", async () => {
     expect(await statusAfterRefresh("codex", build().features.codex, { now: 0 }, () => rec.codex[0].fail(new Error("gone")))).toBe("error");
     expect(await statusAfterRefresh("codex", build().features.codex, { now: 0 }, () => rec.codex[1].answer(ready()))).toBe("ok");
+  });
+});
+
+describe("resets", () => {
+  const status = (left: number): CedarEmber => ({
+    eligible: true,
+    ineligibleReason: null,
+    atLimit: true,
+    nextGrantId: null,
+    grants: [{ id: "gift-full", resetsLeft: left, endsAt: null, clears: ["five_hour", "seven_day"], paused: false, usableNow: true, useRequiresLimit: false, type: "full", givesBackWeekly: false, unavailableReason: null }],
+  });
+  const file = path.join(MONITOR, `resets-${ACCOUNT}.json`);
+  const card = { provider: "claude" as const, label: "Claude", active: true };
+
+  /** A home with claude-switch and the Claude Code CLI, one reading of `left` resets, and a server that answers each claim in turn. */
+  function claims(left: number, ...replies: Array<object | Error>) {
+    fs.mkdirSync(path.join(HOME, ".claude", "bin"), { recursive: true });
+    fs.mkdirSync(MONITOR, { recursive: true });
+    fs.mkdirSync(path.join(HOME, ".local", "share", "claude", "versions", "2.1.0"), { recursive: true });
+    fs.writeFileSync(path.join(HOME, ".claude", "bin", "claude-switch"), "");
+    const sent: Array<{ url: string; auth: string; body: { grant_id: string; request_id: string } }> = [];
+    vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string>; body: string }) => {
+      sent.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
+      const reply = replies.shift();
+      if (!reply || reply instanceof Error) throw reply ?? new Error("no reply left");
+      return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(reply) };
+    });
+    const built = build();
+    const { resets } = built.features;
+    resets.store(ACCOUNT, 1000, status(left));
+    const kind = resets.payload([card]).accounts[0].kinds[0].kind;
+    return { ...built, resets, sent, click: () => resets.use(`${ACCOUNT}|${kind}`, 7) };
+  }
+  const agree = async (text: string): Promise<string | undefined> => (text.startsWith("Use a ") ? "Use reset" : undefined);
+
+  it("spends a reset only after the modal is confirmed, then keeps what is left and asks for fresh usage", async () => {
+    const { resets, sent, asked, click } = claims(2, { result: "reset", resets_left: 1 });
+    await click(); // dismissed
+    expect(rec.asks).toHaveLength(1);
+    expect([sent, asked]).toEqual([[], ["resets changed"]]);
+    rec.answer = agree;
+    await click();
+    expect(sent).toMatchObject([{ url: `https://api.anthropic.com/api/organizations/${ORG}/reset_rate_limits`, auth: "Bearer token-a", body: { grant_id: "gift-full" } }]);
+    expect(resets.payload([card])).toMatchObject({ total: 1, done: { at: 7 } });
+    expect(fs.readFileSync(file, "utf8")).toBe(resetsFileText({ ts: 1000, status: status(1) }));
+    expect(rec.commands).toEqual(["claudeSessionMonitor.refreshUsage"]);
+  });
+
+  it("repeats an unresolved claim under the same request id, and takes a new one after an answer", async () => {
+    const { sent, click } = claims(3, new Error("network"), { result: "reset", resets_left: 2 }, { result: "reset", resets_left: 1 });
+    rec.answer = agree;
+    for (let i = 0; i < 3; i++) await click();
+    const [first, again, next] = sent.map((s) => s.body.request_id);
+    expect(again).toBe(first);
+    expect(next).not.toBe(first);
+  });
+
+  it("a second click while one waits for its confirmation claims nothing", async () => {
+    const { sent, click } = claims(2, { result: "reset", resets_left: 1 });
+    let confirm = (_pick: string): void => {};
+    rec.answer = () => new Promise((resolve) => (confirm = resolve));
+    const first = click();
+    await click();
+    expect(rec.asks).toHaveLength(1);
+    expect(rec.notes).toEqual(["Limit resets: another reset is being used"]);
+    confirm("Use reset");
+    await first;
+    expect(sent).toHaveLength(1);
+  });
+
+  it("asks nothing when claims are off (observer mode) or no reset is left", async () => {
+    rec.answer = agree;
+    const off = claims(2);
+    off.on.claims = false;
+    await off.click();
+    const { resets, sent, asked } = claims(1);
+    resets.store(ACCOUNT, 1001, status(0));
+    await resets.use(`${ACCOUNT}|full`, 7);
+    expect([rec.asks, sent, asked]).toEqual([[], [], ["resets changed"]]);
+  });
+
+  it("adopts a newer reading another window saved, at most every 30 s, and never an older one", () => {
+    const { resets } = claims(3);
+    const saved = (ts: number, left: number) => fs.writeFileSync(file, resetsFileText({ ts, status: status(left) }));
+    const totals = [[999, 9, 100], [1001, 2, 130], [1001, 2, 130.1], [1002, 1, 131]].map(([ts, left, now]) => {
+      saved(ts, left);
+      void resets.refresh?.({ now });
+      return resets.payload([card]).total;
+    });
+    expect(totals).toEqual([3, 3, 2, 2]);
+    const reloaded = build().features.resets;
+    void reloaded.start?.("activation"); // a reload shows the saved reading at once
+    expect(reloaded.payload([card]).total).toBe(1);
+  });
+
+  it("without claude-switch it is off: the usage poll asks for no resets and nothing is saved", () => {
+    const { resets, on } = claims(2);
+    expect([resets.enabled(), resets.usageRequest("t").url.includes("cedar_ember")]).toEqual([true, true]);
+    fs.rmSync(file);
+    fs.rmSync(path.join(HOME, ".claude", "bin", "claude-switch"));
+    resets.store(ACCOUNT, 2000, status(1));
+    expect([resets.enabled(), resets.usageRequest("t").url.includes("cedar_ember"), fs.existsSync(file)]).toEqual([false, false, false]);
+    on.claude = false;
+    expect(resets.enabled()).toBe(false);
   });
 });

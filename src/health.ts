@@ -44,6 +44,7 @@ export const FEATURES: Readonly<Record<string, FeatureStages>> = {
   limits: { stages: ["limits"] },
   codex: { stages: ["codex"] },
   burn: { start: "burn start", stages: ["burn"] },
+  resets: { start: "resets start", stages: ["resets"] },
   remote: { start: "remote bridge start", stages: ["remote bridge"] },
   autoResume: { stages: ["auto-resume"] },
   continuity: { start: "continuity start", stages: ["continuity"] },

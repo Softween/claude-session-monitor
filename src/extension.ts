@@ -31,6 +31,7 @@ import { burnFeature } from "./features/burn";
 import { codexFeature, type CodexAccountsCtx } from "./features/codex";
 import { continuityFeature } from "./features/continuity";
 import { remoteFeature } from "./features/remote";
+import { resetsFeature } from "./features/resets";
 import { restartGuardFeature } from "./features/restartGuard";
 import { wakeFeature } from "./features/wake";
 import { findSessionTab, focusTab, focusTabGroup, isClaudePanelTab, matchCandidates, NO_TAB_MESSAGE, windowFocused } from "./kernel/editorTabs";
@@ -48,7 +49,6 @@ import { SessionCollector } from "./sessionCollector";
 import { activeName, alreadyActive, markActive, newerUsage, panelActive, pickActive, snapshotAccount, usageForActive, useOutcome, useStartMs, USE_STUCK_MS, type ActiveCandidate } from "./activeAccount";
 import { SwitchRunner, busyText, exitText, lastLine, spawnFailureText } from "./switchRunner";
 import { execFile } from "child_process";
-import { randomUUID } from "crypto";
 import { cliKeepsOwnVault, buildSeedBlob, decidePassiveSource, keeperWaiting, readCliVault, shouldSeed, writeCliVault } from "./cliVault";
 import { IDLE_MIN_MS, OPEN_COMMAND, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
 import { moveHere, startedIn, whereabouts, type Whereabouts } from "./openHere";
@@ -66,34 +66,7 @@ import { tabMemoryProbe } from "./tabMemory";
 import { activateCrashReload } from "./crashReload";
 import { observerMode } from "./observerMode";
 import { AutomationGate, CLAUDE_CODE_ID, readPulseStage, type Automation } from "./automationGate";
-import {
-  KIND_LABEL,
-  RESET_KINDS,
-  accountView,
-  claimReset,
-  claimUnresolved,
-  cliUserAgent,
-  describeClaim,
-  fmtUseBy,
-  liveUsageFail,
-  parseCedarEmber,
-  parseResetsFile,
-  pickGrant,
-  refillText,
-  resetsFilePath,
-  resetsFileText,
-  resetsTotal,
-  summarize,
-  usageRequest,
-  withResetsLeft,
-  type CedarEmber,
-  type ResetGrant,
-  type ResetKind,
-  type ResetsEntry,
-  type ResetsFetch,
-  type ResetsPayload,
-  type UsageFail,
-} from "./resets";
+import { liveUsageFail, parseCedarEmber, type CedarEmber, type ResetsPayload, type UsageFail } from "./resets";
 import { isOwnLogin, loginKeySuffix, loginStore, vaultOriginKey } from "./loginScope";
 import { readPinnedHost } from "./machineHost";
 import {
@@ -1022,7 +995,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       else if (key === "expandedAccounts" && value && typeof value === "object") void ctx.workspaceState.update("csm.expandedAccounts", value);
     },
     (email, excluded, clickedAt) => setExcludedViaCli(email, excluded, clickedAt),
-    (key, clickedAt) => void useResetFromPanel(key, clickedAt),
+    (key, clickedAt) => void resets.use(key, clickedAt),
     (action, value) => burn.action(action, value),
   );
 
@@ -1141,80 +1114,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     );
   }
 
-  // --- Limit resets (pure logic in src/resets.ts) ----------------------------
-  // claude-switch installs only. Each account's gift resets come with its own usage
-  // poll (usageRequest asks for the cedar_ember block as well), so they cost no extra
-  // call. The last reading per account is kept in resets-<accountUuid>.json next to
-  // the usage snapshots and loaded at activation, so a reload shows it at once. A reset
-  // is spent only after a click and a modal confirm. Tokens are never refreshed here
-  // and the active login is never written.
-  const resetsByAccount = new Map<string, ResetsEntry>();
   const usageFail = new Map<string, UsageFail>(); // accountId -> how its latest usage poll failed (a good poll clears it; a rate limit also ends with its backoff)
-  const resetsLogged = new Map<string, string>(); // accountId -> last logged summary (a debug line only when it changes)
-  const resetsRequestIds = new Map<string, string>(); // "<accountId>|<grantId>" -> request_id of a claim that came back unresolved
-  let resetsClaiming = false;
-  let resetsDone: { at: number } | null = null; // the last finished Use click (at = its click time)
-  let cliUaCache: { at: number; ua: string | null } | undefined;
-  const resetsFetch: ResetsFetch = (url, init) => fetch(url, init);
-  const resetsOn = (): boolean => claudeEnabled() && switchInstalled();
-
-  /** The Claude Code CLI's User-Agent, looked up at most once a minute; null when the CLI is not installed. */
-  function cliUa(): string | null {
-    if (!cliUaCache || Date.now() - cliUaCache.at > 60_000) {
-      const ua = cliUserAgent({ home: os.homedir(), readdir: (d) => fs.readdirSync(d), realpath: (p) => fs.realpathSync(p) });
-      if (ua === null && cliUaCache?.ua !== null) log("resets: Claude Code CLI not found, usage polls carry no reset data");
-      cliUaCache = { at: Date.now(), ua };
-    }
-    return cliUaCache.ua;
-  }
-
-  /** The usage poll's request: it asks for the resets too only with claude-switch and the Claude Code CLI installed. */
-  function usageReq(token: string): { url: string; headers: Record<string, string> } {
-    const on = resetsOn();
-    return usageRequest(token, on, on ? cliUa() : null);
-  }
-
-  /** Keep the resets that came with an account's usage reading (ts in epoch s), in memory and on disk. */
-  function storeResets(id: string, ts: number, status: CedarEmber): void {
-    if (!resetsOn()) return;
-    const entry: ResetsEntry = { ts, status };
-    resetsByAccount.set(id, entry);
-    const file = resetsFilePath(MONITOR_DIR, id);
-    try {
-      if (file) writePrivateTextAtomic(file, resetsFileText(entry));
-    } catch (e) {
-      log(`resets: could not save acct ${id.slice(0, 8)}: ${String(e)}`);
-    }
-    const kinds = summarize(status, Date.now()).map((k) => `${k.kind}=${k.count}${k.usable ? "" : " (not usable)"}`).join(" ");
-    const line = `${status.eligible ? kinds || "none" : `ineligible (${status.ineligibleReason ?? "?"})`}${status.atLimit ? " · at limit" : ""}`;
-    if (resetsLogged.get(id) === line) return;
-    resetsLogged.set(id, line);
-    log(`resets: ${accountsFile.accounts.find((a) => a.id === id)?.email ?? `acct ${id.slice(0, 8)}`} ${line}`);
-  }
-
-  /** Adopt every saved reading newer than the one in memory (at activation, then other windows' polls); true when one was. */
-  function loadResetsFiles(): boolean {
-    let changed = false;
-    for (const a of accountsFile.accounts) {
-      const file = resetsFilePath(MONITOR_DIR, a.id);
-      let entry: ResetsEntry | null = null;
-      try {
-        entry = file ? parseResetsFile(fs.readFileSync(file, "utf8")) : null;
-      } catch {
-        entry = null; // no file yet
-      }
-      const cur = resetsByAccount.get(a.id);
-      if (entry && (!cur || entry.ts > cur.ts)) {
-        resetsByAccount.set(a.id, entry);
-        changed = true;
-      }
-    }
-    return changed;
-  }
-  if (resetsOn()) loadResetsFiles();
 
   /**
-   * Token and organization for a claim, never refreshed here: the keychain for the active login (read
+   * Token and organization for a reset claim (features/resets.ts), never refreshed here: the keychain for the active login (read
    * fresh, with the login re-checked after the read), else the claude-switch vault (decidePassiveSource;
    * the extension's own vault when the CLI has no file for it).
    */
@@ -1246,98 +1149,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       ownIdent = undefined;
     }
     return { token, orgUuid: orgOf(cli?.oauthAccount) ?? orgOf(ownIdent), why: "" };
-  }
-
-  /** The section's payload: every Claude account the cards list, in card order, with its card's display name. */
-  function resetsPayload(cards: UsageProviderCard[]): ResetsPayload {
-    const now = Date.now();
-    const accounts: ResetsPayload["accounts"] = [];
-    for (const c of cards) {
-      if (c.provider !== "claude") continue;
-      const id = c.accountId ?? accountsFile.activeId; // the single "Claude" card is the active login
-      const email = accountsFile.accounts.find((a) => a.id === id)?.email;
-      if (!id || !email) continue;
-      accounts.push({ id, name: c.hdr?.name ?? c.label.replace(/^Claude · /, ""), email, active: c.active, ...accountView(resetsByAccount.get(id), usageFail.get(id), now) });
-    }
-    return {
-      total: resetsTotal(accounts.map((a) => resetsByAccount.get(a.id)), now),
-      ...(cliUa() === null ? { cliMissing: true } : {}),
-      accounts,
-      done: resetsDone,
-    };
-  }
-
-  /** A Use click: the host picks the grant from its own listing (never from the webview), confirms in a modal, then claims. */
-  async function useResetFromPanel(key: string, clickedAt?: number): Promise<void> {
-    const sep = key.lastIndexOf("|");
-    const id = key.slice(0, sep);
-    const kind = RESET_KINDS.find((k) => k === key.slice(sep + 1));
-    const email = accountsFile.accounts.find((a) => a.id === id)?.email;
-    const status = resetsByAccount.get(id)?.status;
-    const grant = status && kind ? pickGrant(status, kind, Date.now()) : null;
-    if (resetsClaiming) {
-      vscode.window.setStatusBarMessage("Limit resets: another reset is being used", 5000);
-    } else if (!resetsOn() || !kind || !email || !status || !grant) {
-      void vscode.window.showInformationMessage(`No usable ${kind ? KIND_LABEL[kind] : "reset"}${email ? ` on ${email}` : ""} right now.`);
-    } else if (observer.actionAllowed("accountWrites")) {
-      resetsClaiming = true;
-      try {
-        await confirmAndClaim(id, email, kind, status, grant);
-      } catch (e) {
-        log("resets: claim error " + String(e));
-      } finally {
-        resetsClaiming = false;
-      }
-    }
-    resetsDone = { at: typeof clickedAt === "number" ? clickedAt : Date.now() };
-    pushUsagePayload();
-  }
-
-  async function confirmAndClaim(id: string, email: string, kind: ResetKind, status: CedarEmber, grant: ResetGrant): Promise<void> {
-    const label = KIND_LABEL[kind];
-    const now = Date.now();
-    const count = summarize(status, now).find((r) => r.kind === kind)?.count ?? grant.resetsLeft;
-    const useBy = grant.endsAt ? ` · use by ${fmtUseBy(grant.endsAt, now)}` : "";
-    const pick = await vscode.window.showWarningMessage(
-      `Use a ${label} on ${email}?`,
-      { modal: true, detail: `${refillText(grant)}. ${count} left${useBy}.` },
-      "Use reset",
-    );
-    if (pick !== "Use reset") return;
-    const ua = cliUa();
-    const creds = await resetsCreds(id);
-    if (!ua || !creds.token || !creds.orgUuid) {
-      const why = !ua ? "Claude Code CLI not found" : !creds.token ? creds.why : "its organization is unknown";
-      log(`resets: claim ${email} ${grant.id} not sent: ${why}`);
-      void vscode.window.showWarningMessage(`The ${label} on ${email} was not used: ${why}.`);
-      return;
-    }
-    const slot = `${id}|${grant.id}`;
-    const retry = resetsRequestIds.get(slot);
-    const requestId = retry ?? randomUUID();
-    log(`resets: claim ${email} ${grant.id}${retry ? " (same request id as the unresolved try)" : ""}`);
-    const out = await claimReset(creds.token, creds.orgUuid, grant.id, requestId, ua, resetsFetch);
-    const result = out.ok
-      ? `${out.reply.result}${out.reply.reason ? ` (${out.reply.reason})` : ""}${out.reply.cleared.length ? ` · cleared ${out.reply.cleared.join(",")}` : ""}`
-      : out.kind === "invalid"
-        ? `not sent: malformed ${out.field}`
-        : `${out.kind}${out.httpStatus ? ` (HTTP ${out.httpStatus})` : ""}`;
-    log(`resets: claim ${email} ${grant.id} -> ${result}`);
-    const sent = out.ok || out.kind !== "invalid";
-    if (sent) {
-      if (claimUnresolved(out)) resetsRequestIds.set(slot, requestId);
-      else resetsRequestIds.delete(slot);
-    }
-    if (!out.ok || out.reply.result !== "reset") {
-      void vscode.window.showWarningMessage(describeClaim(out, label, email, Date.now()));
-      return;
-    }
-    const entry = resetsByAccount.get(id);
-    const after = entry ? withResetsLeft(entry.status, grant.id, out.reply.resetsLeft ?? Math.max(0, grant.resetsLeft - 1)) : undefined;
-    if (entry && after) storeResets(id, entry.ts, after); // kept on disk too; the reading time stays the poll's
-    const left = after ? summarize(after, Date.now()).find((r) => r.kind === kind)?.count ?? 0 : 0;
-    vscode.window.setStatusBarMessage(`${label} used on ${email} · ${left} left`, 10_000);
-    void vscode.commands.executeCommand("claudeSessionMonitor.refreshUsage"); // its polls bring the refilled limits and the resets
   }
 
   host.registerView("claudeSessionMonitor.limits", limitsView);
@@ -1597,7 +1408,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           usageNote = "not signed in to Claude Code on this Mac (no keychain credentials) — log in, then refresh";
         return;
       }
-      const r = await fetchOfficialUsage(usageReq(creds.token));
+      const r = await fetchOfficialUsage(resets.usageRequest(creds.token));
       if (!r.ok && (r.status === 401 || r.status === 403)) {
         cachedCreds = undefined; // token rotated -> re-read keychain
         if (activeId) usageFail.set(activeId, { kind: "auth", httpStatus: r.status });
@@ -1621,7 +1432,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         usageByAccount.set(ident.id, { usage: r.usage, stale: false });
         writeOfficialSnapshot({ gauges: r.usage.gauges, ts: r.usage.ts, attemptTs: nowSec }, officialUsageFileFor(ident.id));
         usageFail.delete(ident.id);
-        if (r.resets) storeResets(ident.id, r.usage.ts, r.resets);
+        if (r.resets) resets.store(ident.id, r.usage.ts, r.resets);
         if (await captureWanted(ident, creds)) captureRetry = true; // vaulted by captureActiveLogin (fresh reads + settle window)
         const g5 = r.usage.gauges.find((g) => g.key === "session");
         const g7 = r.usage.gauges.find((g) => g.key === "weekly");
@@ -1797,13 +1608,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
         }
         writeOfficialSnapshot({ ...(snap ?? { gauges: [], ts: 0 }), attemptTs: nowSec }, file);
         let used = token;
-        let r = await fetchOfficialUsage(usageReq(token));
+        let r = await fetchOfficialUsage(resets.usageRequest(token));
         if (!r.ok && (r.status === 401 || r.status === 403) && !keeperOwns) {
           const v2 = await readOwnLogin(a.id, cliOauth);
           const t2 = v2 ? await refreshStoredAccount(a.id, v2, true) : undefined;
           if (t2) {
             used = t2;
-            r = await fetchOfficialUsage(usageReq(t2));
+            r = await fetchOfficialUsage(resets.usageRequest(t2));
           }
         }
         const now2 = Date.now() / 1000;
@@ -1812,7 +1623,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           usageByAccount.set(a.id, { usage: r.usage, stale: false });
           writeOfficialSnapshot({ gauges: r.usage.gauges, ts: r.usage.ts, attemptTs: now2 }, file);
           usageFail.delete(a.id);
-          if (r.resets) storeResets(a.id, r.usage.ts, r.resets);
+          if (r.resets) resets.store(a.id, r.usage.ts, r.resets);
           changed = true;
           log(`usage ok (acct ${a.id.slice(0, 8)}): ${r.usage.gauges.map((g) => `${g.key}=${Math.round(g.pct)}`).join(" ")}`);
         } else if (r.status === 401 || r.status === 403) {
@@ -1886,7 +1697,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   /** Whose login this is, per api/oauth/profile with the usage poll's headers; no request without a live access token. */
   async function askProfile(login: OAuthBlob | undefined): Promise<ProfileAnswer> {
     if (!login?.accessToken || !profileAskable(login, Date.now())) return { uuid: null, reason: "no live access token" };
-    return fetchProfileAnswer(usageReq(login.accessToken).headers, (url, init) => fetch(url, init));
+    return fetchProfileAnswer(resets.usageRequest(login.accessToken).headers, (url, init) => fetch(url, init));
   }
 
   /**
@@ -2546,7 +2357,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         usePending: usePending?.email,
         useResult: useDone && Date.now() < useDone.until ? { email: useDone.email, at: useDone.at, ok: useDone.ok, text: useDone.text, ...(useDone.running ? { running: true } : {}) } : undefined,
         skipFailed: skipFailed && Date.now() < skipFailed.until ? { email: skipFailed.email, at: skipFailed.at } : undefined,
-        ...(installed && claudeEnabled() ? { resets: resetsPayload(providers) } : {}),
+        ...(installed && claudeEnabled() ? { resets: resets.payload(providers) } : {}),
       });
       renderStatusBar();
     } catch (e) {
@@ -2649,7 +2460,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
         }
       }
       void pollOtherAccounts(false);
-      if (resetsOn() && loadResetsFiles()) pushUsagePayload(); // Limit resets another window's polls saved
     }
 
     const wsOnly = workspaceOnly();
@@ -3585,6 +3395,15 @@ export function activate(ctx: vscode.ExtensionContext): void {
       limitsView.updateWorks(worksReader.build(workInputs(allViews), folders, Date.now()));
     },
   });
+  const resets = resetsFeature(kernel, {
+    accounts: () => accountsFile,
+    usageFail: (id) => usageFail.get(id),
+    credentials: resetsCreds,
+    mayClaim: () => observer.actionAllowed("accountWrites"),
+    save: writePrivateTextAtomic,
+    changed: pushUsagePayload,
+  });
+  features.register(resets).start(); // before the limits: they show what it loads
   features.register({ name: "limits", refresh: pushUsagePayload });
 
   // Each feature start below fails alone: the others and the first refresh still run.
@@ -3715,6 +3534,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       limits: claudeEnabled(),
       codex: codex.enabled(),
       burn: burn.enabled(),
+      resets: resets.enabled(),
       remote: remote.enabled(),
       autoResume: allowed("autoResume") && claudeEnabled() && autoResumeAll(),
       continuity: continuity.enabled(),

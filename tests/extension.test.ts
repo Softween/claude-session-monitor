@@ -9,6 +9,7 @@ const HOME = "/tmp/csm-ext-test";
 
 const rec = vi.hoisted(() => ({
   commands: new Map<string, (...a: any[]) => any>(),
+  registered: [] as string[], // every command registration, a second one for the same id too
   config: new Map<string, unknown>(),
   globals: new Map<string, unknown>(), // user (global) setting values, as inspect() reports them (the remote.* settings)
   configListeners: [] as Array<(event: any) => void>,
@@ -266,6 +267,7 @@ vi.mock("vscode", () => {
     commands: {
       registerCommand: (id: string, fn: any) => {
         rec.commands.set(id, fn);
+        rec.registered.push(id);
         return { dispose() {} };
       },
       executeCommand: (id: string, ...args: any[]) => {
@@ -399,6 +401,7 @@ afterEach(() => {
   rec.config.clear();
   rec.globals.clear();
   rec.configListeners.length = 0;
+  rec.registered.length = 0;
   rec.executeCalls.length = 0;
   rec.warningMessages.length = 0;
   rec.treeViews.length = 0;
@@ -468,6 +471,18 @@ function stopAtLimit(sid: string, text = "You've hit your 5-hour limit"): void {
   fs.writeFileSync(`${mon}/${sid}.json`, JSON.stringify({ session_id: sid, provider: "claude", state: "idle", ts: now - 35, cwd: "/repo", transcript_path: tx }));
   for (const file of [tx, `${mon}/${sid}.json`]) fs.utimesSync(file, now, now); // the test clock may be another year
 }
+
+describe("commands", () => {
+  it.each([["a normal window", 1], ["an Extension Development Host", 2]])("has one handler for every contributed command in %s", (_where, mode) => {
+    const pkg = JSON.parse(fs.readFileSync(`${process.cwd()}/package.json`, "utf8"));
+    const contributed: string[] = pkg.contributes.commands.map((c: { command: string }) => c.command);
+    lastCtx = mkCtx();
+    lastCtx.extensionMode = mode;
+    ext.activate(lastCtx);
+    // openSession is for keybindings and other extensions: it has no palette entry.
+    expect([...rec.registered].sort()).toEqual([...contributed, "claudeSessionMonitor.openSession"].sort());
+  });
+});
 
 describe("golden panel payloads", () => {
   const now = Date.parse("2026-06-15T12:00:00Z") / 1000;
@@ -2444,6 +2459,35 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     expect(ui.sweeps).toEqual([expect.stringContaining("for 2 session(s)")]);
     expect([...typedInto].sort()).toEqual([AUTH_TAB, NOTES_TAB]);
     expect(ui.infos).toContain("Claude Sessions: resume done · typed 2, skipped 0.");
+  });
+
+  it("turning Claude off stops a running sweep without a message and empties the list at once, not at the next poll", async () => {
+    vi.useFakeTimers();
+    rec.config.set("resumeStaggerSeconds", 5);
+    seedSession("notes", NOTES);
+    seedSession("auth", AUTH);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    const updates: any[] = [];
+    rec.webviews.find((w) => w.id === "claudeSessionMonitor.view").p.resolveWebviewView(
+      webviewView({ onDidReceiveMessage: () => ({ dispose() {} }), postMessage: (m: any) => updates.push(m) }),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    const e = fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]);
+    const ui = recordMessages();
+    const typedInto = recordTyping(e);
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(typedInto).toHaveLength(1);
+    expect(updates.at(-1).groups).not.toEqual([]);
+
+    rec.config.set("enableClaude", false);
+    fireConfigurationChange("claudeSessionMonitor.enableClaude");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates.at(-1)).toMatchObject({ groups: [], emptyMessage: "Both providers are disabled. Enable Claude or Codex in Settings." });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(typedInto).toHaveLength(1);
+    expect(ui.infos.filter((m) => m.includes("stopped"))).toEqual([]);
   });
 
   it("the typing sweep queues only this window's sessions and skips one whose tab closed before its turn, without a prompt", async () => {

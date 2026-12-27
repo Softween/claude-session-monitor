@@ -8,7 +8,7 @@ import type { SessionView } from "../providers/types";
 import { tabMemoryProbe } from "../tabMemory";
 import { groupOf } from "../view";
 import { ownSessions, type nodeProbes } from "../wakeTabs";
-import { coverClaudeTabs, uncoverLater } from "./reloadCover";
+import { coverClaudeTabs, uncover, uncoverLater } from "./reloadCover";
 
 export interface WindowReloadDeps {
   rows(): SessionView[]; // this Mac's sessions
@@ -38,10 +38,8 @@ export function windowReloads(kernel: Kernel, deps: WindowReloadDeps): Feature<u
       },
       busy: deps.busy,
       tabMemory: tabMemoryProbe(kernel.ctx, kernel.host.win, async () => loaded()),
-      beforeReload: async (turkish) => {
-        uncoverLater(kernel.ctx, kernel.log); // for a reload that does not happen
-        await coverClaudeTabs(kernel.ctx, turkish);
-      },
+      cover: (turkish) => coverClaudeTabs(kernel.ctx, turkish),
+      uncover: () => void uncover(kernel.log),
     });
   };
   // Reload the window when the renderer that draws its Claude Code tabs crashed and left them grey.

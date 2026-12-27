@@ -110,14 +110,15 @@ export function focusTabGroup(group: vscode.TabGroup): Promise<void> {
 export function loadedClaudeTabs(subscriptions: { dispose(): unknown }[]): () => number {
   const groups = vscode.window.tabGroups;
   let seen = new Set<vscode.Tab>();
-  const update = (): void => {
+  const update = (closed: readonly vscode.Tab[]): void => {
     const open = new Set(groups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab)));
-    // VS Code makes new tab objects when a group is added or moved: those are known by their label.
-    const gone = new Set([...seen].filter((t) => !open.has(t)).map((t) => t.label));
-    seen = new Set([...open].filter((t) => t.isActive || seen.has(t) || gone.has(t.label)));
+    // VS Code makes new tab objects when a group is added or moved: each lost one is known again by its label, once.
+    const lost = [...seen].filter((t) => !open.has(t) && !closed.includes(t)).map((t) => t.label);
+    const known = (t: vscode.Tab): boolean => lost.includes(t.label) && lost.splice(lost.indexOf(t.label), 1).length > 0;
+    seen = new Set([...open].filter((t) => seen.has(t) || known(t) || t.isActive));
   };
-  update();
-  subscriptions.push(groups.onDidChangeTabs(update), groups.onDidChangeTabGroups(update));
+  update([]);
+  subscriptions.push(groups.onDidChangeTabs((e) => update(e.closed)), groups.onDidChangeTabGroups(() => update([])));
   return () => seen.size;
 }
 

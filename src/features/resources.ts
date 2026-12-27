@@ -49,7 +49,7 @@ export function resourcesFeature(kernel: Kernel, sampled: () => void): Resources
   return {
     name: "sampling",
     refresh({ now, allViews }) {
-      if (now - lastSample <= Math.max(1000, kernel.host.configuration().get<number>("resourceSampleMs", 8000)) / 1000) return;
+      if (!(now - lastSample > Math.max(1000, kernel.host.configuration().get<number>("resourceSampleMs", 8000)) / 1000)) return; // a setting that is no number: never
       lastSample = now;
       sample(allViews.map((v) => v.pid).filter((p): p is number => !!p), sampled);
     },

@@ -30,7 +30,7 @@ export interface HealthReportDeps {
 
 export interface HealthReport {
   openElsewhere(): Set<string>; // the open tabs the other live windows report
-  write(): void; // the health file, now; nothing before the first observe()
+  write(): void; // the health file, now; nothing before start() or once the window closed
   observe(): void; // all three
   start(): void; // from here on write() works, and closing the window saves the errors and removes the file
 }

@@ -168,6 +168,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (found) features.refresh({ ...found, views: sessionsView.filter(found) });
   }
 
+  // Before anything starts: an id another extension took stops the activation with nothing running.
+  const onSession = sessionCommands({ rows, opener, terminals, dismissals, forgetCollected: sessions.forget, refresh });
+  for (const commands of [sessionsView.commands, onSession, sweep.commands, claude.commands, automation.commands]) register(commands);
+
   ctx.subscriptions.push(polls.register(codex));
   for (const feature of [claude.activeAccount, claude.capture, claude.usage]) accountPolls.register(feature);
   // The bridge sees all windows' tabs, auto-resume only this window's. Each start fails alone: the others and the first refresh still run.
@@ -185,8 +189,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
   features.register(notifications);
   features.register(resources);
 
-  const onSession = sessionCommands({ rows, opener, terminals, dismissals, forgetCollected: sessions.forget, refresh });
-  for (const commands of [sessionsView.commands, onSession, sweep.commands, claude.commands, automation.commands]) register(commands);
   // The commands of a feature observer mode keeps off say so instead of "command not found".
   for (const { command, feature } of observer.offCommands()) register({ [command]: () => observer.actionAllowed(feature) });
 

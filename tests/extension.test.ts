@@ -972,6 +972,27 @@ describe("extension activate()", () => {
     expect(rec.spawns).toHaveLength(2);
   });
 
+  it("a changed Codex setting polls at once: the same connection for the interval, a new one for the executable", async () => {
+    const clients: unknown[] = [];
+    const poll = vi.spyOn(CodexAppServerClient.prototype, "refresh").mockImplementation(async function (this: unknown) {
+      clients.push(this);
+      return { sessions: [], usage: null, health: { provider: "codex", state: "ready" } };
+    });
+    rec.config.set("enableCodex", true);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    await settleAsync();
+    fireConfigurationChange("claudeSessionMonitor.codexPollSeconds");
+    await settleAsync();
+    rec.config.set("codexExecutable", "/other/codex");
+    fireConfigurationChange("claudeSessionMonitor.codexExecutable");
+    await settleAsync();
+    poll.mockRestore();
+    expect(clients).toHaveLength(3);
+    expect(clients[1]).toBe(clients[0]);
+    expect(clients[2]).not.toBe(clients[1]);
+  });
+
   it("cancels a scheduled auto-resume when Claude is disabled", async () => {
     // The first refresh can yield between transcript reads before we advance the clock.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
@@ -1234,6 +1255,15 @@ describe("a failing refresh stage or feature start does not stop the others", ()
     expect(sessions[2].groups.flatMap((g: any) => g.rows.map((r: any) => r.title))).toContain("prompt 2");
   });
 
+  it("showTokenStats redraws the limits view at once, without a refresh", async () => {
+    vi.useFakeTimers();
+    const { limits } = await activateWithViews();
+    expect(limits.at(-1).showTokenStats).toBe(false);
+    rec.config.set("showTokenStats", true);
+    fireConfigurationChange("claudeSessionMonitor.showTokenStats");
+    expect(limits.at(-1).showTokenStats).toBe(true);
+  });
+
   it("a feature that throws at activation leaves the others registered and the first refresh running", async () => {
     vi.spyOn(TabWaker.prototype, "start").mockImplementation(() => {
       throw new Error("waker start broke");
@@ -1334,6 +1364,35 @@ describe("refreshes wake only for files that matter and start at least 1 s apart
     expect(rec.spawns).toHaveLength(2);
     expect(cont).toHaveBeenCalledTimes(2);
   });
+});
+
+it("a command another extension already took stops the activation before anything runs by itself", async () => {
+  const { commands } = await import("vscode");
+  const register = commands.registerCommand;
+  const taken = vi.spyOn(commands, "registerCommand").mockImplementation((id, run) => {
+    if (id === "claudeSessionMonitor.killProcess") throw new Error("command already exists");
+    return register(id, run);
+  });
+  rec.config.set("wakeDeadTabs", true);
+  const wake = vi.spyOn(TabWaker.prototype, "start");
+  lastCtx = mkCtx();
+  try {
+    expect(() => ext.activate(lastCtx)).toThrow("already exists");
+    expect(rec.bridgeDeps).toBeNull();
+    expect(wake).not.toHaveBeenCalled();
+  } finally {
+    taken.mockRestore();
+    wake.mockRestore();
+  }
+});
+
+it("a resourceSampleMs that is not a number samples nothing", async () => {
+  rec.config.set("resourceSampleMs", "8s");
+  lastCtx = mkCtx();
+  ext.activate(lastCtx);
+  await rec.commands.get("claudeSessionMonitor.refresh")!();
+  await rec.commands.get("claudeSessionMonitor.refresh")!();
+  expect(rec.execFiles.filter(([file, args]) => file === "ps" && args.includes("pid=,ppid=,pcpu=,rss="))).toEqual([]);
 });
 
 describe("the token scan", () => {
@@ -2958,6 +3017,25 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     await vi.advanceTimersByTimeAsync(30_000);
     expect(typedInto).toHaveLength(1);
     expect(e.calls.filter((c) => c.startsWith("workbench.action.openEditorAtIndex"))).toHaveLength(1);
+  });
+
+  it("closing the window stops a running sweep: the next session gets nothing", async () => {
+    vi.useFakeTimers();
+    rec.config.set("resumeStaggerSeconds", 5);
+    seedSession("notes", NOTES);
+    seedSession("auth", AUTH);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const e = fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]);
+    recordMessages();
+    const typedInto = recordTyping(e);
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(typedInto).toHaveLength(1);
+    disposeCtx(lastCtx);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(typedInto).toHaveLength(1);
   });
 
   it("turning autoResumeAfterReset off stops the running auto-resume sweep", async () => {

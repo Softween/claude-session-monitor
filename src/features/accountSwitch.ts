@@ -23,6 +23,7 @@ type RemoteAccounts = ReturnType<RemoteFeatureDeps["accounts"]>;
 
 export interface AccountSwitcherDeps extends SharedAccounts {
   vault: Pick<LoginVault, "readVaultOauth" | "readOwnLogin" | "askProfile">;
+  syncActive(): Promise<unknown>; // reads again which login is active
   pollUsage(): Promise<void>; // the new login's usage, now
   use(email: string): string | null; // switch through claude-switch; why not when it did not start
   mayWrite(): boolean; // false in observer mode, which tells the user why
@@ -146,6 +147,7 @@ export function accountSwitcher(kernel: Kernel, deps: AccountSwitcherDeps): Acco
       vscode.window.showInformationMessage(
         `${auto ? "Auto-rotate: s" : "S"}witched Claude Code to ${r.email}. New sessions use it; running sessions switch at their next token refresh.`,
       );
+      await deps.syncActive(); // the poll puts back the login this window follows: first it has to follow the new one
       await deps.pollUsage();
     } catch (e) {
       log("switch failed: " + String(e));

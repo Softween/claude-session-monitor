@@ -107,7 +107,7 @@ function build() {
   const redraws = vi.fn(); // each finished poll asks for one
   const changed = () => void redraws();
   const vault = loginVault(kernel, { ...shared, usageHeaders: (token) => usageRequest(token).headers });
-  const switcher = accountSwitcher(kernel, { ...shared, vault, pollUsage: () => usage.pollUsage(true), use: () => null, mayWrite: () => on.writes, changed });
+  const switcher = accountSwitcher(kernel, { ...shared, vault, syncActive: () => active.syncActive(true), pollUsage: () => usage.pollUsage(true), use: () => null, mayWrite: () => on.writes, changed });
   const active = activeAccountFeature(kernel, { ...shared, changed });
   const capture = captureFeature(kernel, { ...shared, vault, switching: () => on.switching || switcher.switching() });
   const usage = usageFeature(kernel, { ...shared, vault, usageRequest, storeResets: () => {}, loginSeen: capture.seen, polled: (gauges) => (polled.push(gauges[0].pct), switcher.maybeAutoRotate()), changed });
@@ -584,11 +584,12 @@ describe("account switches", () => {
     expect(registry()).toMatchObject({ activeId: B, accounts: [{}, {}] });
   });
 
-  it("a remote switch without claude-switch does it here", async () => {
+  it("a remote switch without claude-switch does it here and says so, in a window that followed the old login until then", async () => {
     const w = build();
     w.owner.set("a1", A);
     await w.keep(B, "b1");
     w.used.set("b1", 20);
+    await w.active.syncActive();
     expect(await w.switcher.remoteSwitch(EMAIL[B])).toMatchObject({ ok: true });
     expect(registry().activeId).toBe(B);
   });

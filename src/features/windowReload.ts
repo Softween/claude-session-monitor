@@ -2,12 +2,13 @@
 import * as vscode from "vscode";
 import { activateCrashReload } from "../crashReload";
 import { activateDailyReload, inFlight } from "../dailyReload";
-import { isClaudePanelTab } from "../kernel/editorTabs";
+import { isClaudePanelTab, loadedClaudeTabs } from "../kernel/editorTabs";
 import type { Feature, Kernel } from "../kernel/features";
 import type { SessionView } from "../providers/types";
 import { tabMemoryProbe } from "../tabMemory";
 import { groupOf } from "../view";
 import { ownSessions, type nodeProbes } from "../wakeTabs";
+import { coverClaudeTabs, uncoverLater } from "./reloadCover";
 
 export interface WindowReloadDeps {
   rows(): SessionView[]; // this Mac's sessions
@@ -24,17 +25,25 @@ export function windowReloads(kernel: Kernel, deps: WindowReloadDeps): Feature<u
     return { live, own: parents ? new Set(ownSessions(live, parents, process.pid)) : undefined };
   };
   // Reload the window at a calm moment once it has been open dailyReloadAfterHours or the Claude Code tabs hold dailyReloadMemoryGB.
-  const startDailyReload = () => void activateDailyReload(kernel.ctx, {
-    log: kernel.log,
-    idleMs: deps.probes.idleMs,
-    // This window's sessions with work in flight (inFlight); every session when ownership cannot be read.
-    working: async () => {
-      const { live, own } = await tabSessions();
-      return inFlight(live, deps.rows().filter((v) => groupOf(v) === "working").map((v) => v.sessionId), own);
-    },
-    busy: deps.busy,
-    tabMemory: tabMemoryProbe(kernel.ctx, kernel.host.win, async () => (await tabSessions()).own?.size),
-  });
+  const startDailyReload = () => {
+    const loaded = loadedClaudeTabs(kernel.ctx.subscriptions);
+    uncoverLater(kernel.ctx, kernel.log); // this window may be the reloaded one
+    activateDailyReload(kernel.ctx, {
+      log: kernel.log,
+      idleMs: deps.probes.idleMs,
+      // This window's sessions with work in flight (inFlight); every session when ownership cannot be read.
+      working: async () => {
+        const { live, own } = await tabSessions();
+        return inFlight(live, deps.rows().filter((v) => groupOf(v) === "working").map((v) => v.sessionId), own);
+      },
+      busy: deps.busy,
+      tabMemory: tabMemoryProbe(kernel.ctx, kernel.host.win, async () => loaded()),
+      beforeReload: async (turkish) => {
+        uncoverLater(kernel.ctx, kernel.log); // for a reload that does not happen
+        await coverClaudeTabs(kernel.ctx, turkish);
+      },
+    });
+  };
   // Reload the window when the renderer that draws its Claude Code tabs crashed and left them grey.
   const startCrashReload = () => void activateCrashReload(kernel.ctx, {
     log: kernel.log,

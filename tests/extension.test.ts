@@ -154,6 +154,7 @@ vi.mock("vscode", () => {
       public color?: any,
     ) {}
   }
+  class TabInputText {}
   class TabInputWebview {
     constructor(public viewType: string) {}
   }
@@ -165,6 +166,7 @@ vi.mock("vscode", () => {
     TreeItem,
     ThemeIcon,
     ThemeColor,
+    TabInputText,
     TabInputWebview,
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     StatusBarAlignment: { Left: 1, Right: 2 },
@@ -234,7 +236,7 @@ vi.mock("vscode", () => {
         return { dispose() {} };
       },
       showTextDocument: () => Promise.resolve(undefined),
-      tabGroups: { all: [], activeTabGroup: { activeTab: undefined }, onDidChangeTabs: () => ({ dispose() {} }) },
+      tabGroups: { all: [], activeTabGroup: { activeTab: undefined }, onDidChangeTabs: () => ({ dispose() {} }), onDidChangeTabGroups: () => ({ dispose() {} }) },
       state: { focused: true },
       activeTextEditor: undefined as unknown,
       onDidChangeWindowState: (listener: () => void) => {

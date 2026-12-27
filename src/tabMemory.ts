@@ -2,17 +2,17 @@
  * tabMemory.ts - how much memory the Claude Code tabs hold and which window
  * should give its share back first, for the calm reload (dailyReload.ts).
  *
- * One renderer process draws the Claude Code tabs of all windows, remote ones
- * included (crashReload.ts): the largest renderer VS Code's main process has
- * (9.1 GB on 2026-12-25, the next one 0.8 GB). It runs on the computer that
+ * The tabs of a window share one renderer process, and windows whose first Claude
+ * Code tab loaded while that process was still small share it too, remote ones
+ * included; a window that comes later gets its own. The value is the largest
+ * renderer VS Code's main process has (9.1 GB on 2026-12-25, the next one 0.8 GB). It runs on the computer that
  * shows the windows, so only a local window can measure it. Once a minute each
  * window writes a note to a folder on that computer: how many loaded Claude
  * Code tabs it holds, how long it is up and, in a local window, the footprint.
  * A remote window reads and writes there through VS Code (vscode-local:) and
  * takes the value from the notes, never from the computer it runs on.
  *
- * VS Code does not tell which tabs are loaded, so tabs with a running session
- * stand for them: after a reload a tab loads, and starts its session, when shown.
+ * Which tabs are loaded: loadedClaudeTabs (kernel/editorTabs.ts).
  */
 import * as path from "path";
 import * as vscode from "vscode";
@@ -29,7 +29,7 @@ const GB_PER: Readonly<Record<string, number>> = { B: 1 / 1024 ** 3, K: 1 / 1024
 
 export interface TabMemory {
   gb?: number; // footprint of the process that draws the Claude Code tabs; undefined: unreadable
-  loaded?: number; // this window's Claude Code tabs with a running session; undefined: unreadable
+  loaded?: number; // this window's Claude Code tabs with a loaded page; undefined: unreadable
   first: boolean; // no other window should reload for memory before this one
 }
 

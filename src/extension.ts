@@ -65,7 +65,7 @@ import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitFo
 import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "./accountSwitch";
 import { activateRestartGuard } from "./restartGuard";
 import { activateDailyReload, inFlight } from "./dailyReload";
-import { coverClaudeTabs, uncoverLater } from "./features/reloadCover";
+import { coverClaudeTabs, uncover, uncoverLater } from "./features/reloadCover";
 import { isClaudePanelTab, loadedClaudeTabs } from "./kernel/editorTabs";
 import { tabMemoryProbe } from "./tabMemory";
 import { activateCrashReload } from "./crashReload";
@@ -5249,19 +5249,17 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const loaded = loadedClaudeTabs(ctx.subscriptions);
     uncoverLater(ctx, log); // this window may be the reloaded one
     return activateDailyReload(ctx, {
-    log,
-    idleMs: probes.idleMs,
-    // This window's sessions with work in flight (inFlight); every session when ownership cannot be read.
-    working: async () => {
-      const { live, own } = await tabSessions();
-      return inFlight(live, lastAllViews.filter((v) => groupOf(v) === "working").map((v) => v.sessionId), own);
-    },
-    busy: () => tabWaker?.isBusy() === true || resumeActive,
-    tabMemory: tabMemoryProbe(ctx, win, async () => loaded()),
-    beforeReload: async (turkish) => {
-      uncoverLater(ctx, log); // for a reload that does not happen
-      await coverClaudeTabs(ctx, turkish);
-    },
+      log,
+      idleMs: probes.idleMs,
+      // This window's sessions with work in flight (inFlight); every session when ownership cannot be read.
+      working: async () => {
+        const { live, own } = await tabSessions();
+        return inFlight(live, lastAllViews.filter((v) => groupOf(v) === "working").map((v) => v.sessionId), own);
+      },
+      busy: () => tabWaker?.isBusy() === true || resumeActive,
+      tabMemory: tabMemoryProbe(ctx, win, async () => loaded()),
+      cover: (turkish) => coverClaudeTabs(ctx, turkish),
+      uncover: () => void uncover(log),
     });
   });
   // Reload the window when the renderer that draws its Claude Code tabs crashed and left them grey (crashReload.ts).

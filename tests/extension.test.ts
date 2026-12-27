@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterAll, afterEach } from "vites
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
-import { TabInputWebview, env as vscodeEnv, window as vscodeWindow, workspace as vscodeWorkspace } from "vscode";
+import { TabInputText, TabInputWebview, env as vscodeEnv, window as vscodeWindow, workspace as vscodeWorkspace } from "vscode";
 
 // Isolate the extension from the real home: core derives its dirs from os.homedir().
 const HOME = "/tmp/csm-ext-test";
@@ -21,6 +21,7 @@ const rec = vi.hoisted(() => ({
   terminals: [] as any[],
   closeListeners: [] as Array<(terminal: any) => void>,
   bridgeDeps: null as any, // the remote bridge's deps, captured by the pass-through mock below
+  reloadDeps: null as any, // the daily reload's, the same way
   execFileImpl: null as null | ((args: any[]) => boolean), // returns true when it handled the call
   spawnImpl: null as null | ((args: any[]) => any), // returns the child when it handled the call
   statusMessages: [] as string[],
@@ -151,7 +152,9 @@ vi.mock("vscode", () => {
       public color?: any,
     ) {}
   }
-  class TabInputText {}
+  class TabInputText {
+    constructor(public uri: { path: string }) {}
+  }
   class TabInputWebview {
     constructor(public viewType: string) {}
   }
@@ -168,7 +171,11 @@ vi.mock("vscode", () => {
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     StatusBarAlignment: { Left: 1, Right: 2 },
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
-    Uri: { file: (p: string) => ({ fsPath: p, toString: () => p }) },
+    Uri: {
+      file: (p: string) => ({ fsPath: p, toString: () => p }),
+      joinPath: (base: { path: string }, name: string) => ({ path: `${base.path}/${name}` }),
+      from: (parts: unknown) => parts,
+    },
     window: {
       createTreeView: (id: string) => {
         const tv: any = { id, badge: undefined, message: undefined, dispose() {} };
@@ -249,6 +256,8 @@ vi.mock("vscode", () => {
       }),
       workspaceFolders: undefined,
       openTextDocument: () => Promise.resolve({}),
+      textDocuments: [],
+      fs: { readDirectory: async () => [], readFile: async () => new Uint8Array(), writeFile: async () => undefined },
       onDidChangeConfiguration: (listener: any) => {
         rec.configListeners.push(listener);
         return {
@@ -305,6 +314,11 @@ vi.mock("../src/remoteBridge", async (orig) => {
   };
 });
 
+vi.mock("../src/dailyReload", async (orig) => {
+  const real = await orig<typeof import("../src/dailyReload")>();
+  return { ...real, activateDailyReload: (ctx: any, deps: any) => ((rec.reloadDeps = deps), real.activateDailyReload(ctx, deps)) };
+});
+
 (globalThis as any).fetch = vi.fn(() => Promise.reject(new Error("mocked")));
 
 import * as ext from "../src/extension";
@@ -335,6 +349,7 @@ function mkCtx(state = new Map<string, unknown>()): any {
   return {
     subscriptions: [],
     state,
+    globalStorageUri: { path: "/storage" },
     globalState: {
       get: (k: string, def?: unknown) => (state.has(k) ? state.get(k) : def),
       update: (k: string, v: unknown) => {
@@ -3783,6 +3798,37 @@ describe("sessions of a second Mac (macpair)", () => {
         groups.all = saved;
       }
     });
+  });
+
+  it("the calm reload is wired up: a text tab left by it goes, a new one stands in front of a Claude Code tab, and shown tabs count", async () => {
+    vi.useFakeTimers();
+    const groups = vscodeWindow.tabGroups as any;
+    const saved = { all: groups.all, close: groups.close, show: vscodeWindow.showTextDocument };
+    const claude = { label: "Claude Code", isActive: true, input: new TabInputWebview("mainThreadWebview-claudeVSCodePanel") };
+    const left = { label: "x", isActive: true, input: new (TabInputText as any)({ path: "/s/claude-tabs-return-shortly.txt" }) };
+    const closed: unknown[] = [];
+    const shown: unknown[] = [];
+    try {
+      groups.all = [{ viewColumn: 1, tabs: [claude], activeTab: claude }, { viewColumn: 2, tabs: [left], activeTab: left }];
+      groups.close = async (tabs: unknown[]) => (closed.push(...tabs), true);
+      (vscodeWindow as any).showTextDocument = async (_doc: unknown, opt: { viewColumn: number }) => void shown.push(opt.viewColumn);
+      lastCtx = mkCtx();
+      ext.activate(lastCtx);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(closed).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(closed).toEqual([left]);
+      await rec.reloadDeps.cover(true);
+      expect(shown).toEqual([1]);
+      rec.reloadDeps.uncover();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closed).toEqual([left, left]);
+      expect((await rec.reloadDeps.tabMemory()).loaded).toBe(1);
+    } finally {
+      Object.assign(groups, { all: saved.all, close: saved.close });
+      (vscodeWindow as any).showTextDocument = saved.show;
+      vi.useRealTimers();
+    }
   });
 
   it("names the account each session runs on: the recorded one, not the active login", async () => {

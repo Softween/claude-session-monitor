@@ -36,7 +36,7 @@ const HOUR_MS = 3_600_000;
 const FIRST_VALUE_MS = 5 * 60_000; // up this long, the memory a reload left behind is logged once
 const TURN_MS = 30 * 60_000; // how long a window with more tabs goes first: it may never be calm (one was due for 5 h before the crash of 2026-12-25)
 const MEMORY_READ_MS = 15_000; // longest wait for the memory: the hours rule goes on without it, and a later answer counts at the next check
-const COVER_WAIT_MS = 10_000; // longest wait for what comes before the reload
+const COVER_WAIT_MS = 60_000; // longest wait for the text tab: each step took up to 16 s in a hidden remote window
 // 7 GB is 73 % of the 9.6 GB at which the process that draws the tabs died (2026-12-25).
 const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 7, turkish: false };
 const NOTICE_GB = 8.5; // 89 % of it: the user is told, in case no calm moment comes
@@ -175,11 +175,12 @@ export interface DailyReloadDeps {
   working(): Promise<number>; // this window's sessions in the panel's working group
   busy(): boolean; // a tab wake or a resume sweep runs
   tabMemory(): Promise<TabMemory>; // tabMemory.ts
-  beforeReload(turkish: boolean): Promise<void>; // features/reloadCover.ts
+  cover(turkish: boolean): Promise<void>; // a text tab in front of the Claude Code tabs (features/reloadCover.ts)
+  uncover(): void; // it goes again: the window does not reload
 }
 
 /** DailyReloadDeps plus the editor and the clocks; activateDailyReload fills them in. */
-export interface ReloaderDeps extends Omit<DailyReloadDeps, "beforeReload"> {
+export interface ReloaderDeps extends DailyReloadDeps {
   settings(): ReloadSettings;
   uptimeMs(): number;
   now(): number;
@@ -296,8 +297,10 @@ export class DailyReloader {
     );
     await new Promise<void>((resolve) => (this.countdownTimer = setTimeout(resolve, COUNTDOWN_MS)));
     if (this.disposed) return;
-    const again = await this.check();
-    if (again.action !== "reload" || this.disposed) return;
+    if ((await this.check()).action !== "reload" || this.disposed) return;
+    await this.cover();
+    const again = await this.check(); // the text tab may have taken a while
+    if (again.action !== "reload" || this.disposed) return this.deps.uncover();
     await this.reload(again.detail);
   }
 
@@ -326,6 +329,8 @@ export class DailyReloader {
       void Promise.resolve(this.deps.warn(this.texts().waiting(working))).catch(() => undefined);
     }
     if (working > 0 || this.deps.busy() || this.disposed) return;
+    await this.cover();
+    if ((await this.deps.working()) > 0 || this.deps.busy() || this.disposed) return this.deps.uncover(); // the next check tries again
     this.asked = false;
     await this.reload(`asked for, ${working} working`);
   }
@@ -334,11 +339,22 @@ export class DailyReloader {
     return TEXTS[this.deps.settings().turkish ? "tr" : "en"];
   }
 
+  /** The text tab in front of the Claude Code tabs; without it the window reloads all the same, only its memory may stay. */
+  private async cover(): Promise<void> {
+    const put = async (): Promise<string | undefined> => void (await this.deps.cover(this.deps.settings().turkish));
+    const missing = await withTimeout(put, COVER_WAIT_MS, `not there after ${COVER_WAIT_MS / 1000} s`).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+    if (missing) this.deps.log(`daily reload: no text tab in front, the memory may stay (${missing})`);
+  }
+
   private async reload(why: string): Promise<void> {
     this.deps.log(`daily reload: reloading window (${why})`);
-    await this.deps.reload();
-    // Still here: the reload did not happen (a dialog was cancelled, say). The next try is an hour away, not a minute.
-    this.snoozedUntil = this.deps.now() + SNOOZE_MS;
+    try {
+      await this.deps.reload();
+    } finally {
+      // Still here: the reload did not happen (a dialog was cancelled, say). The next try is an hour away, not a minute.
+      this.snoozedUntil = this.deps.now() + SNOOZE_MS;
+      this.countdownTimer = setTimeout(() => this.deps.uncover(), COUNTDOWN_MS); // not at once: the window may be on its way out
+    }
   }
 }
 
@@ -360,20 +376,16 @@ export function readReloadSettings(get: (key: string) => unknown): ReloadSetting
 
 /** Starts the minute check; it stops with the extension. */
 export function activateDailyReload(ctx: vscode.ExtensionContext, deps: DailyReloadDeps): DailyReloader {
-  const settings = (): ReloadSettings => {
-    const c = vscode.workspace.getConfiguration("claudeSessionMonitor");
-    return readReloadSettings((key) => c.get<unknown>(key));
-  };
   const reloader = new DailyReloader({
     ...deps,
-    settings,
+    settings: () => {
+      const c = vscode.workspace.getConfiguration("claudeSessionMonitor");
+      return readReloadSettings((key) => c.get<unknown>(key));
+    },
     uptimeMs: () => process.uptime() * 1000,
     now: () => Date.now(),
     warn: (text, ...buttons) => vscode.window.showWarningMessage(text, ...buttons),
-    reload: async () => {
-      await withTimeout(() => deps.beforeReload(settings().turkish), COVER_WAIT_MS, undefined).catch((e: unknown) => deps.log(`daily reload: no text tab in front: ${e instanceof Error ? e.message : String(e)}`));
-      await vscode.commands.executeCommand(RELOAD_COMMAND);
-    },
+    reload: () => vscode.commands.executeCommand(RELOAD_COMMAND),
   });
   reloader.start();
   ctx.subscriptions.push(reloader);

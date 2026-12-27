@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const env = vi.hoisted(() => ({ groups: [] as any[], written: [] as [string, string][], closeFails: false }));
+const env = vi.hoisted(() => ({ groups: [] as any[], written: [] as [string, string][], close: undefined as undefined | (() => boolean), settings: {} as Record<string, unknown>, docs: [] as any[], broken: 0 }));
 
 vi.mock("vscode", () => {
   class TabInputText { constructor(readonly uri: { path: string }) {} }
@@ -15,17 +15,20 @@ vi.mock("vscode", () => {
     workspace: {
       fs: { writeFile: async (uri: { path: string }, data: Uint8Array) => void env.written.push([uri.path, new TextDecoder().decode(data)]) },
       openTextDocument: async (uri: { path: string }) => ({ uri }),
+      get textDocuments() { return env.docs; },
+      getConfiguration: () => ({ get: (key: string) => env.settings[key] }),
     },
     window: {
       tabGroups: {
         get all() { return env.groups; },
         close: async (tabs: any[]) => {
-          if (env.closeFails) throw new Error("no");
+          if (env.close) return env.close();
           tabs.forEach(drop);
           return true;
         },
       },
       showTextDocument: async (doc: { uri: { path: string } }, opt: { viewColumn: number; preview: boolean; preserveFocus: boolean }) => {
+        if (opt.viewColumn === env.broken) throw new Error("locked");
         expect(opt).toMatchObject({ preview: false, preserveFocus: true }); // a preview tab would replace the user's own
         const g = env.groups.find((x) => x.viewColumn === opt.viewColumn);
         g.tabs.push((g.activeTab = { label: "cover", input: new TabInputText(doc.uri) }));
@@ -35,7 +38,7 @@ vi.mock("vscode", () => {
 });
 
 import * as vscode from "vscode";
-import { COVER_MS, coverClaudeTabs, uncoverLater } from "../src/features/reloadCover";
+import { COVER_MS, coverClaudeTabs, uncover, uncoverLater } from "../src/features/reloadCover";
 
 const claude = (label: string): any => ({ label, input: new (vscode.TabInputWebview as any)("mainThreadWebview-claudeVSCodePanel") });
 const file = (path: string): any => ({ label: path, input: new (vscode.TabInputText as any)({ path }) });
@@ -48,7 +51,10 @@ describe("reload cover", () => {
     vi.useFakeTimers();
     env.groups = [];
     env.written = [];
-    env.closeFails = false;
+    env.close = undefined;
+    env.settings = {};
+    env.docs = [];
+    env.broken = 0;
   });
   afterEach(() => vi.useRealTimers());
 
@@ -100,13 +106,50 @@ describe("reload cover", () => {
     expect(front()).toEqual(["cover"]);
   });
 
-  it("a tab that cannot be closed is only logged", async () => {
+  it.each([
+    ["throws", () => { throw new Error("no"); }, "no"],
+    ["is refused", () => false, "refused"],
+  ])("a close that %s is only logged", async (_name, close, why) => {
     env.groups = [group(1, claude("a"))];
     await coverClaudeTabs(ctx(), false);
-    env.closeFails = true;
+    env.close = close;
     const logs: string[] = [];
-    uncoverLater(ctx(), (m) => logs.push(m));
-    await vi.advanceTimersByTimeAsync(COVER_MS);
-    expect(logs).toEqual(["daily reload: the text tab could not be closed: no"]);
+    await uncover((m) => logs.push(m));
+    expect(logs).toEqual([`daily reload: the text tab could not be closed: ${why}`]);
+  });
+
+  it("text the user wrote into it is never closed or overwritten", async () => {
+    env.groups = [group(1, claude("a")), group(2, claude("b"))];
+    await coverClaudeTabs(ctx(), true);
+    const doc = { uri: { path: env.written[0][0] }, getText: () => env.written[0][1] };
+    env.docs = [{ uri: { path: "/other.txt" }, getText: () => "mine" }, doc];
+    const logs: string[] = [];
+    doc.getText = () => "fix the login page";
+    await uncover((m) => logs.push(m));
+    expect(front()).toEqual(["cover", "cover"]);
+    expect(logs).toEqual(["daily reload: the text tab stays open, the user wrote into it"]);
+    env.groups = [group(1, claude("a"))];
+    await expect(coverClaudeTabs(ctx(), true)).rejects.toThrow("text of the user");
+    expect(env.written).toHaveLength(1);
+    doc.getText = () => env.written[0][1];
+    await coverClaudeTabs(ctx(), true);
+    expect(front()).toEqual(["cover"]);
+  });
+
+  it.each([
+    ["limit.enabled", true], // VS Code would close one of the user's tabs for it
+    ["focusRecentEditorAfterClose", false], // and here show a neighbour in place of the tab that was in front
+  ])("stays away with workbench.editor.%s %s", async (key, value) => {
+    env.settings[key] = value;
+    env.groups = [group(1, claude("a"))];
+    await expect(coverClaudeTabs(ctx(), false)).rejects.toThrow(`workbench.editor.${key}`);
+    expect(front()).toEqual(["a"]);
+  });
+
+  it("a group that cannot show it does not keep the others without it", async () => {
+    env.groups = [group(1, claude("a")), group(2, claude("b"))];
+    env.broken = 1;
+    await expect(coverClaudeTabs(ctx(), false)).rejects.toThrow("locked");
+    expect(front()).toEqual(["a", "cover"]);
   });
 });

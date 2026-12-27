@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.63.5
+- **Codex takes far less of the processor.** Each window asked Codex every 5 seconds whether its hooks are still trusted, and Codex read all its hooks and plugins again each time: about 2 seconds of processor time per question, in every window. It is now asked every 5 minutes, and at once when you press refresh.
+
 ## 2.63.4
 - **Lighter on the Mac.** Each window read the whole process table every 3 seconds; now every 8 (`resourceSampleMs`). System tools are called by full path, so a call no longer starts a failed process for every folder on PATH, and the branch and change count sent to the phone is read every 2 minutes instead of every 30 seconds.
 

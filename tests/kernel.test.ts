@@ -1,3 +1,4 @@
+import * as fs from "fs";
 import { describe, expect, it } from "vitest";
 import { featureStatuses } from "../src/health";
 import { FeatureRegistry } from "../src/kernel/features";
@@ -61,6 +62,16 @@ describe("FeatureRegistry", () => {
     expect(refreshed).toBe(true);
     await Promise.resolve();
     expect([...stages.lastFailures().keys()]).toEqual(["remote bridge start", "remote bridge", "remote bridge dispose"]);
+  });
+});
+
+describe("module state", () => {
+  it("lives in instances: extension.ts, the kernel, the features and the remote snapshot keep none at module level", () => {
+    const files = ["src/extension.ts", "src/remote.ts", ...["src/kernel", "src/features"].flatMap((dir) => fs.readdirSync(dir).map((name) => `${dir}/${name}`))];
+    const state = files.flatMap((file) =>
+      fs.readFileSync(file, "utf8").split("\n").filter((line) => /^(export )?(let |var |const .* = new )/.test(line)).map((line) => `${file}: ${line}`),
+    );
+    expect(state).toEqual([]);
   });
 });
 

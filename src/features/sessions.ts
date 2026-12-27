@@ -1,0 +1,179 @@
+/**
+ * The session list: this Mac's Claude sessions and those of Codex, without the dismissed ones,
+ * each with its project and account, then the other Macs' beside them. Everything that acts
+ * on a session reads `rows()`, which holds this Mac's sessions as this window lists them.
+ */
+import * as path from "path";
+import * as vscode from "vscode";
+import { markFollowed, parseWatch, type WatchEntry } from "../closingBuckets";
+import { continuityDir, readText } from "../continuity";
+import { DEFAULT_ENTRYPOINTS, type RecentTranscript } from "../core";
+import type { Dismissals } from "../dismissals";
+import type { AccountState } from "../kernel/accountState";
+import { isClaudePanelTab } from "../kernel/editorTabs";
+import type { Kernel } from "../kernel/features";
+import type { Cycle } from "../kernel/scheduler";
+import type { SessionTerminals } from "../kernel/sessionTerminals";
+import { MachineLink, type Peers } from "../machines";
+import { projectOf, readProjectRules } from "../projects";
+import { CockpitStateReader, cockpitStateFile, mergeCockpitSessions } from "../providers/cockpit";
+import { mergeProviderSessions } from "../providers/registry";
+import type { SessionView } from "../providers/types";
+import type { StageGuard } from "../safeStage";
+import { SessionAccounts } from "../sessionAccounts";
+import { SessionCollector } from "../sessionCollector";
+import { SUMMARY_EVERY_SEC, SessionDrops, liveKeys, sessionSummary } from "../sessionLog";
+import { labelsMatchStrict } from "../view";
+import type { CodexFeature } from "./codex";
+
+export interface SessionListDeps {
+  stages: StageGuard;
+  accounts: AccountState;
+  codex: Pick<CodexFeature, "snapshot" | "sessionAccounts">;
+  terminals: SessionTerminals;
+  dismissals: Dismissals;
+  recent(): RecentTranscript[];
+  workspaceOnly(): boolean;
+  openElsewhere(): ReadonlySet<string>; // ended sessions another window lists as open because it has their tab
+  openTabsChanged(): void; // the health file should list openTabs() now
+}
+
+/** What one refresh found. */
+export interface FoundSessions {
+  now: number;
+  allViews: SessionView[]; // this Mac's sessions, as this window lists them
+  shared: SessionView[]; // the same for every window: what leaves this computer
+  shown: SessionView[]; // allViews and the other Macs', for the Sessions view alone
+  peer: Peers | null; // the other Macs
+  watch: ReadonlyMap<string, WatchEntry> | null; // continuity's status.json watch map, while the channel is on
+  projectRules: ReturnType<typeof readProjectRules>;
+}
+
+export interface SessionList {
+  collect(cycle: Cycle): Promise<FoundSessions | undefined>; // undefined: the window closed meanwhile
+  rows(): SessionView[];
+  openTabs(): string[]; // ended sessions this window lists as open because it has their tab: the other windows read them in its health file
+  forget(): void; // the next refresh reads every session anew
+}
+
+export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList {
+  const { allowed, log } = kernel;
+  const { claudeEnabled, codexEnabled, enabledProviders } = kernel.config;
+  const { configuration: cfg, workspaceCwd } = kernel.host;
+  const collector = new SessionCollector();
+  const cockpitState = new CockpitStateReader({ file: cockpitStateFile(), log: (line) => log(line, "cockpit") }); // inert without its file
+  const machineLink = new MachineLink();
+  const sessionAccounts = new SessionAccounts();
+  const sessionDrops = new SessionDrops(); // one log line when 5+ live sessions are gone within 60 s
+  let rows: SessionView[] = [];
+  let openTabs: string[] = [];
+  let lastSessLog = 0;
+
+  /** This Mac's Claude sessions; undefined when collecting them failed. */
+  async function collectClaude({ now, clock }: Cycle, wsOnly: boolean): Promise<SessionView[] | undefined> {
+    const c = cfg();
+    try {
+      const tabLabels = vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab).map((t) => t.label));
+      const tabsHere: string[] = [];
+      const cockpit = await clock.wait(cockpitState.read()); // the sessions the Cockpit panel holds (providers/cockpit.ts)
+      const collected = await collector.collect({
+        now,
+        extraTranscripts: deps.recent(),
+        allowedEntrypoints: DEFAULT_ENTRYPOINTS,
+        maxAgeSec: c.get<number>("recentScanMaxAgeHours", 6) * 3600,
+        hideEndedOlderThanSec: c.get<number>("hideEndedAfterMinutes", 30) * 60,
+        workspaceCwd: wsOnly ? workspaceCwd() : undefined,
+        showEnded: c.get<boolean>("showEnded", false),
+        closingMarkers: c.get<boolean>("closingStatusMarkers", false),
+        resumePids: deps.terminals.resumed.livePids(),
+        hasOpenTab: (labels, sid) => {
+          const open = labels.some((title) => tabLabels.some((label) => labelsMatchStrict(label, title)));
+          if (open) tabsHere.push(sid);
+          return open;
+        },
+        openElsewhere: deps.openElsewhere(),
+        hostedSessions: new Set(cockpit.sessions.map((s) => s.sessionId)),
+        onError: (sid, e) => deps.stages.fail(`collect ${sid}`, e),
+      }, clock);
+      const claudeViews = mergeCockpitSessions(collected, cockpit, { now, workspaceCwd: wsOnly ? workspaceCwd() : undefined });
+      if (tabsHere.sort().join() !== openTabs.join()) {
+        openTabs = tabsHere;
+        deps.openTabsChanged();
+      }
+      return claudeViews;
+    } catch (e) {
+      deps.stages.fail("collect", e);
+      return undefined;
+    }
+  }
+
+  /** A failed collect or another provider or workspace filter starts the drop watch over (sessionLog.ts). */
+  function noteDrops(views: SessionView[], collected: boolean, wsOnly: boolean): void {
+    const listScope = collected ? JSON.stringify([enabledProviders(), wsOnly && workspaceCwd()]) : "collect failed";
+    const dropped = deps.stages.safe("session drops", () => sessionDrops.observe(liveKeys(views.filter((v) => v.here === undefined)), listScope, Date.now()));
+    if (dropped) log(dropped);
+  }
+
+  /** `views` with the account each runs on. */
+  async function withAccounts(views: SessionView[], { clock, disposed }: Cycle): Promise<SessionView[]> {
+    if (claudeEnabled()) {
+      const recorded = await clock.wait(sessionAccounts.read(views.filter((v) => v.provider === "claude").map((v) => v.sessionId), Date.now()));
+      if (disposed()) return views;
+      const emails = new Map(deps.accounts.file.accounts.map((a) => [a.id, a.email] as const));
+      views = views.map((v) => (v.provider === "claude" ? { ...v, account: emails.get(recorded.get(v.sessionId) ?? v.ownerId ?? "") } : v));
+    }
+    if (codexEnabled()) {
+      const known = await clock.wait(deps.codex.sessionAccounts(views, Date.now()));
+      if (disposed()) return views;
+      views = views.map((v) => (v.provider === "codex" ? { ...v, account: known.get(v.sessionId) } : v));
+    }
+    return views;
+  }
+
+  /** The other Macs' sessions beside `allViews`; hands this Mac's to them. */
+  function withPeers({ allViews, shared, peer, projectRules }: Omit<FoundSessions, "shown">): SessionView[] {
+    if (peer && allowed("sharedFiles")) {
+      void machineLink.write(shared, Date.now()).catch((e: unknown) => deps.stages.fail("machine rows", e));
+    }
+    const away = (peer?.views ?? [])
+      .filter((v) => enabledProviders().includes(v.provider))
+      .map((v) => ({ ...v, project: v.project ?? projectOf(projectRules, { cwd: v.cwd, title: v.title }) }));
+    return away.length ? mergeProviderSessions(away, allViews) : allViews; // a session two Macs know (moved over) shows once, where it was active last
+  }
+
+  async function collect(cycle: Cycle): Promise<FoundSessions | undefined> {
+    const { now, clock, disposed } = cycle;
+    const wsOnly = deps.workspaceOnly();
+    const claudeViews = claudeEnabled() ? await collectClaude(cycle, wsOnly) : [];
+    if (disposed()) return undefined;
+    let allViews = mergeProviderSessions(claudeViews ?? [], codexEnabled() ? deps.codex.snapshot().sessions : []);
+    noteDrops(allViews, claudeViews !== undefined, wsOnly);
+    allViews = deps.dismissals.list(allViews);
+    const projectRules = readProjectRules(cfg().get<unknown>("projects", []));
+    if (projectRules.length) {
+      allViews = allViews.map((v) => ({
+        ...v,
+        project: projectOf(projectRules, { cwd: v.cwd, title: v.title, prompt: v.lastPrompt, refs: v.toolRefs }),
+      }));
+    }
+    allViews = await withAccounts(allViews, cycle);
+    if (disposed()) return undefined;
+    const watch = allowed("continuity") && claudeEnabled() && kernel.config.continuity() ? parseWatch(readText(path.join(continuityDir(), "status.json")), now) : null;
+    // What leaves this computer (the other Mac, the phone) is one list that every window writes in turn, so it counts
+    // the tabs of all windows. This window's own list, and everything that acts on a session, keeps to its own tabs.
+    const shared = markFollowed(allViews, watch);
+    allViews = shared.flatMap((v) => (v.here === undefined ? [v] : v.here ? [{ ...v.here, project: v.project, account: v.account }] : []));
+    rows = allViews;
+    const peer = claudeEnabled() && !wsOnly ? await clock.wait(machineLink.read(now)) : null;
+    if (disposed()) return undefined;
+    const found = { now, allViews, shared, peer, watch, projectRules };
+    const shown = withPeers(found);
+    if (now - lastSessLog >= SUMMARY_EVERY_SEC) {
+      lastSessLog = now;
+      log(sessionSummary(allViews, deps.dismissals.size));
+    }
+    return { ...found, shown };
+  }
+
+  return { collect, rows: () => rows, openTabs: () => openTabs, forget: () => collector.forget() };
+}

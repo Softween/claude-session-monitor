@@ -14,6 +14,7 @@ import * as vscode from "vscode";
 import { liveMarkers } from "./answers";
 import { GitInfo } from "./gitInfo";
 import { machineHost, readPinnedHost } from "./machineHost";
+import type { Commands } from "./kernel/router";
 import type { PeerSendResult } from "./peerSend";
 import type { SessionView } from "./providers/types";
 import {
@@ -28,7 +29,7 @@ import {
   nextBackoff,
   pressureLabel,
   readCappedBody,
-  sampleMachine,
+  MachineSampler,
   shouldPush,
   snapshotHash,
   type FleetAutoResume,
@@ -136,6 +137,7 @@ export async function deliverText(o: {
 
 export interface RemoteBridgeDeps {
   log: (msg: string) => void;
+  register: (commands: Commands) => void;
   accounts: () => { accounts: SnapshotAccountInput[]; bestId: string | null };
   /**
    * runs a command; `signal` aborts once the command's 60 s are up, at `deadline` (epoch ms), and it then
@@ -190,6 +192,7 @@ export class RemoteBridge implements vscode.Disposable {
   private lastError = "";
   private lastErrorTs = 0;
   private pressure: string | null = null;
+  private readonly machine = new MachineSampler();
   private lastPressureSample = 0;
   private restartSeq = 0;
   private warnedOrigin = ""; // url whose origin mismatch was already shown once
@@ -282,7 +285,7 @@ export class RemoteBridge implements vscode.Disposable {
         rows,
         accounts,
         bestAccountId: bestId,
-        machine: await sampleMachine(this.pressure, rows.length),
+        machine: await this.machine.sample(this.pressure, rows.length),
         allowedCwds: this.deps.allowedCwds?.(),
         cwdRoots: remoteCwdRoots(),
         now,
@@ -568,9 +571,8 @@ export function remoteAllowedCommands(): readonly string[] {
 /** Register the bridge, its two commands and its lifecycle hooks; returns the bridge for the poll cycle. */
 export function registerRemoteBridge(ctx: vscode.ExtensionContext, deps: RemoteBridgeDeps): RemoteBridge {
   const bridge = new RemoteBridge(ctx, { ...deps, pinnedHost: deps.pinnedHost ?? readPinnedHost, devices: deps.devices ?? createDeviceGate(deps.log), nonces: deps.nonces ?? nodeNonces() });
-  ctx.subscriptions.push(
-    bridge,
-    vscode.commands.registerCommand("claudeSessionMonitor.setRemoteToken", async () => {
+  deps.register({
+    "claudeSessionMonitor.setRemoteToken": async () => {
       const v = await vscode.window.showInputBox({
         title: "Agent Sessions: remote bridge token",
         prompt: "Bearer token for the remote bridge, bound to the origin of the current remote.url. Leave empty to clear it.",
@@ -594,10 +596,13 @@ export function registerRemoteBridge(ctx: vscode.ExtensionContext, deps: RemoteB
         await ctx.secrets.delete(REMOTE_TOKEN_KEY);
         vscode.window.showInformationMessage("Agent Sessions: remote bridge token cleared.");
       }
-    }),
-    vscode.commands.registerCommand("claudeSessionMonitor.remoteStatus", () => {
+    },
+    "claudeSessionMonitor.remoteStatus": () => {
       vscode.window.showInformationMessage(bridge.status());
-    }),
+    },
+  });
+  ctx.subscriptions.push(
+    bridge,
     ctx.secrets.onDidChange((e) => {
       if (e.key === REMOTE_TOKEN_KEY) void bridge.restart();
     }),

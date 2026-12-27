@@ -174,6 +174,7 @@ function activate(dir: string, resolveOnOpen = true, idleMs: () => Promise<numbe
   const ctx: any = { subscriptions: [], globalStorageUri: { fsPath: dir } };
   const state = activateRestartGuard(ctx, {
     log: (m) => calls.push(`log ${m}`),
+    register: (commands) => Object.entries(commands).forEach(([id, run]) => env.commands.set(id, run)),
     focusGroup: async (g) => {
       calls.push(`focus ${g.viewColumn - 1}`); // the group's on-screen slot
     },

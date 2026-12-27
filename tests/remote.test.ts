@@ -20,7 +20,7 @@ import {
   nextBackoff,
   readCappedBody,
   redactSecrets,
-  sampleMachine,
+  MachineSampler,
   shouldPush,
   snapshotHash,
   withTimeout,
@@ -489,25 +489,27 @@ describe("freePctFromMemoryPressure", () => {
   });
 });
 
-describe("sampleMachine", () => {
+describe("MachineSampler", () => {
   it("measures at most once per 15 s and always passes pressure and sessions through", async () => {
     expect(MACHINE_SAMPLE_MS).toBe(15_000);
+    const sampler = new MachineSampler();
     let calls = 0;
     const measure = () => ({ cpuPct: 10, memFreeMb: 1000 + ++calls, memTotalMb: 24576 });
     const t0 = 1_000_000_000_000;
-    expect(await sampleMachine("normal", 1, t0, measure)).toEqual({ cpuPct: 10, memFreeMb: 1001, memTotalMb: 24576, pressure: "normal", sessions: 1 });
-    expect(await sampleMachine("warn", 2, t0 + MACHINE_SAMPLE_MS - 1, measure)).toEqual({ cpuPct: 10, memFreeMb: 1001, memTotalMb: 24576, pressure: "warn", sessions: 2 });
+    expect(await sampler.sample("normal", 1, t0, measure)).toEqual({ cpuPct: 10, memFreeMb: 1001, memTotalMb: 24576, pressure: "normal", sessions: 1 });
+    expect(await sampler.sample("warn", 2, t0 + MACHINE_SAMPLE_MS - 1, measure)).toEqual({ cpuPct: 10, memFreeMb: 1001, memTotalMb: 24576, pressure: "warn", sessions: 2 });
     expect(calls).toBe(1);
-    expect((await sampleMachine(null, 0, t0 + MACHINE_SAMPLE_MS, measure)).memFreeMb).toBe(1002);
+    expect((await sampler.sample(null, 0, t0 + MACHINE_SAMPLE_MS, measure)).memFreeMb).toBe(1002);
     // A clock that moved back takes a new reading instead of trusting one from the future.
-    expect((await sampleMachine(null, 0, t0, measure)).memFreeMb).toBe(1003);
+    expect((await sampler.sample(null, 0, t0, measure)).memFreeMb).toBe(1003);
     expect(calls).toBe(3);
   });
 
   it("awaits an async measurement", async () => {
+    const sampler = new MachineSampler();
     const t0 = 2_000_000_000_000;
     const measure = async () => ({ cpuPct: 20, memFreeMb: 2048, memTotalMb: 8192 });
-    expect(await sampleMachine("normal", 3, t0, measure)).toEqual({ cpuPct: 20, memFreeMb: 2048, memTotalMb: 8192, pressure: "normal", sessions: 3 });
+    expect(await sampler.sample("normal", 3, t0, measure)).toEqual({ cpuPct: 20, memFreeMb: 2048, memTotalMb: 8192, pressure: "normal", sessions: 3 });
   });
 });
 

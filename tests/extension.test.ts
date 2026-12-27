@@ -9,6 +9,7 @@ const HOME = "/tmp/csm-ext-test";
 
 const rec = vi.hoisted(() => ({
   commands: new Map<string, (...a: any[]) => any>(),
+  registered: [] as string[], // every command registration, a second one for the same id too
   config: new Map<string, unknown>(),
   globals: new Map<string, unknown>(), // user (global) setting values, as inspect() reports them (the remote.* settings)
   configListeners: [] as Array<(event: any) => void>,
@@ -21,6 +22,7 @@ const rec = vi.hoisted(() => ({
   terminals: [] as any[],
   closeListeners: [] as Array<(terminal: any) => void>,
   bridgeDeps: null as any, // the remote bridge's deps, captured by the pass-through mock below
+  reloadDeps: null as any, // the daily reload's, the same way
   execFileImpl: null as null | ((args: any[]) => boolean), // returns true when it handled the call
   spawnImpl: null as null | ((args: any[]) => any), // returns the child when it handled the call
   statusMessages: [] as string[],
@@ -266,6 +268,7 @@ vi.mock("vscode", () => {
     commands: {
       registerCommand: (id: string, fn: any) => {
         rec.commands.set(id, fn);
+        rec.registered.push(id);
         return { dispose() {} };
       },
       executeCommand: (id: string, ...args: any[]) => {
@@ -301,6 +304,11 @@ vi.mock("../src/remoteBridge", async (orig) => {
       return real.registerRemoteBridge(ctx, deps);
     },
   };
+});
+
+vi.mock("../src/dailyReload", async (orig) => {
+  const real = await orig<typeof import("../src/dailyReload")>();
+  return { ...real, activateDailyReload: (ctx: any, deps: any) => ((rec.reloadDeps = deps), real.activateDailyReload(ctx, deps)) };
 });
 
 (globalThis as any).fetch = vi.fn(() => Promise.reject(new Error("mocked")));
@@ -399,6 +407,7 @@ afterEach(() => {
   rec.config.clear();
   rec.globals.clear();
   rec.configListeners.length = 0;
+  rec.registered.length = 0;
   rec.executeCalls.length = 0;
   rec.warningMessages.length = 0;
   rec.treeViews.length = 0;
@@ -468,6 +477,18 @@ function stopAtLimit(sid: string, text = "You've hit your 5-hour limit"): void {
   fs.writeFileSync(`${mon}/${sid}.json`, JSON.stringify({ session_id: sid, provider: "claude", state: "idle", ts: now - 35, cwd: "/repo", transcript_path: tx }));
   for (const file of [tx, `${mon}/${sid}.json`]) fs.utimesSync(file, now, now); // the test clock may be another year
 }
+
+describe("commands", () => {
+  it.each([["a normal window", 1], ["an Extension Development Host", 2]])("has one handler for every contributed command in %s", (_where, mode) => {
+    const pkg = JSON.parse(fs.readFileSync(`${process.cwd()}/package.json`, "utf8"));
+    const contributed: string[] = pkg.contributes.commands.map((c: { command: string }) => c.command);
+    lastCtx = mkCtx();
+    lastCtx.extensionMode = mode;
+    ext.activate(lastCtx);
+    // openSession is for keybindings and other extensions: it has no palette entry.
+    expect([...rec.registered].sort()).toEqual([...contributed, "claudeSessionMonitor.openSession"].sort());
+  });
+});
 
 describe("golden panel payloads", () => {
   const now = Date.parse("2026-06-15T12:00:00Z") / 1000;
@@ -957,6 +978,27 @@ describe("extension activate()", () => {
     expect(rec.spawns).toHaveLength(2);
   });
 
+  it("a changed Codex setting polls at once: the same connection for the interval, a new one for the executable", async () => {
+    const clients: unknown[] = [];
+    const poll = vi.spyOn(CodexAppServerClient.prototype, "refresh").mockImplementation(async function (this: unknown) {
+      clients.push(this);
+      return { sessions: [], usage: null, health: { provider: "codex", state: "ready" } };
+    });
+    rec.config.set("enableCodex", true);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    await settleAsync();
+    fireConfigurationChange("claudeSessionMonitor.codexPollSeconds");
+    await settleAsync();
+    rec.config.set("codexExecutable", "/other/codex");
+    fireConfigurationChange("claudeSessionMonitor.codexExecutable");
+    await settleAsync();
+    poll.mockRestore();
+    expect(clients).toHaveLength(3);
+    expect(clients[1]).toBe(clients[0]);
+    expect(clients[2]).not.toBe(clients[1]);
+  });
+
   it("cancels a scheduled auto-resume when Claude is disabled", async () => {
     // The first refresh can yield between transcript reads before we advance the clock.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
@@ -1219,6 +1261,15 @@ describe("a failing refresh stage or feature start does not stop the others", ()
     expect(sessions[2].groups.flatMap((g: any) => g.rows.map((r: any) => r.title))).toContain("prompt 2");
   });
 
+  it("showTokenStats redraws the limits view at once, without a refresh", async () => {
+    vi.useFakeTimers();
+    const { limits } = await activateWithViews();
+    expect(limits.at(-1).showTokenStats).toBe(false);
+    rec.config.set("showTokenStats", true);
+    fireConfigurationChange("claudeSessionMonitor.showTokenStats");
+    expect(limits.at(-1).showTokenStats).toBe(true);
+  });
+
   it("a feature that throws at activation leaves the others registered and the first refresh running", async () => {
     vi.spyOn(TabWaker.prototype, "start").mockImplementation(() => {
       throw new Error("waker start broke");
@@ -1319,6 +1370,35 @@ describe("refreshes wake only for files that matter and start at least 1 s apart
     expect(rec.spawns).toHaveLength(2);
     expect(cont).toHaveBeenCalledTimes(2);
   });
+});
+
+it("a command another extension already took stops the activation before anything runs by itself", async () => {
+  const { commands } = await import("vscode");
+  const register = commands.registerCommand;
+  const taken = vi.spyOn(commands, "registerCommand").mockImplementation((id, run) => {
+    if (id === "claudeSessionMonitor.killProcess") throw new Error("command already exists");
+    return register(id, run);
+  });
+  rec.config.set("wakeDeadTabs", true);
+  const wake = vi.spyOn(TabWaker.prototype, "start");
+  lastCtx = mkCtx();
+  try {
+    expect(() => ext.activate(lastCtx)).toThrow("already exists");
+    expect(rec.bridgeDeps).toBeNull();
+    expect(wake).not.toHaveBeenCalled();
+  } finally {
+    taken.mockRestore();
+    wake.mockRestore();
+  }
+});
+
+it("a resourceSampleMs that is not a number samples nothing", async () => {
+  rec.config.set("resourceSampleMs", "8s");
+  lastCtx = mkCtx();
+  ext.activate(lastCtx);
+  await rec.commands.get("claudeSessionMonitor.refresh")!();
+  await rec.commands.get("claudeSessionMonitor.refresh")!();
+  expect(rec.execFiles.filter(([file, args]) => file === "ps" && args.includes("pid=,ppid=,pcpu=,rss="))).toEqual([]);
 });
 
 describe("the token scan", () => {
@@ -1992,6 +2072,38 @@ describe("active login and Use this account", () => {
   });
 
   // Over SSH the keychain is closed (`security` exits 36): Claude Code and claude-switch keep the login in this file there.
+  it("a poll that shows the active login nearly used up warns, and with autoRotate goes for the account with headroom", async () => {
+    const restore = onMac();
+    seedRegistryOnA();
+    writeLogin(UA, "a@x.com");
+    fs.writeFileSync(`${HOME}/.claude/.credentials.json`, JSON.stringify({ claudeAiOauth: { ...loginOf("file", 3_600_000), accountUuid: UA } }), { mode: 0o600 });
+    rec.execFileImpl = (args) => {
+      if (args[0] !== "security") return false;
+      args[args.length - 1](Object.assign(new Error("security failed"), { code: 36 }), "", "");
+      return true;
+    };
+    const fetchMock = usageReplies({});
+    const used = (init: any) => (init.headers.Authorization === "Bearer at-file" ? 97 : 12);
+    fetchMock.mockImplementation(async (url: string, init: any) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => (url === PROFILE ? { account: { uuid: UB } } : { five_hour: { utilization: used(init), resets_at: null } }) }));
+    const errors = vi.spyOn(vscodeWindow, "showErrorMessage"); // the keychain cannot be read: the switch ends in a message
+    rec.config.set("autoRotate", true);
+    try {
+      activateWithLimitsView(passiveB());
+      await vi.waitFor(async () => {
+        await rec.commands.get("claudeSessionMonitor.refreshUsage")!();
+        expect(rec.warningMessages.map(([text]) => text)).toContainEqual(expect.stringContaining("at 97%"));
+      });
+      await vi.waitFor(async () => {
+        await rec.commands.get("claudeSessionMonitor.refreshUsage")!();
+        expect(errors).toHaveBeenCalledWith(expect.stringMatching(/^Agent Sessions: /));
+      });
+    } finally {
+      errors.mockRestore();
+      restore();
+      fetchMock.mockImplementation(() => Promise.reject(new Error("mocked")));
+    }
+  });
+
   it("a keychain this window cannot read: the login in ~/.claude/.credentials.json is used, only when it names the active account", async () => {
     const restore = onMac();
     installSwitchCli();
@@ -2444,6 +2556,35 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     expect(ui.sweeps).toEqual([expect.stringContaining("for 2 session(s)")]);
     expect([...typedInto].sort()).toEqual([AUTH_TAB, NOTES_TAB]);
     expect(ui.infos).toContain("Claude Sessions: resume done · typed 2, skipped 0.");
+  });
+
+  it("turning Claude off stops a running sweep without a message and empties the list at once, not at the next poll", async () => {
+    vi.useFakeTimers();
+    rec.config.set("resumeStaggerSeconds", 5);
+    seedSession("notes", NOTES);
+    seedSession("auth", AUTH);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    const updates: any[] = [];
+    rec.webviews.find((w) => w.id === "claudeSessionMonitor.view").p.resolveWebviewView(
+      webviewView({ onDidReceiveMessage: () => ({ dispose() {} }), postMessage: (m: any) => updates.push(m) }),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    const e = fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]);
+    const ui = recordMessages();
+    const typedInto = recordTyping(e);
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(typedInto).toHaveLength(1);
+    expect(updates.at(-1).groups).not.toEqual([]);
+
+    rec.config.set("enableClaude", false);
+    fireConfigurationChange("claudeSessionMonitor.enableClaude");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates.at(-1)).toMatchObject({ groups: [], emptyMessage: "Both providers are disabled. Enable Claude or Codex in Settings." });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(typedInto).toHaveLength(1);
+    expect(ui.infos.filter((m) => m.includes("stopped"))).toEqual([]);
   });
 
   it("the typing sweep queues only this window's sessions and skips one whose tab closed before its turn, without a prompt", async () => {
@@ -2914,6 +3055,27 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     await vi.advanceTimersByTimeAsync(30_000);
     expect(typedInto).toHaveLength(1);
     expect(e.calls.filter((c) => c.startsWith("workbench.action.openEditorAtIndex"))).toHaveLength(1);
+  });
+
+  it("a running sweep holds the window's own reload back; closing the window stops it: the next session gets nothing", async () => {
+    vi.useFakeTimers();
+    rec.config.set("resumeStaggerSeconds", 5);
+    seedSession("notes", NOTES);
+    seedSession("auth", AUTH);
+    lastCtx = mkCtx();
+    ext.activate(lastCtx);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const e = fakeEditor([{ viewColumn: 1, labels: ["notes.md", NOTES_TAB, AUTH_TAB] }]);
+    recordMessages();
+    const typedInto = recordTyping(e);
+    expect(rec.reloadDeps.busy()).toBe(false);
+    rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(typedInto).toHaveLength(1);
+    expect(rec.reloadDeps.busy()).toBe(true);
+    disposeCtx(lastCtx);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(typedInto).toHaveLength(1);
   });
 
   it("turning autoResumeAfterReset off stops the running auto-resume sweep", async () => {

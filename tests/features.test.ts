@@ -49,6 +49,7 @@ import { restartGuardFeature } from "../src/features/restartGuard";
 import { wakeFeature } from "../src/features/wake";
 import { FEATURES, featureStatuses } from "../src/health";
 import { FeatureRegistry, type Kernel, type SwitchableFeature } from "../src/kernel/features";
+import { SessionTerminals } from "../src/kernel/sessionTerminals";
 import { stageGuard } from "../src/safeStage";
 import { TabWaker, type nodeProbes } from "../src/wakeTabs";
 
@@ -73,12 +74,12 @@ function build(over: Partial<{ ctx: object; host: object }> = {}) {
     log: () => {},
   } as unknown as Kernel;
   const dir = path.join(os.homedir(), "monitor");
-  const remoteDeps = { rows: () => [], dirs: { monitorDir: dir, healthDir: path.join(dir, "health") }, autoResume: { row: () => null } } as unknown as RemoteFeatureDeps;
+  const remoteDeps = { rows: () => [], terminals: new SessionTerminals(), register: () => {}, dirs: { monitorDir: dir, healthDir: path.join(dir, "health") }, autoResume: { row: () => null } } as unknown as RemoteFeatureDeps;
   const features = {
     remote: remoteFeature(kernel, remoteDeps),
     continuity: continuityFeature(kernel, { probes, machineIdleMs: idleMs, gate, othersBusy: () => false }),
     wake: wakeFeature(kernel, { probes, gate, titleOf: () => undefined, yieldTo: () => false }),
-    restartGuard: restartGuardFeature(kernel, { idleMs }),
+    restartGuard: restartGuardFeature(kernel, { idleMs, register: () => {} }),
   };
   const enabled = () => Object.fromEntries(Object.entries(features).map(([key, f]) => [key, f.enabled()]));
   return { on, off, features, enabled };

@@ -5,7 +5,6 @@
  */
 import { findSessionTab } from "../kernel/editorTabs";
 import type { Kernel, SwitchableFeature } from "../kernel/features";
-import { resumeTerminals } from "../kernel/sessionTerminals";
 import type { SessionView } from "../providers/types";
 import { registerRemoteBridge, type RemoteBridge, type RemoteBridgeDeps } from "../remoteBridge";
 import { nodeForwardDeps } from "../remoteForward";
@@ -17,6 +16,7 @@ import { remoteTyping, type RemoteTypingDeps } from "./remoteTyping";
 export interface RemoteFeatureDeps extends RemoteCommandDeps, RemoteTypingDeps {
   accounts: RemoteBridgeDeps["accounts"];
   autoResume: RemoteCommandDeps["autoResume"] & { row: NonNullable<RemoteBridgeDeps["autoResume"]> };
+  register: RemoteBridgeDeps["register"];
   dirs: { monitorDir: string; healthDir: string };
   holdsChanged(): void; // the health file should list the held sessions now
 }
@@ -33,7 +33,7 @@ export function remoteFeature(kernel: Kernel, deps: RemoteFeatureDeps): RemoteFe
   /** This window holds the session for a tab-bound remote command (remoteForward.ts): a live terminal it started or registered, or its one matching tab. */
   function holds(v: SessionView): boolean {
     if (v.here !== undefined) return false; // another window has its tab
-    if (resumeTerminals.liveTerminalFor(v.sessionId)) return true;
+    if (deps.terminals.resumed.liveTerminalFor(v.sessionId)) return true;
     return v.provider === "claude" && groupOf(v) !== "ended" && findSessionTab(v, deps.rivalLabels(v)) !== null;
   }
 
@@ -43,6 +43,7 @@ export function remoteFeature(kernel: Kernel, deps: RemoteFeatureDeps): RemoteFe
     start() {
       bridge = registerRemoteBridge(kernel.ctx, {
         log: kernel.log,
+        register: deps.register,
         accounts: deps.accounts,
         execute,
         allowedCwds: () => folders.allowed(),

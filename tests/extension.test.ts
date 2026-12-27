@@ -469,6 +469,65 @@ function stopAtLimit(sid: string, text = "You've hit your 5-hour limit"): void {
   for (const file of [tx, `${mon}/${sid}.json`]) fs.utimesSync(file, now, now); // the test clock may be another year
 }
 
+describe("golden panel payloads", () => {
+  const now = Date.parse("2026-06-15T12:00:00Z") / 1000;
+  const monitor = `${HOME}/.claude/session-monitor`;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now * 1000);
+  });
+
+  // Use the same refresh and visible views as a window. Observer mode keeps the
+  // input files read-only and skips background usage requests.
+  async function snapshotPanels(): Promise<void> {
+    lastCtx = mkCtx();
+    lastCtx.extensionMode = 2; // ExtensionMode.Development in the fake host
+    lastCtx.workspaceState = mkCtx().globalState;
+    ext.activate(lastCtx);
+    const updates = new Map<string, unknown>();
+    for (const { id, p } of rec.webviews) {
+      p.resolveWebviewView(webviewView({
+        onDidReceiveMessage: () => ({ dispose() {} }),
+        postMessage: (message: { type: string }) => {
+          // The Burn and Works tabs have their own messages. Capture the full
+          // JSON of each panel's update as received on the other end.
+          if (message.type === "update") updates.set(id, JSON.parse(JSON.stringify(message)));
+        },
+      }));
+    }
+    await rec.commands.get("claudeSessionMonitor.refresh")!();
+    expect(updates.size).toBe(2);
+    expect(updates.get("claudeSessionMonitor.view")).toMatchSnapshot("sessions");
+    expect(updates.get("claudeSessionMonitor.limits")).toMatchSnapshot("limits");
+  }
+
+  it("shows busy, idle, waiting, moved and limited sessions across machines", async () => {
+    stopAtLimit("limited");
+    stopAtLimit("moved");
+    const rescued = `${HOME}/.claude/state/relay/rescued`;
+    fs.mkdirSync(rescued, { recursive: true });
+    fs.writeFileSync(`${rescued}/moved.json`, JSON.stringify({ ts: now - 10, to_name: "New tab" }));
+    for (const [id, state, age] of [["busy", "working", 5], ["idle", "idle", 70], ["waiting", "waiting", 45]] as const) {
+      const hook = { session_id: id, provider: "claude", state, ts: now - age, cwd: "/garden", prompt: `Garden ${id}` };
+      fs.writeFileSync(`${monitor}/${id}.json`, JSON.stringify(hook));
+    }
+    rec.config.set("projects", [{ name: "garden", patterns: ["garden"] }]);
+    const peers = `${HOME}/.claude/state/macpair`;
+    fs.mkdirSync(peers, { recursive: true });
+    fs.writeFileSync(`${peers}/peer.json`, JSON.stringify({
+      v: 2, machine: "north", label: "north", other_label: "south", ts: now,
+      sessions: [{ sid: "orchard", name: "Orchard map", status: "busy", cwd: "/orchard" }],
+    }));
+    fs.writeFileSync(`${monitor}/limits.json`, JSON.stringify({
+      ts: now - 15, model: "sample", fh: 100, fh_reset: now + 1800, sd: 42, sd_reset: now + 86400,
+    }));
+    await snapshotPanels();
+  });
+
+  it("shows empty panels with no data", snapshotPanels);
+});
+
 describe("extension activate()", () => {
   it("creates private monitor dirs on a fresh activation without an automatic tab dump", () => {
     vi.useFakeTimers();
@@ -899,7 +958,8 @@ describe("extension activate()", () => {
   });
 
   it("cancels a scheduled auto-resume when Claude is disabled", async () => {
-    vi.useFakeTimers();
+    // The first refresh can yield between transcript reads before we advance the clock.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     const now = new Date("2030-01-01T00:00:00.000Z");
     vi.setSystemTime(now);
     const monitorDir = `${HOME}/.claude/session-monitor`;

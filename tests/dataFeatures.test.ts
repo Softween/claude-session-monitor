@@ -338,6 +338,20 @@ describe("resets", () => {
     expect(sent[1].body.request_id).toBe(sent[0].body.request_id);
   });
 
+  it("gives up an unresolved request id a day after its first try, so that no answer can block a grant for good", async () => {
+    const { sent, click } = claims(2, { result: "unavailable" }, { result: "unavailable" }, { result: "reset", resets_left: 1 });
+    rec.answer = agree;
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    for (const hours of [0, 23, 25]) {
+      clock.mockReturnValue(start + hours * 3_600_000);
+      await click();
+    }
+    const [first, sameDay, nextDay] = sent.map((s) => s.body.request_id);
+    expect(sameDay).toBe(first);
+    expect(nextDay).not.toBe(first);
+  });
+
   it("sends nothing, and says so, while the request id cannot be saved", async () => {
     const { sent, click, stored } = claims(2, { result: "reset", resets_left: 1 });
     rec.answer = agree;

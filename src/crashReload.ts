@@ -3,8 +3,8 @@
  * Code tabs dies (claudeSessionMonitor.crashReload, on by default).
  *
  * VS Code gives every Claude Code tab the same webview origin, so the Claude
- * Code tabs of all its windows, remote ones included, run in one renderer
- * process, and each keeps its page while hidden. With enough tabs that process
+ * Code tabs of a window, and often of several windows, remote ones included,
+ * run in one renderer process, and each keeps its page while hidden. With enough tabs that process
  * fills the 256 MB V8 reserves for compiled code and aborts (v8-oom
  * CALL_AND_RETRY_LAST, v8-oom-code-cage-free-size 0B, over 1 GB of the 4 GB
  * heap cage still free: three crash reports 2026-12-23, 51-93 pages in one
@@ -21,6 +21,11 @@
  * reload, once no tab automation runs (at most a minute's wait). Within 10
  * minutes of an automatic reload by any window it asks instead, so a tab that
  * crashes as it loads cannot make the window reload in a loop.
+ *
+ * shortcut: a window whose tabs run in another, healthy process reloads too. The
+ * report names the window that started the process (--vscode-window-config), but
+ * nothing tells an extension that id of its own window (measured 2026-12-27);
+ * filter by it once VS Code exposes it.
  *
  * The renderer runs on the computer that shows the window. In a remote window
  * this extension runs on the other one, so there it reads the reports through

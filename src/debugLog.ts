@@ -82,7 +82,7 @@ function renameIfThere(from: string, to: string): void {
 }
 
 /** `msg` without the token of an Authorization header: fetch repeats a header value it refuses (a line break in it) in its error. */
-export const withoutBearer = (msg: string): string => msg.replace(/Bearer [^"]*/g, "Bearer …");
+export const withoutBearer = (msg: string): string => msg.replace(/Bearer [\s\S]*(?=" is an invalid)|Bearer [^"]*/g, "Bearer …");
 
 export class DebugLog {
   private win: string;

@@ -61,7 +61,7 @@ function signIn(id: string, token: string): void {
 
 /** The account features wired as extension.ts does it, over a made-up server and login store. */
 function build() {
-  const on = { claude: true, track: true, writes: true, polls: true, rotation: true };
+  const on = { claude: true, track: true, writes: true, polls: true, rotation: true, switching: false };
   const settings = new Map<string, unknown>();
   const secrets = new Map<string, string>();
   const asked: string[] = []; // every request: "usage <token>", "profile <token>", "refresh <refresh token>"
@@ -102,13 +102,14 @@ function build() {
   const logins = loginStore({ get: async (key) => secrets.get(key), store: async (key, value) => void secrets.set(key, value), delete: async (key) => void secrets.delete(key) }, "");
   const shared = { accounts: new AccountState(kernel.config), login: claudeLogin(), logins };
   const usageRequest = (token: string) => ({ url: "https://api.anthropic.com/api/oauth/usage", headers: { Authorization: `Bearer ${token}` } });
+  const polled: number[] = []; // the active login's readings that reach the alerts
   const redraws = vi.fn(); // each finished poll asks for one
   const changed = () => void redraws();
   const vault = loginVault(kernel, { ...shared, usageHeaders: (token) => usageRequest(token).headers });
   const switcher = accountSwitcher(kernel, { ...shared, vault, pollUsage: () => usage.pollUsage(true), use: () => null, mayWrite: () => on.writes, changed });
   const active = activeAccountFeature(kernel, { ...shared, changed });
-  const capture = captureFeature(kernel, { ...shared, vault, switching: switcher.switching });
-  const usage = usageFeature(kernel, { ...shared, vault, usageRequest, storeResets: () => {}, loginSeen: capture.seen, polled: () => switcher.maybeAutoRotate(), changed });
+  const capture = captureFeature(kernel, { ...shared, vault, switching: () => on.switching || switcher.switching() });
+  const usage = usageFeature(kernel, { ...shared, vault, usageRequest, storeResets: () => {}, loginSeen: capture.seen, polled: (gauges) => (polled.push(gauges[0].pct), switcher.maybeAutoRotate()), changed });
   /** A login this window stored earlier; the registry knows when it expires. */
   const keep = async (id: string, token: string, expiresAt = Date.now() + HOUR) => {
     const { file } = shared.accounts;
@@ -122,7 +123,7 @@ function build() {
   /** One tick of the extension: the three features in its order. */
   const tick = () => [active, capture, usage].forEach((feature) => void feature.refresh!({ now: Date.now() / 1000 }));
   const sent = (kind: string) => asked.filter((line) => line.startsWith(kind));
-  return { on, settings, secrets, during, asked, sent, logs, used, owner, renew, ...shared, redraws, vault, switcher, active, capture, usage, keep, stored, card, tick };
+  return { on, settings, secrets, during, asked, sent, logs, used, owner, renew, ...shared, polled, redraws, vault, switcher, active, capture, usage, keep, stored, card, tick };
 }
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -255,8 +256,62 @@ describe("usage polls and stored logins", () => {
     await vi.waitFor(() => expect(w.sent("usage")).toEqual(["usage a1", "usage b1"]));
     await vi.waitFor(() => expect(w.accounts.liveAcct).toBe(B));
     expect(w.accounts.usage.has(A)).toBe(false);
+    expect(w.polled).toEqual([20]); // 90% of the old login alerts nobody
+    expect(fs.readFileSync(path.join(MONITOR, "limits-history.jsonl"), "utf8")).not.toContain('"fh":90');
     expect(w.accounts.usage.get(B)!.usage!.gauges[0].pct).toBe(20);
     expect(registry().activeId).toBe(B);
+  });
+
+  it("polls once more, not without end, when the active account keeps moving", async () => {
+    const w = build();
+    w.used.set("a1", 90);
+    const flip = () => {
+      w.accounts.adopt({ ...w.accounts.file, activeId: w.accounts.file.activeId === A ? B : A });
+      w.during.set("usage a1", flip);
+    };
+    w.during.set("usage a1", flip);
+    await w.usage.pollUsage(false);
+    expect(w.asked).toEqual(["usage a1", "usage a1"]);
+  });
+
+  it("a renewal of an account another window forgot meanwhile brings nothing of it back", async () => {
+    const w = build();
+    await w.keep(B, "b1", Date.now() + 60_000);
+    w.renew.set("r-b1", "b2");
+    w.during.set("refresh r-b1", async () => {
+      writeRegistry(A, A);
+      for (const kind of ["token", "oauth", "ident"]) await w.logins.delete(`csm.${kind}.${B}`);
+    });
+    await w.vault.refreshStoredAccount(B, w.stored(B)!, false);
+    expect([...w.secrets.keys()].filter((key) => key.includes(B))).toEqual([]);
+    expect(registry().accounts.map((a) => a.id)).toEqual([A]);
+  });
+
+  it("a renewal with an unreadable registry keeps the accounts this window knows", async () => {
+    const w = build();
+    await w.keep(B, "b1", Date.now() + 60_000);
+    w.renew.set("r-b1", "b2");
+    w.during.set("refresh r-b1", () => fs.rmSync(path.join(MONITOR, "accounts.json")));
+    await w.vault.refreshStoredAccount(B, w.stored(B)!, false);
+    expect(w.stored(B)).toMatchObject({ accessToken: "b2" });
+    expect(registry().accounts.map((a) => a.id)).toEqual([A, B]);
+  });
+
+  it("a switch and a renewal of the same login never run at once", async () => {
+    const w = build();
+    await w.keep(B, "b1", Date.now() + 3 * 60_000);
+    w.renew.set("r-b1", "b2");
+    w.used.set("b2", 20);
+    w.during.set("refresh r-b1", () => w.switcher.switchToAccount(B));
+    await w.vault.refreshStoredAccount(B, w.stored(B)!, false);
+    expect(rec.notes).toEqual([expect.stringContaining("token renewal is running")]);
+    expect(JSON.parse(rec.keychain).claudeAiOauth.accessToken).toBe("a1");
+    let during: Promise<unknown> | undefined;
+    w.during.set("profile a1", () => (during = w.vault.refreshStoredAccount(B, w.stored(B)!, true)));
+    await w.switcher.switchToAccount(B);
+    expect(await during).toBeUndefined();
+    expect(w.sent("refresh")).toHaveLength(1);
+    expect(JSON.parse(rec.keychain).claudeAiOauth.accessToken).toBe("b2");
   });
 
   it("a token polled before ~/.claude.json named its account is not held to the old account", async () => {
@@ -264,7 +319,9 @@ describe("usage polls and stored logins", () => {
     w.used.set("a1", 90).set("b1", 20);
     rec.keychain = JSON.stringify({ claudeAiOauth: blob("b1") }); // an outside switch writes the keychain first
     await w.usage.pollUsage(true);
+    await w.active.syncActive();
     signIn(B, "b1");
+    w.accounts.adopt({ ...w.accounts.file, activeId: B }); // the registry read got there first
     await w.active.syncActive();
     await w.usage.pollUsage(true);
     expect(w.accounts.liveAcct).toBe(B);
@@ -385,6 +442,43 @@ describe("login capture", () => {
     expect(registry().activeId).toBe(B);
   });
 
+  it("a login replaced by another /login while its profile is asked is still kept, and does not become active again", async () => {
+    const w = build();
+    w.owner.set("a1", A);
+    await w.capture.capture(false);
+    later(3_000);
+    w.during.set("profile a1", async () => {
+      signIn(B, "b1");
+      await w.active.syncActive();
+    });
+    await w.capture.capture(false);
+    expect(w.stored(A)).toMatchObject({ accessToken: "a1" });
+    expect(registry().activeId).toBe(B);
+  });
+
+  it("a login replaced while its profile is asked is not stored over a newer one of the same account", async () => {
+    const w = build();
+    w.owner.set("a1", A);
+    await w.capture.capture(false);
+    later(3_000);
+    w.during.set("profile a1", async () => {
+      await w.keep(A, "a2", Date.now() + 7_200_000); // what a finished switch leaves: the CLI had renewed the token
+      signIn(B, "b1");
+    });
+    await w.capture.capture(false);
+    expect(w.stored(A)).toMatchObject({ accessToken: "a2" });
+  });
+
+  it("a capture stores nothing over what a switch that began meanwhile keeps", async () => {
+    const w = build();
+    w.owner.set("a1", A);
+    await w.capture.capture(false);
+    later(3_000);
+    w.during.set("profile a1", () => (w.on.switching = true));
+    await w.capture.capture(false);
+    expect(w.stored(A)).toBeNull();
+  });
+
   it("does not read a login while an account switch writes it", async () => {
     const w = build();
     await w.keep(B, "b1");
@@ -397,7 +491,7 @@ describe("login capture", () => {
     w.used.set("b1", 20);
     await w.switcher.switchToAccount(B);
     await during;
-    expect(reads).toBe(3); // the switch reads it twice, the usage poll after it once
+    expect(reads).toBe(4); // the switch reads it three times (once more after its owner was asked), the usage poll after it once
   });
 });
 
@@ -480,6 +574,20 @@ describe("account switches", () => {
     w.switcher.maybeAutoRotate();
     expect(w.switcher.switching()).toBe(true);
     await vi.waitFor(() => expect(w.switcher.switching()).toBe(false));
+  });
+
+  it("an automatic switch that is refused is not tried again for 10 minutes", async () => {
+    const w = build();
+    await w.keep(B, "b1");
+    w.used.set("a1", 95).set("b1", 20);
+    await w.usage.pollOtherAccounts(false);
+    w.owner.set("a1", "cccccccc-3333-4333-8333-333333333333");
+    w.settings.set("autoRotate", true);
+    for (let i = 0; i < 3; i++) {
+      await w.usage.pollUsage(true);
+      await vi.waitFor(() => expect(w.switcher.switching()).toBe(false));
+    }
+    expect(rec.notes).toHaveLength(1);
   });
 
   it("does not rotate when another window already switched", async () => {

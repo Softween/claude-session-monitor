@@ -40,7 +40,9 @@ export function activeAccountFeature(kernel: Kernel, deps: ActiveAccountFeatureD
       if (run < activeApplied) return false;
       activeApplied = run;
       if (ident && mtimeMs !== undefined) ownActive = { id: ident.id, email: ident.email, atMs: mtimeMs, source: "claude.json" };
+      const before = accounts.activeNow?.id;
       accounts.activeNow = pickActive(ownActive, panelActive(installedPanel(), Date.now()));
+      if (accounts.activeNow?.id !== before) login.forgetIdentity(); // a poll between the two writes of a switch read the new token under the old account
       return accounts.activeNow ? applyActive(accounts.activeNow) : false;
     } finally {
       activeInflight--;
@@ -54,7 +56,6 @@ export function activeAccountFeature(kernel: Kernel, deps: ActiveAccountFeatureD
     accounts.adopt(markActive(disk, next, Date.now() / 1000));
     if (!alreadyActive(disk, next.id) && allowed("accountWrites")) writeAccountsFile(accounts.file); // every window follows the switch within a tick: only the first one writes
     login.forgetCredentials(); // the keychain holds the new login's token now
-    login.forgetIdentity(); // a poll between the two writes of a switch read the new token under the old account
     const snap = readOfficialSnapshot(officialUsageFileFor(next.id)); // another window may have polled it more recently
     const known = accounts.usage.get(next.id);
     if (snap?.gauges.length && snap.ts && (!known?.usage || snap.ts > known.usage.ts)) {

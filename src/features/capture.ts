@@ -127,16 +127,15 @@ export function captureFeature(kernel: Kernel, deps: CaptureFeatureDeps): Captur
     if (!(await captureOwnerConfirmed(ident, creds.oauth))) return "unconfirmed";
     const mtimeMs = await login.identityMtimeMs();
     const current = mtimeMs === undefined ? undefined : await login.identityAt(mtimeMs);
-    if (deps.switching() || current?.id !== ident.id) return "unconfirmed"; // a switch while the profile was asked: it stored this login itself, maybe a newer token
+    const moved = current?.id !== ident.id; // another login while the profile was asked: this one is still kept for later
+    const vaulted = moved ? await vault.readVaultOauth(ident.id) : undefined;
+    // A switch stores the login it replaces itself, maybe with a newer token.
+    if (deps.switching() || (vaulted && (vaulted.expiresAt ?? 0) >= (creds.expiresAt ?? 0))) return "unconfirmed";
     if (!(await writeVault(ident, creds, owners))) return "failed";
     vault.loginStored(ident.id);
-    accounts.save(
-      upsertActiveAccount(
-        readAccountsFile(),
-        { id: ident.id, email: ident.email, tokenExpiresAt: creds.expiresAt, tier: creds.tier },
-        Date.now() / 1000,
-      ),
-    );
+    const disk = readAccountsFile();
+    const next = upsertActiveAccount(disk, { id: ident.id, email: ident.email, tokenExpiresAt: creds.expiresAt, tier: creds.tier }, Date.now() / 1000);
+    accounts.save(moved ? { ...next, activeId: disk.activeId } : next);
     log(`capture: vaulted login (acct ${ident.id.slice(0, 8)})`);
     return "stored";
   }

@@ -45,14 +45,14 @@ describe("DebugLog", () => {
     const file = path.join(tmpDir(), "csm-debug.log");
     let refused = "";
     try {
-      new Headers({ Authorization: "Bearer made-up\nsecond-line" });
+      new Headers({ Authorization: 'Bearer made-up\nsecond-line"after-quote' });
     } catch (error) {
       refused = String(error);
     }
     expect(refused).toContain("second-line");
     writer(file, 4242).write(`usage: fetch error ${refused}`);
     expect(msgs(file)[0]).toMatch(/^usage: fetch error TypeError: .*Bearer …/);
-    expect(msgs(file)[0]).not.toMatch(/made-up|second-line/);
+    expect(msgs(file)[0]).not.toMatch(/made-up|second-line|after-quote/);
   });
 
   it("writes one JSON object per line with ts, pid, win, ver, feature, lvl and msg, and keeps the old text searchable", () => {

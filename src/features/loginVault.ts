@@ -3,9 +3,11 @@
  * checked for whose they are, renewed for the accounts that are not signed in, and handed out for a reset claim.
  * Token values are never logged.
  */
+import * as path from "path";
+import { acquireSwitchLock } from "../accountSwitch";
 import { refreshBlocked, tokenFingerprint, withoutNeedsLogin } from "../capture";
 import { buildSeedBlob, cliKeepsOwnVault, decidePassiveSource, readCliVault, shouldSeed, writeCliVault } from "../cliVault";
-import { officialUsageFileFor, readAccountsFile, readOfficialSnapshot, writeOfficialSnapshot, type AccountInfo } from "../core";
+import { MONITOR_DIR, officialUsageFileFor, readAccountsFile, readOfficialSnapshot, writeOfficialSnapshot, type AccountInfo, type AccountsFile } from "../core";
 import type { AccountState } from "../kernel/accountState";
 import type { ActiveIdentity, ClaudeLogin } from "../kernel/claudeLogin";
 import type { Kernel } from "../kernel/features";
@@ -13,6 +15,9 @@ import { SEED_HOLDS, fetchProfileAnswer, heldFor, judgeOwner, ownerKey, profileA
 import { isOwnLogin, vaultOriginKey, type SecretStore } from "../loginScope";
 import { parseJsonObject, refreshOAuth, vaultIdentKey, vaultOauthKey, type OAuthBlob } from "../rotation";
 import { switchInstalled } from "../switchPanel";
+
+/** Held by whatever replaces a login, in any window: a switch and a renewal of the same account would each spend its refresh token. */
+export const SWITCH_LOCK_FILE = path.join(MONITOR_DIR, "account-switch.lock");
 
 /** What the account features share. Each gets it handed in; none keeps its own copy. */
 export interface SharedAccounts {
@@ -171,6 +176,12 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
     accounts.usage.set(id, { usage: cur?.usage ?? null, stale: true });
   }
 
+  /** The registry another window may have written during a request; this window's copy when the file cannot be read. */
+  function knownAccounts(): AccountsFile {
+    const disk = readAccountsFile();
+    return disk.accounts.length ? disk : accounts.file;
+  }
+
   /**
    * Refresh an INACTIVE account's stored token pair (never the active login:
    * Claude Code owns that one), nor a login the profile gave to another account
@@ -185,6 +196,16 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
     if (heldFor(seedHolds.get(id), ownerKey(id, oauth.refreshToken), Date.now())?.verdict === "mismatch") return undefined; // another account's login: never refresh it as this one
     const failed = refreshFailTs.get(id);
     if (!force && failed && Date.now() - failed < 10 * 60_000) return undefined;
+    const release = acquireSwitchLock(SWITCH_LOCK_FILE);
+    if (!release) return undefined; // a switch may be writing this very login: the next poll tries again
+    try {
+      return await renew(id, oauth);
+    } finally {
+      release();
+    }
+  }
+
+  async function renew(id: string, oauth: OAuthBlob): Promise<string | undefined> {
     const r = await refreshOAuth(oauth, (url, init) => fetch(url, init), Date.now());
     if (!r.ok) {
       await recordRefreshFailure(id, oauth.refreshToken, r);
@@ -192,13 +213,14 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
     }
     const next = r.blob;
     refreshFailTs.delete(id);
+    if (!knownAccounts().accounts.some((x) => x.id === id)) return undefined; // another window forgot it during the request
     try {
       await logins.store(vaultOauthKey(id), JSON.stringify(next));
       await logins.store(`csm.token.${id}`, next.accessToken);
     } catch (e) {
       log("oauth vault store failed: " + String(e));
     }
-    const f = readAccountsFile(); // another window may have written it during the request
+    const f = knownAccounts();
     accounts.save({
       ...f,
       accounts: f.accounts.map((x) => (x.id === id ? { ...withoutNeedsLogin(x), tokenExpiresAt: next.expiresAt } : x)),

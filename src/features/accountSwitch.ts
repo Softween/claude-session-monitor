@@ -6,18 +6,17 @@
 import { execFile } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
-import * as path from "path";
 import * as vscode from "vscode";
 import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "../accountSwitch";
 import { readCliVault } from "../cliVault";
-import { MONITOR_DIR, officialUsageFileFor, readAccountsFile } from "../core";
+import { officialUsageFileFor, readAccountsFile } from "../core";
 import type { Kernel } from "../kernel/features";
 import { SECURITY } from "../remote";
 import type { CommandOutcome } from "../remoteBridge";
 import { KEYCHAIN_SERVICE, performSwitch, pickBestAccount, remainingSummary, shouldAutoRotate, vaultIdentKey, vaultOauthKey, type SwitchDeps } from "../rotation";
 import { readPanel, switchInstalled } from "../switchPanel";
 import { claudePlanLabel } from "../view";
-import type { LoginVault, SharedAccounts } from "./loginVault";
+import { SWITCH_LOCK_FILE, type LoginVault, type SharedAccounts } from "./loginVault";
 import type { RemoteFeatureDeps } from "./remote";
 
 type RemoteAccounts = ReturnType<RemoteFeatureDeps["accounts"]>;
@@ -63,7 +62,7 @@ export function accountSwitcher(kernel: Kernel, deps: AccountSwitcherDeps): Acco
   }
 
   const switchDeps: SwitchDeps = {
-    lock: () => acquireSwitchLock(path.join(MONITOR_DIR, "account-switch.lock")),
+    lock: () => acquireSwitchLock(SWITCH_LOCK_FILE),
     readKeychain: async () => {
       const user = process.env.USER || os.userInfo().username || "";
       try {
@@ -121,6 +120,7 @@ export function accountSwitcher(kernel: Kernel, deps: AccountSwitcherDeps): Acco
       return;
     }
     switching = true;
+    if (auto) lastSwitchTs = Date.now(); // a refused automatic switch waits its 10 minutes too
     try {
       if (switchInstalled() && (await vault.readVaultOauth(targetId)) && !(await vault.readOwnLogin(targetId, (await readCliVault(targetId, log))?.claudeAiOauth))) {
         vscode.window.showErrorMessage(`Agent Sessions: the stored login of ${target.email} may belong to another computer. Log in with it once here (claude /login).`);

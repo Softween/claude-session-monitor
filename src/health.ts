@@ -40,14 +40,18 @@ export interface FeatureStages {
 
 /** The stage names extension.ts gives the stage guard, by feature. */
 export const FEATURES: Readonly<Record<string, FeatureStages>> = {
-  sessions: { stages: ["refresh", "collect", "session drops", "sessions", "stuck check", "transitions", "sampling"] },
+  sessions: { stages: ["refresh", "collect", "session drops", "sessions", "sampling"] },
   limits: { stages: ["limits"] },
+  codex: { stages: ["codex"] },
+  burn: { stages: ["burn"] }, // it and resets still run after a failed start, which counts as a failed stage
+  resets: { stages: ["resets"] },
   remote: { start: "remote bridge start", stages: ["remote bridge"] },
   autoResume: { stages: ["auto-resume"] },
   continuity: { start: "continuity start", stages: ["continuity"] },
   wake: { start: "tab wake start", stages: ["tab wake"] },
   restartGuard: { start: "restart guard start", stages: [] },
   dailyReload: { start: "daily reload start", stages: [] },
+  notifications: { stages: ["notifications"] },
 };
 
 /**

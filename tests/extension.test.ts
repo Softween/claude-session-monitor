@@ -3647,7 +3647,7 @@ describe("the health file and the overseer heartbeat", () => {
       pid: process.pid,
       version: "9.9.9",
       ts: Math.floor(Date.now() / 1000),
-      features: { sessions: "ok", limits: "ok", remote: "disabled", autoResume: "disabled", continuity: "disabled", wake: "disabled", restartGuard: "disabled", dailyReload: "disabled" },
+      features: { sessions: "ok", limits: "ok", codex: "disabled", burn: "ok", resets: "disabled", remote: "disabled", autoResume: "disabled", continuity: "disabled", wake: "disabled", restartGuard: "disabled", dailyReload: "disabled", notifications: "ok" },
       refreshP95Ms: expect.any(Number),
       refreshSamples: expect.any(Number),
       guardArmed: false,
@@ -3675,7 +3675,7 @@ describe("the health file and the overseer heartbeat", () => {
   });
 
   it("a refresh that throws outside every stage guard puts sessions in error in the health file", async () => {
-    rec.config.set("idleRamWarnMb", { valueOf: () => { throw new Error("idle RAM setting broke"); } }); // read after every stage guard
+    rec.config.set("resourceSampleMs", { valueOf: () => { throw new Error("sampler setting broke"); } }); // read after every stage guard
     lastCtx = ctxWithFolder();
     ext.activate(lastCtx);
     await rec.commands.get("claudeSessionMonitor.refresh")!(); // the first refresh; the first health write waits for it

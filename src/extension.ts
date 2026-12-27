@@ -19,9 +19,7 @@ import * as os from "os";
 import * as path from "path";
 import { SWITCH_CLI, SWITCH_PANEL_FILE, SWITCH_STATE_DIR, allBadges, readQuotaEngine, displayNames, excludedEmails, excludedOf, servesLine, headerChip, installedPanel, loginState, mergePanelAccounts, orderCards, panelFresh, poolSummary, readPanel, renderSwitchBlock, renderSwitchActivity, headerGauges, switchInstalled, useTargets, type CardHeader, type PoolSummary } from "./switchPanel";
 import { gaugeColumn } from "./compact";
-import { calibrate } from "./burn";
-import { BURN_WINDOWS, DEFAULT_BURN_WINDOW_MS, buildBurnPayload, burnShares, gaugeSamplesFromHistory, resolveScale, type BurnPayload } from "./burnPayload";
-import { BurnTracker } from "./burnTracker";
+import type { BurnPayload } from "./burnPayload";
 import { ViewPoster } from "./viewPost";
 import { WorksReader, type WorkSessionInput, type WorksPayload } from "./works";
 import { remoteFlag, type CommandOutcome } from "./remoteBridge";
@@ -29,8 +27,13 @@ import { PS, SECURITY, runTool } from "./remote";
 import { backgroundByDue, fmtClock, markFollowed, parseWatch, timingNote, watchedLate, type WatchEntry } from "./closingBuckets";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { stageGuard } from "./safeStage";
+import { autoResumeFeature } from "./features/autoResume";
+import { burnFeature } from "./features/burn";
+import { codexFeature, type CodexAccountsCtx } from "./features/codex";
 import { continuityFeature } from "./features/continuity";
+import { notificationsFeature } from "./features/notifications";
 import { remoteFeature } from "./features/remote";
+import { resetsFeature } from "./features/resets";
 import { restartGuardFeature } from "./features/restartGuard";
 import { wakeFeature } from "./features/wake";
 import { findSessionTab, focusTab, focusTabGroup, isClaudePanelTab, matchCandidates, NO_TAB_MESSAGE, windowFocused } from "./kernel/editorTabs";
@@ -43,12 +46,11 @@ import { readIfThere, saveErrors } from "./errorRegistry";
 import { SUMMARY_EVERY_SEC, SessionDrops, liveKeys, sessionSummary } from "./sessionLog";
 import { BusyClock, DurationRing, HEALTH_EVERY_MS, removeHealth, writeHealth, type HealthDeps } from "./health";
 import { OverseerBeat, liveWindows, nodeBeatDeps, overseerBin } from "./overseerBeat";
-import { REFRESH_GAP_MS, codexSignature, monitorEventMatters, projectsEventMatters, singleFlight, throttle } from "./refreshGate";
+import { REFRESH_GAP_MS, monitorEventMatters, projectsEventMatters, singleFlight, throttle } from "./refreshGate";
 import { SessionCollector } from "./sessionCollector";
 import { activeName, alreadyActive, markActive, newerUsage, panelActive, pickActive, snapshotAccount, usageForActive, useOutcome, useStartMs, USE_STUCK_MS, type ActiveCandidate } from "./activeAccount";
 import { SwitchRunner, busyText, exitText, lastLine, spawnFailureText } from "./switchRunner";
 import { execFile } from "child_process";
-import { randomUUID } from "crypto";
 import { cliKeepsOwnVault, buildSeedBlob, decidePassiveSource, keeperWaiting, readCliVault, shouldSeed, writeCliVault } from "./cliVault";
 import { IDLE_MIN_MS, OPEN_COMMAND, nodeProbes, ownSessions, readLiveSessions, readParentPids, summaryText } from "./wakeTabs";
 import { moveHere, startedIn, whereabouts, type Whereabouts } from "./openHere";
@@ -56,9 +58,8 @@ import { WindowIdle } from "./windowIdle";
 import { continuityDir, readText } from "./continuity";
 import { MachineLink, type Peers } from "./machines";
 import { SessionAccounts } from "./sessionAccounts";
-import { CodexAccounts } from "./codexAccounts";
 import { OTHER_PROJECT, projectOf, readProjectRules, tabOwner } from "./projects";
-import { OVERRIDES_KEY, RESET_PAST_MS, limitedToResume, nextReset, readOverrides, rowAutoResume, settledOverrides, stillLimited, sweepQueue, withOverride } from "./autoResume";
+import { stillLimited } from "./autoResume";
 import { focusSkip, typeIntoPrompt, type TypeResult } from "./keystrokeTyping";
 import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitForActive } from "./promptFocus";
 import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "./accountSwitch";
@@ -67,34 +68,7 @@ import { tabMemoryProbe } from "./tabMemory";
 import { activateCrashReload } from "./crashReload";
 import { observerMode } from "./observerMode";
 import { AutomationGate, CLAUDE_CODE_ID, readPulseStage, type Automation } from "./automationGate";
-import {
-  KIND_LABEL,
-  RESET_KINDS,
-  accountView,
-  claimReset,
-  claimUnresolved,
-  cliUserAgent,
-  describeClaim,
-  fmtUseBy,
-  liveUsageFail,
-  parseCedarEmber,
-  parseResetsFile,
-  pickGrant,
-  refillText,
-  resetsFilePath,
-  resetsFileText,
-  resetsTotal,
-  summarize,
-  usageRequest,
-  withResetsLeft,
-  type CedarEmber,
-  type ResetGrant,
-  type ResetKind,
-  type ResetsEntry,
-  type ResetsFetch,
-  type ResetsPayload,
-  type UsageFail,
-} from "./resets";
+import { liveUsageFail, parseCedarEmber, type CedarEmber, type ResetsPayload, type UsageFail } from "./resets";
 import { isOwnLogin, loginKeySuffix, loginStore, vaultOriginKey } from "./loginScope";
 import { readPinnedHost } from "./machineHost";
 import {
@@ -149,7 +123,6 @@ import {
   parseResetToEpoch,
   formatReset,
   scanTokenUsage,
-  humanizeAge,
   readOfficialSnapshot,
   writeOfficialSnapshot,
   officialUsageFileFor,
@@ -169,9 +142,6 @@ import {
 } from "./core";
 import {
   CODEX_MONITOR_DIR,
-  CodexAppServerClient,
-  codexAccountEmail,
-  expandHomePath,
   readCodexHookStatuses,
   type CodexProviderSnapshot,
 } from "./providers/codex";
@@ -654,19 +624,6 @@ async function fetchOfficialUsage(req: { url: string; headers: Record<string, st
 }
 
 /** Which account the payload should describe, plus the pills to render. */
-/** A Codex login besides ~/.codex (setting codexExtraHomes): usage only, its sessions are not listed. */
-interface CodexExtraAccount {
-  home: string;
-  email: string | null;
-  usage: ProviderUsageSnapshot | null;
-  health: ProviderHealth;
-}
-
-interface CodexAccountsCtx {
-  mainEmail: string | null; // login of ~/.codex, shown on its card once there is a second Codex card
-  extras: CodexExtraAccount[];
-}
-
 function codexUsageCard(
   id: string,
   label: string,
@@ -950,7 +907,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const { win, version, configuration: cfg, workspaceCwd } = host;
   debugLog.identify(win, version);
   const config = settings(host);
-  const { claudeEnabled, codexEnabled, enabledProviders, showTokenStats, trackAllAccounts, planLabels, planLabelFor, autoResumeAll } = config;
+  const { claudeEnabled, codexEnabled, enabledProviders, showTokenStats, trackAllAccounts, planLabels, planLabelFor } = config;
   const logins = loginStore(ctx.secrets, loginKeySuffix(vscode.env.remoteName, readPinnedHost() ?? os.hostname())); // every stored Claude login (loginScope.ts)
   const savedProviderFilter = ctx.globalState.get<string>("providerFilter", "all");
   let providerFilter: AgentProvider | "all" =
@@ -959,7 +916,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let projectStrip: ProjectStrip | null = null; // set by refreshOnce, read by pushSessions
   const machineLink = new MachineLink();
   const sessionAccounts = new SessionAccounts();
-  const codexAccounts = new CodexAccounts();
   let peer: Peers | null = null; // the other Macs, read once per refresh
   let machineFilter = ctx.globalState.get<string>("machineFilter", "all"); // "all" or a computer's name, which means the same in the windows of all Macs
   let machineStrip: MachineStrip | null = null; // set by refreshOnce, read by pushSessions
@@ -1040,8 +996,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
       else if (key === "expandedAccounts" && value && typeof value === "object") void ctx.workspaceState.update("csm.expandedAccounts", value);
     },
     (email, excluded, clickedAt) => setExcludedViaCli(email, excluded, clickedAt),
-    (key, clickedAt) => void useResetFromPanel(key, clickedAt),
-    onBurnAction,
+    (key, clickedAt) => void resets.use(key, clickedAt),
+    (action, value) => burn.action(action, value),
   );
 
   type UseFinish = (ok: boolean, text: string, cliMs: number | null, running?: boolean) => void;
@@ -1159,80 +1115,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     );
   }
 
-  // --- Limit resets (pure logic in src/resets.ts) ----------------------------
-  // claude-switch installs only. Each account's gift resets come with its own usage
-  // poll (usageRequest asks for the cedar_ember block as well), so they cost no extra
-  // call. The last reading per account is kept in resets-<accountUuid>.json next to
-  // the usage snapshots and loaded at activation, so a reload shows it at once. A reset
-  // is spent only after a click and a modal confirm. Tokens are never refreshed here
-  // and the active login is never written.
-  const resetsByAccount = new Map<string, ResetsEntry>();
   const usageFail = new Map<string, UsageFail>(); // accountId -> how its latest usage poll failed (a good poll clears it; a rate limit also ends with its backoff)
-  const resetsLogged = new Map<string, string>(); // accountId -> last logged summary (a debug line only when it changes)
-  const resetsRequestIds = new Map<string, string>(); // "<accountId>|<grantId>" -> request_id of a claim that came back unresolved
-  let resetsClaiming = false;
-  let resetsDone: { at: number } | null = null; // the last finished Use click (at = its click time)
-  let cliUaCache: { at: number; ua: string | null } | undefined;
-  const resetsFetch: ResetsFetch = (url, init) => fetch(url, init);
-  const resetsOn = (): boolean => claudeEnabled() && switchInstalled();
-
-  /** The Claude Code CLI's User-Agent, looked up at most once a minute; null when the CLI is not installed. */
-  function cliUa(): string | null {
-    if (!cliUaCache || Date.now() - cliUaCache.at > 60_000) {
-      const ua = cliUserAgent({ home: os.homedir(), readdir: (d) => fs.readdirSync(d), realpath: (p) => fs.realpathSync(p) });
-      if (ua === null && cliUaCache?.ua !== null) log("resets: Claude Code CLI not found, usage polls carry no reset data");
-      cliUaCache = { at: Date.now(), ua };
-    }
-    return cliUaCache.ua;
-  }
-
-  /** The usage poll's request: it asks for the resets too only with claude-switch and the Claude Code CLI installed. */
-  function usageReq(token: string): { url: string; headers: Record<string, string> } {
-    const on = resetsOn();
-    return usageRequest(token, on, on ? cliUa() : null);
-  }
-
-  /** Keep the resets that came with an account's usage reading (ts in epoch s), in memory and on disk. */
-  function storeResets(id: string, ts: number, status: CedarEmber): void {
-    if (!resetsOn()) return;
-    const entry: ResetsEntry = { ts, status };
-    resetsByAccount.set(id, entry);
-    const file = resetsFilePath(MONITOR_DIR, id);
-    try {
-      if (file) writePrivateTextAtomic(file, resetsFileText(entry));
-    } catch (e) {
-      log(`resets: could not save acct ${id.slice(0, 8)}: ${String(e)}`);
-    }
-    const kinds = summarize(status, Date.now()).map((k) => `${k.kind}=${k.count}${k.usable ? "" : " (not usable)"}`).join(" ");
-    const line = `${status.eligible ? kinds || "none" : `ineligible (${status.ineligibleReason ?? "?"})`}${status.atLimit ? " · at limit" : ""}`;
-    if (resetsLogged.get(id) === line) return;
-    resetsLogged.set(id, line);
-    log(`resets: ${accountsFile.accounts.find((a) => a.id === id)?.email ?? `acct ${id.slice(0, 8)}`} ${line}`);
-  }
-
-  /** Adopt every saved reading newer than the one in memory (at activation, then other windows' polls); true when one was. */
-  function loadResetsFiles(): boolean {
-    let changed = false;
-    for (const a of accountsFile.accounts) {
-      const file = resetsFilePath(MONITOR_DIR, a.id);
-      let entry: ResetsEntry | null = null;
-      try {
-        entry = file ? parseResetsFile(fs.readFileSync(file, "utf8")) : null;
-      } catch {
-        entry = null; // no file yet
-      }
-      const cur = resetsByAccount.get(a.id);
-      if (entry && (!cur || entry.ts > cur.ts)) {
-        resetsByAccount.set(a.id, entry);
-        changed = true;
-      }
-    }
-    return changed;
-  }
-  if (resetsOn()) loadResetsFiles();
 
   /**
-   * Token and organization for a claim, never refreshed here: the keychain for the active login (read
+   * Token and organization for a reset claim (features/resets.ts), never refreshed here: the keychain for the active login (read
    * fresh, with the login re-checked after the read), else the claude-switch vault (decidePassiveSource;
    * the extension's own vault when the CLI has no file for it).
    */
@@ -1266,110 +1152,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return { token, orgUuid: orgOf(cli?.oauthAccount) ?? orgOf(ownIdent), why: "" };
   }
 
-  /** The section's payload: every Claude account the cards list, in card order, with its card's display name. */
-  function resetsPayload(cards: UsageProviderCard[]): ResetsPayload {
-    const now = Date.now();
-    const accounts: ResetsPayload["accounts"] = [];
-    for (const c of cards) {
-      if (c.provider !== "claude") continue;
-      const id = c.accountId ?? accountsFile.activeId; // the single "Claude" card is the active login
-      const email = accountsFile.accounts.find((a) => a.id === id)?.email;
-      if (!id || !email) continue;
-      accounts.push({ id, name: c.hdr?.name ?? c.label.replace(/^Claude · /, ""), email, active: c.active, ...accountView(resetsByAccount.get(id), usageFail.get(id), now) });
-    }
-    return {
-      total: resetsTotal(accounts.map((a) => resetsByAccount.get(a.id)), now),
-      ...(cliUa() === null ? { cliMissing: true } : {}),
-      accounts,
-      done: resetsDone,
-    };
-  }
-
-  /** A Use click: the host picks the grant from its own listing (never from the webview), confirms in a modal, then claims. */
-  async function useResetFromPanel(key: string, clickedAt?: number): Promise<void> {
-    const sep = key.lastIndexOf("|");
-    const id = key.slice(0, sep);
-    const kind = RESET_KINDS.find((k) => k === key.slice(sep + 1));
-    const email = accountsFile.accounts.find((a) => a.id === id)?.email;
-    const status = resetsByAccount.get(id)?.status;
-    const grant = status && kind ? pickGrant(status, kind, Date.now()) : null;
-    if (resetsClaiming) {
-      vscode.window.setStatusBarMessage("Limit resets: another reset is being used", 5000);
-    } else if (!resetsOn() || !kind || !email || !status || !grant) {
-      void vscode.window.showInformationMessage(`No usable ${kind ? KIND_LABEL[kind] : "reset"}${email ? ` on ${email}` : ""} right now.`);
-    } else if (observer.actionAllowed("accountWrites")) {
-      resetsClaiming = true;
-      try {
-        await confirmAndClaim(id, email, kind, status, grant);
-      } catch (e) {
-        log("resets: claim error " + String(e));
-      } finally {
-        resetsClaiming = false;
-      }
-    }
-    resetsDone = { at: typeof clickedAt === "number" ? clickedAt : Date.now() };
-    pushUsagePayload();
-  }
-
-  async function confirmAndClaim(id: string, email: string, kind: ResetKind, status: CedarEmber, grant: ResetGrant): Promise<void> {
-    const label = KIND_LABEL[kind];
-    const now = Date.now();
-    const count = summarize(status, now).find((r) => r.kind === kind)?.count ?? grant.resetsLeft;
-    const useBy = grant.endsAt ? ` · use by ${fmtUseBy(grant.endsAt, now)}` : "";
-    const pick = await vscode.window.showWarningMessage(
-      `Use a ${label} on ${email}?`,
-      { modal: true, detail: `${refillText(grant)}. ${count} left${useBy}.` },
-      "Use reset",
-    );
-    if (pick !== "Use reset") return;
-    const ua = cliUa();
-    const creds = await resetsCreds(id);
-    if (!ua || !creds.token || !creds.orgUuid) {
-      const why = !ua ? "Claude Code CLI not found" : !creds.token ? creds.why : "its organization is unknown";
-      log(`resets: claim ${email} ${grant.id} not sent: ${why}`);
-      void vscode.window.showWarningMessage(`The ${label} on ${email} was not used: ${why}.`);
-      return;
-    }
-    const slot = `${id}|${grant.id}`;
-    const retry = resetsRequestIds.get(slot);
-    const requestId = retry ?? randomUUID();
-    log(`resets: claim ${email} ${grant.id}${retry ? " (same request id as the unresolved try)" : ""}`);
-    const out = await claimReset(creds.token, creds.orgUuid, grant.id, requestId, ua, resetsFetch);
-    const result = out.ok
-      ? `${out.reply.result}${out.reply.reason ? ` (${out.reply.reason})` : ""}${out.reply.cleared.length ? ` · cleared ${out.reply.cleared.join(",")}` : ""}`
-      : out.kind === "invalid"
-        ? `not sent: malformed ${out.field}`
-        : `${out.kind}${out.httpStatus ? ` (HTTP ${out.httpStatus})` : ""}`;
-    log(`resets: claim ${email} ${grant.id} -> ${result}`);
-    const sent = out.ok || out.kind !== "invalid";
-    if (sent) {
-      if (claimUnresolved(out)) resetsRequestIds.set(slot, requestId);
-      else resetsRequestIds.delete(slot);
-    }
-    if (!out.ok || out.reply.result !== "reset") {
-      void vscode.window.showWarningMessage(describeClaim(out, label, email, Date.now()));
-      return;
-    }
-    const entry = resetsByAccount.get(id);
-    const after = entry ? withResetsLeft(entry.status, grant.id, out.reply.resetsLeft ?? Math.max(0, grant.resetsLeft - 1)) : undefined;
-    if (entry && after) storeResets(id, entry.ts, after); // kept on disk too; the reading time stays the poll's
-    const left = after ? summarize(after, Date.now()).find((r) => r.kind === kind)?.count ?? 0 : 0;
-    vscode.window.setStatusBarMessage(`${label} used on ${email} · ${left} left`, 10_000);
-    void vscode.commands.executeCommand("claudeSessionMonitor.refreshUsage"); // its polls bring the refilled limits and the resets
-  }
-
   host.registerView("claudeSessionMonitor.limits", limitsView);
 
-  // Limit burn: what each session spends, read from the transcripts (subagents
-  // included) every few seconds and ranked on the Usage limits view's Burn tab.
-  const BURN_HORIZON_MS = 5.5 * 3_600_000;
-  const burnTracker = new BurnTracker({ projectsDir: PROJECTS_DIR, horizonMs: BURN_HORIZON_MS });
-  const storedBurnWindow = ctx.globalState.get<number>("burnWindowMs", DEFAULT_BURN_WINDOW_MS);
-  let burnWindowMs = BURN_WINDOWS.some((w) => w.ms === storedBurnWindow) ? storedBurnWindow : DEFAULT_BURN_WINDOW_MS;
-  let burnScaleCache: Readonly<Record<string, number>> = ctx.globalState.get<Record<string, number>>("burnScaleByAcct") ?? {};
-  let burnShareBySession: Map<string, number> | null = null; // null until the first transcript scan finished
-  let burnHogId: string | null = null;
-  let lastBurnTick = 0;
   // Works tab: the plans live sessions work on, rebuilt every WORKS_EVERY_SEC from the session rows (works.ts).
   const WORKS_EVERY_SEC = 10;
   const worksReader = new WorksReader();
@@ -1384,20 +1168,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       transcriptPath: v.transcriptPath,
       planRefs: v.planRefs,
     }));
-  /** A Burn tab click: one of BURN_WINDOWS, or a session row to open. */
-  function onBurnAction(action: "open" | "window", value: string): void {
-    if (action === "window") {
-      const ms = Number(value);
-      if (!BURN_WINDOWS.some((w) => w.ms === ms)) return;
-      burnWindowMs = ms;
-      void ctx.globalState.update("burnWindowMs", ms);
-      void burnTick();
-      return;
-    }
-    const v = lastAllViews.find((session) => session.key === value);
-    if (v) void jumpToSession(v);
-  }
-
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   statusBar.command = "claudeSessionMonitor.focus";
   statusBar.show();
@@ -1405,9 +1175,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   const collector = new SessionCollector();
   const cockpitState = new CockpitStateReader({ file: cockpitStateFile(), log: (line) => log(line, "cockpit") }); // inert without its file
-  const lastSeen = new Map<string, GroupKey>();
-  const lastClosing = new Map<string, NonNullable<SessionView["closing"]>>(); // each session's newest observed closing line (notifyOnClosed)
-  const stuckNotified = new Set<string>();
   let recentCache: RecentTranscript[] = [];
   let lastViews: SessionView[] = [];
   let lastAllViews: SessionView[] = []; // this Mac's sessions: everything that acts on a session reads these
@@ -1430,22 +1197,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let usageNote: string | null = null;
   let lastUsageCheck = 0;
   let usageFetchInflight = false;
-  let codexClient: CodexAppServerClient | undefined;
-  let codexExecutable = "";
-  let codexRefreshInflight = false;
-  let lastCodexRefresh = 0;
-  let codexFailureCount = 0;
-  let codexRetryAfter = 0;
   let disposed = false;
-  let codexSnapshot: CodexProviderSnapshot = {
-    sessions: [],
-    usage: null,
-    health: { provider: "codex", state: "loading", message: "Connecting to Codex app-server…" },
-  };
-  // Extra Codex logins (setting codexExtraHomes): one app-server per CODEX_HOME, usage only, polled at most once a minute.
-  const codexExtras = new Map<string, { client: CodexAppServerClient; account: CodexExtraAccount }>();
-  let codexExtrasInflight = false;
-  let lastCodexExtrasRefresh = 0;
 
   // Boot from the shared snapshots so gauges render immediately (with an honest
   // "updated Xs ago" age) even before the first live fetch succeeds.
@@ -1460,9 +1212,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const s = readOfficialSnapshot(officialUsageFileFor(a.id));
     if (s?.gauges.length && s.ts) usageByAccount.set(a.id, { usage: { gauges: s.gauges, ts: s.ts }, stale: !!s.tokenStale });
   }
-  let firstPaintDone = false;
   let needsYouOnly = false;
   let workspaceOnlyOverride: boolean | undefined;
+  const workspaceOnly = (): boolean => workspaceOnlyOverride ?? cfg().get<boolean>("workspaceOnly", false);
   const dismissalTtlMs = 30 * 24 * 3600 * 1000;
   const storedDismissals = ctx.globalState.get<Array<{ key: string; at: number }>>(
     "dismissedSessionsV2",
@@ -1503,87 +1255,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   let resumeTimer: ReturnType<typeof setTimeout> | undefined;
   let resumeActive = false;
   let endSweep: (() => void) | undefined; // detaches the running sweep from its automation gate signal
-  let autoResumeTimer: ReturnType<typeof setTimeout> | undefined;
-  let autoResumeAt = 0;
-  // fireAt of the reset whose sweep started: that reset is not scheduled again.
-  let autoResumeDoneAt = 0;
-  let lastIdleRamWarn = 0;
   let focusCursor = "";
-
-  // Auto-resume: when sessions are limited, schedule one staggered resume sweep of
-  // those sessions for just after the window resets. A limited
-  // session's own choice (remote `autoResume`, autoResume.ts) overrides the setting.
-  function clearAutoResume(): void {
-    if (autoResumeTimer) clearTimeout(autoResumeTimer);
-    autoResumeTimer = undefined;
-    autoResumeAt = 0;
-  }
-
-  const autoResumeOverrides = () => readOverrides(ctx.globalState.get(OVERRIDES_KEY), Date.now());
-
-  function maybeScheduleAutoResume(views: SessionView[]): void {
-    if (!allowed("autoResume")) return; // observer mode: no sweep is ever scheduled
-    const all = autoResumeAll();
-    const limitedViews = claudeEnabled() ? limitedToResume(views, autoResumeOverrides(), all) : [];
-    if (!limitedViews.length) {
-      clearAutoResume();
-      return;
-    }
-    const nowMs = Date.now();
-    const g5 = activeUsage()?.gauges.find((g) => g.key === "session");
-    const target = nextReset(limitedViews, g5?.resetMs, nowMs);
-    if (!target || target < nowMs - RESET_PAST_MS) {
-      clearAutoResume();
-      return;
-    }
-    const fireAt = target + 90_000; // buffer so the limit has actually cleared
-    if (Math.abs(fireAt - autoResumeDoneAt) < 120_000) return; // this reset's sweep already ran
-    if (autoResumeTimer && Math.abs(fireAt - autoResumeAt) < 120_000) return; // close enough, keep it
-    clearAutoResume();
-    autoResumeAt = fireAt;
-    const delay = Math.max(5_000, fireAt - nowMs);
-    log(`auto-resume scheduled in ${Math.round(delay / 1000)}s`);
-    autoResumeTimer = setTimeout(() => {
-      autoResumeTimer = undefined;
-      autoResumeAt = 0;
-      if (disposed || !claudeEnabled() || resumeActive) return;
-      const held = automationGate.blocker("autoResume");
-      if (held) {
-        log(`auto-resume skipped: ${held}`);
-        return;
-      }
-      const queue = inThisWindow(sweepQueue(lastAllViews, autoResumeOverrides(), autoResumeAll()));
-      if (!queue.length) return; // every window sweeps its own sessions; one without any stays silent (and retries)
-      autoResumeDoneAt = fireAt; // started: later refreshes must not re-arm this reset every 5 s
-      vscode.window.showInformationMessage("Claude Sessions: limit reset — starting auto resume sweep.");
-      startResumeSweep(queue, "autoResume");
-    }, delay);
-  }
-
-  // Notify once when a gauge crosses the warn threshold, then re-arm only after
-  // it drops 5% below it (hysteresis). Dedup is keyed on the gauge key ALONE:
-  // g.resetMs drifts by a few hundred ms every poll, so keying the dedup on it
-  // meant the guard never matched and the extension re-notified on every poll.
-  const usageWarnedWindow = new Map<string, number>();
-  function checkUsageWarn(u: OfficialUsage): void {
-    const warnPct = cfg().get<number>("usageWarnPercent", 85);
-    if (warnPct <= 0) return;
-    for (const g of u.gauges) {
-      const windowId = g.resetMs ?? 0;
-      if (g.pct >= warnPct) {
-        if (usageWarnedWindow.has(g.key)) continue;
-        usageWarnedWindow.set(g.key, windowId);
-        const left = g.resetMs ? ` · resets in ${humanizeAge(Math.max(0, (g.resetMs - Date.now()) / 1000))}` : "";
-        const msg = `${g.label} at ${Math.round(g.pct)}%${left}`;
-        vscode.window.showWarningMessage(`⚠️ Claude usage: ${msg}`, "Show").then((ch) => {
-          if (ch === "Show") vscode.commands.executeCommand("claudeSessionMonitor.focus");
-        });
-        nativeNotify(cfg(), "Claude: usage high", msg);
-      } else if (g.pct < warnPct - 5) {
-        usageWarnedWindow.delete(g.key); // dropped 5% below threshold -> re-arm one notification
-      }
-    }
-  }
 
   const stopResume = (msg?: string) => {
     resumeActive = false;
@@ -1653,7 +1325,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           usageNote = "not signed in to Claude Code on this Mac (no keychain credentials) — log in, then refresh";
         return;
       }
-      const r = await fetchOfficialUsage(usageReq(creds.token));
+      const r = await fetchOfficialUsage(resets.usageRequest(creds.token));
       if (!r.ok && (r.status === 401 || r.status === 403)) {
         cachedCreds = undefined; // token rotated -> re-read keychain
         if (activeId) usageFail.set(activeId, { kind: "auth", httpStatus: r.status });
@@ -1677,7 +1349,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         usageByAccount.set(ident.id, { usage: r.usage, stale: false });
         writeOfficialSnapshot({ gauges: r.usage.gauges, ts: r.usage.ts, attemptTs: nowSec }, officialUsageFileFor(ident.id));
         usageFail.delete(ident.id);
-        if (r.resets) storeResets(ident.id, r.usage.ts, r.resets);
+        if (r.resets) resets.store(ident.id, r.usage.ts, r.resets);
         if (await captureWanted(ident, creds)) captureRetry = true; // vaulted by captureActiveLogin (fresh reads + settle window)
         const g5 = r.usage.gauges.find((g) => g.key === "session");
         const g7 = r.usage.gauges.find((g) => g.key === "weekly");
@@ -1690,7 +1362,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           sd_reset: g7?.resetMs ?? null,
           ts: nowSec,
         });
-        checkUsageWarn(r.usage);
+        notifications.usage(r.usage.gauges);
         maybeAutoRotate();
       } else if (r.status === 429) {
         const next = after429(cur, nowSec, r.retryAfterSec, ACTIVE_429_CAP_SEC);
@@ -1853,13 +1525,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
         }
         writeOfficialSnapshot({ ...(snap ?? { gauges: [], ts: 0 }), attemptTs: nowSec }, file);
         let used = token;
-        let r = await fetchOfficialUsage(usageReq(token));
+        let r = await fetchOfficialUsage(resets.usageRequest(token));
         if (!r.ok && (r.status === 401 || r.status === 403) && !keeperOwns) {
           const v2 = await readOwnLogin(a.id, cliOauth);
           const t2 = v2 ? await refreshStoredAccount(a.id, v2, true) : undefined;
           if (t2) {
             used = t2;
-            r = await fetchOfficialUsage(usageReq(t2));
+            r = await fetchOfficialUsage(resets.usageRequest(t2));
           }
         }
         const now2 = Date.now() / 1000;
@@ -1868,7 +1540,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
           usageByAccount.set(a.id, { usage: r.usage, stale: false });
           writeOfficialSnapshot({ gauges: r.usage.gauges, ts: r.usage.ts, attemptTs: now2 }, file);
           usageFail.delete(a.id);
-          if (r.resets) storeResets(a.id, r.usage.ts, r.resets);
+          if (r.resets) resets.store(a.id, r.usage.ts, r.resets);
           changed = true;
           log(`usage ok (acct ${a.id.slice(0, 8)}): ${r.usage.gauges.map((g) => `${g.key}=${Math.round(g.pct)}`).join(" ")}`);
         } else if (r.status === 401 || r.status === 403) {
@@ -1942,7 +1614,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   /** Whose login this is, per api/oauth/profile with the usage poll's headers; no request without a live access token. */
   async function askProfile(login: OAuthBlob | undefined): Promise<ProfileAnswer> {
     if (!login?.accessToken || !profileAskable(login, Date.now())) return { uuid: null, reason: "no live access token" };
-    return fetchProfileAnswer(usageReq(login.accessToken).headers, (url, init) => fetch(url, init));
+    return fetchProfileAnswer(resets.usageRequest(login.accessToken).headers, (url, init) => fetch(url, init));
   }
 
   /**
@@ -2482,137 +2154,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return usageForActive(accountsFile.activeId ?? null, { usage: officialUsage, acct: officialUsageAcct }, usageByAccount);
   }
 
-  function currentCodexClient(): CodexAppServerClient {
-    const executable = cfg().get<string>("codexExecutable", "codex").trim() || "codex";
-    if (!codexClient || codexExecutable !== executable) {
-      codexClient?.dispose();
-      codexExecutable = executable;
-      codexClient = new CodexAppServerClient(executable);
-    }
-    return codexClient;
-  }
-
-  function disposeCodexExtras(): void {
-    for (const x of codexExtras.values()) x.client.dispose();
-    codexExtras.clear();
-    lastCodexExtrasRefresh = 0;
-  }
-
-  function codexAccountsCtx(): CodexAccountsCtx {
-    const extras = [...codexExtras.values()].map((x) => x.account);
-    return { mainEmail: extras.length ? codexAccountEmail() : null, extras };
-  }
-
-  /** Usage of the logins in codexExtraHomes; returns true when a card changed. */
-  async function pollCodexExtras(now: number, executable: string): Promise<boolean> {
-    if (codexExtrasInflight || now - lastCodexExtrasRefresh < 60) return false;
-    const mainHome = expandHomePath(process.env.CODEX_HOME || "~/.codex");
-    // User value only: a workspace must not point the app-server at a CODEX_HOME (and its config.toml) of its choosing.
-    const userHomes = config.codexExtraHomes();
-    const homes = [...new Set((Array.isArray(userHomes) ? userHomes : [])
-      .filter((h): h is string => typeof h === "string" && (h.trim().startsWith("~/") || path.isAbsolute(h.trim())))
-      .map(expandHomePath))]
-      .filter((h) => h !== mainHome);
-    for (const [home, x] of codexExtras) {
-      if (!homes.includes(home)) {
-        x.client.dispose();
-        codexExtras.delete(home);
-      }
-    }
-    if (!homes.length) return false;
-    codexExtrasInflight = true;
-    lastCodexExtrasRefresh = now;
-    let changed = false;
-    try {
-      await Promise.all(
-        homes.map(async (home) => {
-          let entry = codexExtras.get(home);
-          if (!entry) {
-            entry = {
-              client: new CodexAppServerClient(executable, 10_000, home),
-              account: { home, email: null, usage: null, health: { provider: "codex", state: "loading", message: "Connecting to Codex app-server…" } },
-            };
-            codexExtras.set(home, entry);
-          }
-          const r = await entry.client.refreshUsage(now);
-          if (codexExtras.get(home) !== entry) return; // removed or replaced while in flight
-          const account: CodexExtraAccount = { home, email: codexAccountEmail(home), usage: r.usage, health: r.health };
-          const before = JSON.stringify({ ...entry.account, usage: entry.account.usage?.gauges, health: entry.account.health.state });
-          const after = JSON.stringify({ ...account, usage: account.usage?.gauges, health: account.health.state });
-          entry.account = account;
-          if (before !== after) changed = true;
-        }),
-      );
-    } finally {
-      codexExtrasInflight = false;
-    }
-    return changed;
-  }
-
-  async function pollCodex(force: boolean): Promise<void> {
-    if (disposed) return;
-    if (!codexEnabled()) {
-      codexClient?.dispose();
-      codexClient = undefined;
-      codexExecutable = "";
-      codexFailureCount = 0;
-      codexRetryAfter = 0;
-      disposeCodexExtras();
-      return;
-    }
-    const now = Date.now() / 1000;
-    const cadence = Math.max(3, cfg().get<number>("codexPollSeconds", 5));
-    if (!force && now < codexRetryAfter) return;
-    if (!force && now - lastCodexRefresh < cadence) return;
-    if (codexRefreshInflight) return;
-    codexRefreshInflight = true;
-    lastCodexRefresh = now;
-    let changed = false;
-    try {
-      const c = cfg();
-      const wsOnly =
-        workspaceOnlyOverride !== undefined
-          ? workspaceOnlyOverride
-          : c.get<boolean>("workspaceOnly", false);
-      const client = currentCodexClient();
-      const next = await client.refresh({
-        now,
-        maxAgeSec: c.get<number>("recentScanMaxAgeHours", 6) * 3600,
-        hideEndedOlderThanSec: c.get<number>("hideEndedAfterMinutes", 30) * 60,
-        showEnded: c.get<boolean>("showEnded", false),
-        workspaceCwd: wsOnly ? workspaceCwd() : undefined,
-        checkHooks: force,
-      });
-      // Ignore a late response from an executable/provider instance that was
-      // disabled or replaced while its request was in flight.
-      if (client === codexClient && codexEnabled()) {
-        changed = codexSignature(next) !== codexSignature(codexSnapshot);
-        codexSnapshot = next;
-        if (next.health.state === "degraded") {
-          codexFailureCount++;
-          const delay = Math.min(
-            300,
-            cadence * 2 ** Math.min(codexFailureCount - 1, 6),
-          );
-          codexRetryAfter = Date.now() / 1000 + delay;
-        } else {
-          codexFailureCount = 0;
-          codexRetryAfter = 0;
-        }
-      }
-      if (await pollCodexExtras(now, codexExecutable)) changed = true;
-    } finally {
-      codexRefreshInflight = false;
-    }
-    if (!disposed && changed) autoRefresh(); // an unchanged poll leaves the redraw to the timer
-  }
-
   /** Rebuild the sessions table payload (grouping, per-row stats, badge) and post it. */
   function pushSessions(views: SessionView[], allViews: SessionView[] = views): void {
     // Token hog: the biggest 5h consumer, only when it is a meaningful share.
     let hogId: string | null = null;
-    if (burnShareBySession) {
-      hogId = burnHogId; // priced and with subagents, so it decides once it is available
+    if (burn.shares()) {
+      hogId = burn.hogId(); // priced and with subagents, so it decides once it is available
     } else if (tokenUsage?.bySession5h) {
       const top = Object.entries(tokenUsage.bySession5h).sort((a, b) => b[1] - a[1])[0];
       if (top && top[1] >= 200_000 && top[1] >= tokenUsage.fiveHour * 0.25) hogId = top[0];
@@ -2635,7 +2182,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         countProviders(allViews),
         providerFilter,
         enabledProviders().map((provider) => {
-          if (provider === "codex") return codexSnapshot.health;
+          if (provider === "codex") return codex.snapshot().health;
           const notice = automationGate.notice(); // Claude Code failed the compatibility check
           return { provider: "claude", state: notice ? ("degraded" as const) : ("ready" as const), message: notice, updatedAt: Date.now() / 1000 };
         }),
@@ -2648,7 +2195,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
             : providerFilter !== "all" || needsYouOnly || (machineStrip && machineStrip.filter !== "all") || (projectStrip && projectFilter !== "all")
               ? "No sessions match the active filters."
               : "No recent Claude or Codex sessions. Start one and it will appear here.",
-        burnShareBySession,
+        burn.shares(),
         projectStrip,
         machineStrip,
         continuityWatch,
@@ -2661,47 +2208,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       if (g === "limited" || g === "waiting") badge++;
     }
     sessionsView.setBadge(badge, `${badge} session(s) waiting / limited`);
-  }
-
-  // Limit burn tick: tail the transcripts, turn spend into 5h-limit percent with
-  // the account's own gauge history, and push the ranked list to the Burn tab.
-  async function burnTick(): Promise<void> {
-    try {
-      await burnTracker.refresh();
-      if (disposed) return;
-      const nowMs = Date.now();
-      const samples = gaugeSamplesFromHistory(readLimitsHistory(240));
-      const latest = samples.length ? samples[samples.length - 1] : null;
-      const fresh = calibrate(samples, burnTracker.records(), { sinceTs: nowMs - BURN_HORIZON_MS });
-      const resolved = resolveScale(fresh, latest?.acct ?? null, burnScaleCache);
-      if (resolved.cache !== burnScaleCache) {
-        burnScaleCache = resolved.cache;
-        void ctx.globalState.update("burnScaleByAcct", burnScaleCache);
-      }
-      const summary5h = burnTracker.summary(5 * 3_600_000);
-      const top = summary5h.sessions[0];
-      burnShareBySession = burnShares(summary5h);
-      burnHogId = top && top.share >= 0.25 && top.cost >= 10 ? top.sessionId : null;
-      const listed = new Map(
-        lastAllViews.filter((v) => v.provider === "claude").map((v) => [v.sessionId, v] as const),
-      );
-      limitsView.updateBurn(
-        buildBurnPayload({
-          summary: burnTracker.summary(burnWindowMs),
-          scale: resolved.scale,
-          sessionPct: latest && nowMs - latest.ts <= 600_000 ? latest.pct : null,
-          nowMs,
-          lookup: (id) => {
-            const v = listed.get(id);
-            if (v) return { title: v.title, openId: v.key, ended: groupOf(v) === "ended" };
-            const dir = path.basename(burnTracker.cwdOf(id) ?? "");
-            return { title: burnTracker.titleOf(id) ?? `${dir || "session"} ${id.slice(0, 8)}`, openId: "", ended: true };
-          },
-        }),
-      );
-    } catch (e) {
-      log("burn tick error: " + String(e));
-    }
   }
 
   /** syncActive for ticks and watchers: re-render when the active login moved, or always when asked. */
@@ -2723,11 +2229,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
           c.usage,
           usageNote,
           c,
-          codexEnabled() ? codexSnapshot : null,
+          codexEnabled() ? codex.snapshot() : null,
           enabledProviders(),
           planLabels(),
           showTokenStats(),
-          codexEnabled() ? codexAccountsCtx() : undefined,
+          codexEnabled() ? codex.accounts() : undefined,
       );
       const installed = switchInstalled(); // without claude-switch: no block, no badges, the generic cards
       const panel = installed ? readPanel() : null;
@@ -2768,7 +2274,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         usePending: usePending?.email,
         useResult: useDone && Date.now() < useDone.until ? { email: useDone.email, at: useDone.at, ok: useDone.ok, text: useDone.text, ...(useDone.running ? { running: true } : {}) } : undefined,
         skipFailed: skipFailed && Date.now() < skipFailed.until ? { email: skipFailed.email, at: skipFailed.at } : undefined,
-        ...(installed && claudeEnabled() ? { resets: resetsPayload(providers) } : {}),
+        ...(installed && claudeEnabled() ? { resets: resets.payload(providers) } : {}),
       });
       renderStatusBar();
     } catch (e) {
@@ -2807,7 +2313,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       providerFilter = "all";
       void ctx.globalState.update("providerFilter", providerFilter);
     }
-    if (codexEnabled()) void pollCodex(false);
+    polls.refresh({ now });
 
     const maxAgeHours = c.get<number>("recentScanMaxAgeHours", 6);
     if (claudeEnabled() && now - lastRecentScan > 25) {
@@ -2842,11 +2348,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       }
     }
 
-    if (claudeEnabled() && now - lastBurnTick > 5) {
-      lastBurnTick = now;
-      void burnTick();
-    }
-
     // Follow the active login on every tick (a stat, a parse only on change) and
     // vault it, both independent of the usage API (and its 429 backoff): a
     // keychain read only on change / every 60 s.
@@ -2876,11 +2377,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
         }
       }
       void pollOtherAccounts(false);
-      if (resetsOn() && loadResetsFiles()) pushUsagePayload(); // Limit resets another window's polls saved
     }
 
-    const wsOnly =
-      workspaceOnlyOverride !== undefined ? workspaceOnlyOverride : c.get<boolean>("workspaceOnly", false);
+    const wsOnly = workspaceOnly();
 
     let claudeViews: SessionView[] = [];
     let collected = true;
@@ -2923,7 +2422,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
     let allViews = mergeProviderSessions(
       claudeViews,
-      codexEnabled() ? codexSnapshot.sessions : [],
+      codexEnabled() ? codex.snapshot().sessions : [],
     );
     // A failed collect or another provider or workspace filter starts the drop watch over (sessionLog.ts).
     const listScope = collected ? JSON.stringify([enabledProviders(), wsOnly && workspaceCwd()]) : "collect failed";
@@ -2957,8 +2456,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       allViews = allViews.map((v) => (v.provider === "claude" ? { ...v, account: emails.get(recorded.get(v.sessionId) ?? v.ownerId ?? "") } : v));
     }
     if (codexEnabled()) {
-      const homes = [...(process.env.CODEX_HOME ? [expandHomePath(process.env.CODEX_HOME)] : []), ...codexExtras.keys()];
-      const known = await clock.wait(codexAccounts.read(allViews.filter((v) => v.provider === "codex"), homes, Date.now()));
+      const known = await clock.wait(codex.sessionAccounts(allViews, Date.now()));
       if (disposed) return;
       allViews = allViews.map((v) => (v.provider === "codex" ? { ...v, account: known.get(v.sessionId) } : v));
     }
@@ -2987,8 +2485,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
       projectFilter = "all";
       void ctx.globalState.update("projectFilter", projectFilter);
     }
-    const settled = settledOverrides(autoResumeOverrides(), allViews); // a session's auto-resume choice ends with its limit
-    if (settled) void ctx.globalState.update(OVERRIDES_KEY, settled);
 
     let views = filterProvider(shown, providerFilter);
     machineStrip = null;
@@ -3017,42 +2513,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
 
     features.refresh({ now, views, shown, allViews, shared });
-
-    // Idle RAM advisory: waiting/your-turn sessions silent >1h holding real memory.
-    const idleThr = c.get<number>("idleRamWarnMb", 2000);
-    if (idleThr > 0 && now - lastIdleRamWarn > 3600) {
-      let rss = 0;
-      let cnt = 0;
-      for (const v of allViews) {
-        const g = groupOf(v);
-        if ((g === "done" || g === "waiting") && now - v.lastActivityMs / 1000 > 3600) {
-          const r = freshRes(v, resourceCache);
-          if (r) {
-            rss += r.rssMb;
-            cnt++;
-          }
-        }
-      }
-      if (cnt >= 2 && rss >= idleThr) {
-        lastIdleRamWarn = now;
-        vscode.window
-          .showInformationMessage(
-            `Agent Sessions: ${cnt} idle session(s) holding ${fmtMb(rss)} RAM — consider closing finished tabs.`,
-            "Show",
-          )
-          .then((ch) => {
-            if (ch === "Show") vscode.commands.executeCommand("claudeSessionMonitor.focus");
-          });
-      }
-    }
-
-    // Run on the first snapshot as well: checkStuck silently seeds sessions
-    // that were already stale before monitoring began. This also covers a
-    // provider whose first asynchronous snapshot arrives after first paint.
-    stages.safe("stuck check", () => checkStuck(allViews, stuckNotified, c, resourceCache, lastSeen));
-    stages.safe("transitions", () => detectTransitions(allViews, lastSeen, firstPaintDone, c));
-    stages.safe("transitions", () => detectClosed(allViews, lastClosing, firstPaintDone, c));
-    firstPaintDone = true;
 
     if (now - lastResourceSample > Math.max(1000, c.get<number>("resourceSampleMs", 8000)) / 1000) {
       lastResourceSample = now;
@@ -3369,11 +2829,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       vscode.commands.executeCommand("workbench.view.extension.claudeSessionMonitor"),
     ),
     vscode.commands.registerCommand("claudeSessionMonitor.toggleWorkspaceOnly", () => {
-      const current =
-        workspaceOnlyOverride !== undefined
-          ? workspaceOnlyOverride
-          : cfg().get<boolean>("workspaceOnly", false);
-      workspaceOnlyOverride = !current;
+      workspaceOnlyOverride = !workspaceOnly();
       vscode.window.showInformationMessage(
         workspaceOnlyOverride
           ? "Agent Sessions: this workspace only."
@@ -3554,7 +3010,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         claudeEnabled()
           ? captureActiveLogin(true).then(() => pollUsage(true)).then(() => pollOtherAccounts(true))
           : Promise.resolve(),
-        codexEnabled() ? pollCodex(true) : Promise.resolve(),
+        codex.poll(true),
       ]);
       try {
         if (switchInstalled() && allowed("accountWrites")) {
@@ -3678,15 +3134,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       refresh();
     }),
     { dispose: () => stopResume() },
-    { dispose: () => clearAutoResume() },
-    {
-      dispose: () => {
-        disposed = true;
-        codexClient?.dispose();
-        codexClient = undefined;
-        disposeCodexExtras();
-      },
-    },
+    { dispose: () => void (disposed = true) },
   );
 
   const autoRefresh = throttle(refresh, REFRESH_GAP_MS, () => lastRefreshMs);
@@ -3745,32 +3193,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
         e.affectsConfiguration("claudeSessionMonitor.codexExtraHomes")
       ) {
         if (e.affectsConfiguration("claudeSessionMonitor.enableClaude") && !claudeEnabled()) {
-          clearAutoResume();
+          autoResume.cancel();
           stopResume();
         }
-        lastCodexRefresh = 0;
-        lastCodexExtrasRefresh = 0;
-        if (
-          e.affectsConfiguration("claudeSessionMonitor.enableCodex") ||
-          e.affectsConfiguration("claudeSessionMonitor.codexExecutable")
-        ) {
-          codexClient?.dispose();
-          codexClient = undefined;
-          codexExecutable = "";
-          disposeCodexExtras();
-          codexFailureCount = 0;
-          codexRetryAfter = 0;
-          codexSnapshot = {
-            sessions: [],
-            usage: null,
-            health: {
-              provider: "codex",
-              state: "loading",
-              message: "Connecting to Codex app-server…",
-            },
-          };
-        }
-        void pollCodex(true);
+        codex.configChanged((setting) => e.affectsConfiguration(setting));
         refresh();
       }
     }),
@@ -3826,6 +3252,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
   // A closed resume terminal is no longer the session's.
   ctx.subscriptions.push(vscode.window.onDidCloseTerminal((t) => resumeTerminals.forget(t)));
 
+  const kernel: Kernel = { ctx, host, config, allowed, log };
+  // Background polls a refresh starts before it collects the sessions; it does not wait for them.
+  const polls = new FeatureRegistry<{ now: number }>(stages);
+  const codex = codexFeature(kernel, { workspaceOnly, changed: () => autoRefresh() });
+  ctx.subscriptions.push(polls.register(codex));
+
   // Refresh in panel order. The bridge sees all windows' tabs, auto-resume only this window's.
   const features = new FeatureRegistry<{ now: number; views: SessionView[]; shown: SessionView[]; allViews: SessionView[]; shared: SessionView[] }>(stages);
   features.register({ name: "sessions", refresh: ({ views, shown }) => pushSessions(views, shown) });
@@ -3838,11 +3270,31 @@ export function activate(ctx: vscode.ExtensionContext): void {
       limitsView.updateWorks(worksReader.build(workInputs(allViews), folders, Date.now()));
     },
   });
+  const burn = burnFeature(kernel, { rows: () => lastAllViews, show: (payload) => limitsView.updateBurn(payload), open: (v) => void jumpToSession(v) });
+  const burning = features.register(burn);
+  burning.start();
+  ctx.subscriptions.push(burning);
+  const resets = resetsFeature(kernel, {
+    accounts: () => accountsFile,
+    usageFail: (id) => usageFail.get(id),
+    credentials: resetsCreds,
+    mayClaim: () => observer.actionAllowed("accountWrites"),
+    save: writePrivateTextAtomic,
+    changed: pushUsagePayload,
+  });
+  features.register(resets).start(); // before the limits: they show what it loads
   features.register({ name: "limits", refresh: pushUsagePayload });
 
   // Each feature start below fails alone: the others and the first refresh still run.
   // Observer mode (observerMode.ts) skips the bridge and the restart guard and keeps wakes and continuity disabled.
-  const kernel: Kernel = { ctx, host, config, allowed, log };
+  const autoResume = autoResumeFeature(kernel, {
+    rows: () => lastAllViews,
+    sessionResetMs: () => activeUsage()?.gauges.find((g) => g.key === "session")?.resetMs,
+    gate: () => automationGate,
+    sweeping: () => resumeActive,
+    inThisWindow,
+    sweep: (queue) => startResumeSweep(queue, "autoResume"),
+  });
   const remote = remoteFeature(kernel, {
     rows: () => lastAllViews,
     accounts: remoteAccounts,
@@ -3855,19 +3307,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
     disposed: () => disposed,
     rivalLabels,
     typeIntoFocused: typeIntoFocusedSession,
-    autoResume: {
-      row: (v) => rowAutoResume(v, autoResumeOverrides(), autoResumeAll(), autoResumeAt),
-      set: async (v, on) => {
-        await ctx.globalState.update(OVERRIDES_KEY, withOverride(autoResumeOverrides(), v.sessionId, on, Date.now()));
-        maybeScheduleAutoResume(lastAllViews);
-      },
-      sweepAt: () => autoResumeAt,
-    },
+    autoResume,
     dirs: { monitorDir: MONITOR_DIR, healthDir: HEALTH_DIR },
     holdsChanged: () => healthNow?.(),
   });
   if (allowed("remoteBridge")) features.register(remote).start();
-  features.register({ name: "auto-resume", refresh: ({ allViews }) => maybeScheduleAutoResume(allViews) });
+  ctx.subscriptions.push(features.register(autoResume));
 
   const machine = nodeProbes();
   const probes = vscode.env.remoteName ? { ...machine, idleMs: windowIdleMs(ctx) } : machine;
@@ -3875,7 +3320,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const automationOn: Record<Automation, () => boolean> = {
     wake: config.wake,
     continuity: config.continuity,
-    autoResume: () => autoResumeAll() || Object.values(autoResumeOverrides()).some((o) => o.enabled),
+    autoResume: autoResume.wanted,
     typingSweep: () => true,
     remoteTyping: () => remoteFlag("remote.typeFallback"),
   };
@@ -3945,6 +3390,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     claudeTabs: () => vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.filter(isClaudePanelTab).length, 0),
   });
   if (allowed("crashReload")) features.register({ name: "crash reload", start: startCrashReload }).start();
+  const notifications = notificationsFeature(kernel, { stages, resources: (v) => freshRes(v, resourceCache), openTranscript });
+  features.register(notifications); // last in the refresh order
   // The commands of a feature observer mode keeps off say so instead of "command not found".
   for (const { command, feature } of observer.offCommands()) {
     ctx.subscriptions.push(vscode.commands.registerCommand(command, () => observer.actionAllowed(feature)));
@@ -3967,12 +3414,16 @@ export function activate(ctx: vscode.ExtensionContext): void {
     enabled: () => ({
       sessions: claudeEnabled() || codexEnabled(),
       limits: claudeEnabled(),
+      codex: codex.enabled(),
+      burn: burn.enabled(),
+      resets: resets.enabled(),
       remote: remote.enabled(),
-      autoResume: allowed("autoResume") && claudeEnabled() && autoResumeAll(),
+      autoResume: autoResume.enabled(),
       continuity: continuity.enabled(),
       wake: wake.enabled(),
       restartGuard: restartGuard.enabled(),
       dailyReload: allowed("dailyReload") && config.dailyReload(),
+      notifications: notifications.enabled(),
     }),
     failures: () => stages.lastFailures(),
     refresh: refreshMs,
@@ -4218,140 +3669,6 @@ function buildSessionsPayload(
     health,
     emptyMessage,
   };
-}
-
-// ---------------------------------------------------------------------------
-// Notifications
-// ---------------------------------------------------------------------------
-
-function detectTransitions(
-  views: SessionView[],
-  lastSeen: Map<string, GroupKey>,
-  firstPaintDone: boolean,
-  c: vscode.WorkspaceConfiguration,
-): void {
-  const notifyWaiting = c.get<boolean>("notifyOnWaiting", true);
-  const notifyLimited = c.get<boolean>("notifyOnLimited", true);
-  const notifyDone = c.get<boolean>("notifyOnDone", false);
-
-  const present = new Set<string>();
-  for (const v of views) {
-    present.add(v.key);
-    const g = groupOf(v);
-    const prev = lastSeen.get(v.key);
-    lastSeen.set(v.key, g);
-
-    // A provider may deliver its first snapshot after the panel's first paint.
-    // Seed that row silently: only a transition from a state we have actually
-    // observed should notify.
-    if (!firstPaintDone || prev === undefined) continue;
-    if (prev === g) continue;
-
-    if (g === "limited" && notifyLimited) {
-      const reset = v.resetText ? ` (reset ${v.resetText})` : "";
-      toast("error", `🔴 ${providerLabel(v.provider)} limited: "${truncate(v.title, 48)}" · ${v.sub}${reset}`, v);
-      nativeNotify(c, `${providerLabel(v.provider)}: limited`, `${truncate(v.title, 48)} · ${v.sub}${reset}`);
-    } else if (g === "waiting" && notifyWaiting) {
-      const msg = v.notifMessage ? ` · ${truncate(v.notifMessage, 60)}` : "";
-      toast("warn", `🟡 ${providerLabel(v.provider)} waiting: "${truncate(v.title, 48)}"${msg}`, v);
-      nativeNotify(c, `${providerLabel(v.provider)}: waiting for you`, `${truncate(v.title, 48)}${msg}`);
-    } else if (g === "done" && notifyDone) {
-      toast("info", `🔵 ${providerLabel(v.provider)} — your turn: "${truncate(v.title, 48)}"`, v);
-    }
-  }
-  for (const id of [...lastSeen.keys()]) if (!present.has(id)) lastSeen.delete(id);
-}
-
-/**
- * notifyOnClosed: one native notification when a session whose newest observed
- * closing line was ⏳ is now seen with ✅ (finished) or 🟡 (waits for you). Only
- * transitions observed while the extension runs count; a working turn in between
- * keeps the ⏳ it was last seen with.
- */
-function detectClosed(
-  views: SessionView[],
-  lastClosing: Map<string, NonNullable<SessionView["closing"]>>,
-  firstPaintDone: boolean,
-  c: vscode.WorkspaceConfiguration,
-): void {
-  const notify = c.get<boolean>("notifyOnClosed", false);
-  const present = new Set<string>();
-  for (const v of views) {
-    present.add(v.key);
-    if (!v.closing) continue;
-    const prev = lastClosing.get(v.key);
-    lastClosing.set(v.key, v.closing);
-    if (!notify || !firstPaintDone || prev?.kind !== "pending") continue;
-    if (v.closing.kind === "done") nativeNotify(c, `✅ ${truncate(v.title, 48)}: finished`, v.closing.text);
-    else if (v.closing.kind === "blocked") nativeNotify(c, `🟡 ${truncate(v.title, 48)}: waits for you`, v.closing.text);
-  }
-  for (const id of [...lastClosing.keys()]) if (!present.has(id)) lastClosing.delete(id);
-}
-
-function checkStuck(
-  views: SessionView[],
-  stuckNotified: Set<string>,
-  c: vscode.WorkspaceConfiguration,
-  cache: Map<number, ResStat>,
-  seenBefore: ReadonlyMap<string, GroupKey>,
-): void {
-  const mins = c.get<number>("stuckAlertMinutes", 5);
-  if (mins <= 0) return;
-  const now = Date.now() / 1000;
-  const present = new Set<string>();
-  for (const v of views) {
-    present.add(v.key);
-    if (groupOf(v) === "working") {
-      // A silent transcript with real CPU load means "still computing", not stuck.
-      const r = freshRes(v, cache);
-      const cpuBusy = !!r && r.cpu >= 5;
-      const age = v.lastActivityMs ? now - v.lastActivityMs / 1000 : 0;
-      if (age > mins * 60 && !cpuBusy) {
-        // When a provider's first asynchronous snapshot is already stale,
-        // remember it without producing a startup alert. Once it becomes
-        // active/non-working the sentinel is cleared, so a later real crossing
-        // of the threshold can still notify.
-        if (!seenBefore.has(v.key)) {
-          stuckNotified.add(v.key);
-          continue;
-        }
-        if (!stuckNotified.has(v.key)) {
-          stuckNotified.add(v.key);
-          const msg = `${truncate(v.title, 48)} · ${Math.round(age / 60)}m silent`;
-          vscode.window.showWarningMessage(`⚠️ Possibly stuck: ${msg}`, "Show").then((ch) => {
-            if (ch === "Show") vscode.commands.executeCommand("claudeSessionMonitor.focus");
-          });
-          nativeNotify(c, `${providerLabel(v.provider)}: possibly stuck`, msg);
-        }
-      } else {
-        stuckNotified.delete(v.key);
-      }
-    } else {
-      stuckNotified.delete(v.key);
-    }
-  }
-  for (const id of [...stuckNotified]) if (!present.has(id)) stuckNotified.delete(id);
-}
-
-function toast(level: "error" | "warn" | "info", message: string, v: SessionView): void {
-  const fn =
-    level === "error"
-      ? vscode.window.showErrorMessage
-      : level === "warn"
-        ? vscode.window.showWarningMessage
-        : vscode.window.showInformationMessage;
-  fn(message, "Show", "Transcript").then((choice) => {
-    if (choice === "Show") vscode.commands.executeCommand("claudeSessionMonitor.focus");
-    else if (choice === "Transcript") openTranscript(v);
-  });
-}
-
-function nativeNotify(c: vscode.WorkspaceConfiguration, title: string, message: string): void {
-  if (!c.get<boolean>("nativeNotifications", true)) return;
-  if (process.platform !== "darwin") return;
-  const esc = (s: string) => s.replace(/["\\]/g, " ").replace(/[\r\n]+/g, " ").slice(0, 200);
-  const script = `display notification "${esc(message)}" with title "${esc(title)}" sound name "Glass"`;
-  execFile("osascript", ["-e", script], { timeout: 4000 }, () => {});
 }
 
 // ---------------------------------------------------------------------------

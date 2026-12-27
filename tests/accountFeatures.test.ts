@@ -31,7 +31,7 @@ import { officialUsageFileFor, type AccountsFile } from "../src/core";
 import { accountSwitcher } from "../src/features/accountSwitch";
 import { activeAccountFeature } from "../src/features/activeAccount";
 import { captureFeature } from "../src/features/capture";
-import { loginVault } from "../src/features/loginVault";
+import { loginVault, SWITCH_LOCK_FILE } from "../src/features/loginVault";
 import { usageFeature } from "../src/features/usage";
 import { featureStatuses } from "../src/health";
 import { AccountState } from "../src/kernel/accountState";
@@ -249,6 +249,7 @@ describe("usage polls and stored logins", () => {
 
   it("a switch during a poll: the late answer is not shown as the new login's, which is polled after it", async () => {
     const w = build();
+    w.owner.set("a1", A);
     await w.keep(B, "b1");
     w.used.set("a1", 90).set("b1", 20);
     w.during.set("usage a1", () => w.switcher.switchToAccount(B));
@@ -297,21 +298,37 @@ describe("usage polls and stored logins", () => {
     expect(registry().accounts.map((a) => a.id)).toEqual([A, B]);
   });
 
-  it("a switch and a renewal of the same login never run at once", async () => {
+  it("a switch waits for a renewal of the same login and uses the new one; a renewal during a switch is left out", async () => {
     const w = build();
-    await w.keep(B, "b1", Date.now() + 3 * 60_000);
+    w.owner.set("a1", A);
+    await w.keep(B, "b1", Date.now() + 60_000);
     w.renew.set("r-b1", "b2");
     w.used.set("b2", 20);
-    w.during.set("refresh r-b1", () => w.switcher.switchToAccount(B));
+    let running: Promise<unknown> | undefined;
+    w.during.set("refresh r-b1", () => void (running = w.switcher.switchToAccount(B)));
     await w.vault.refreshStoredAccount(B, w.stored(B)!, false);
-    expect(rec.notes).toEqual([expect.stringContaining("token renewal is running")]);
     expect(JSON.parse(rec.keychain).claudeAiOauth.accessToken).toBe("a1");
-    let during: Promise<unknown> | undefined;
-    w.during.set("profile a1", () => (during = w.vault.refreshStoredAccount(B, w.stored(B)!, true)));
-    await w.switcher.switchToAccount(B);
-    expect(await during).toBeUndefined();
-    expect(w.sent("refresh")).toHaveLength(1);
+    w.during.set("profile a1", async () => expect(await w.vault.refreshStoredAccount(B, w.stored(B)!, true)).toBeUndefined());
+    await running;
+    expect(w.sent("refresh")).toEqual(["refresh r-b1"]);
     expect(JSON.parse(rec.keychain).claudeAiOauth.accessToken).toBe("b2");
+  });
+
+  it("a login that another window renewed, or that Claude Code uses by now, is not renewed", async () => {
+    const w = build();
+    await w.keep(B, "b1", Date.now() + 3 * 60_000);
+    const read = w.stored(B)!;
+    w.renew.set("r-b1", "b2");
+    signIn(B, "b9"); // a finished switch this window has not followed yet
+    expect(await w.vault.refreshStoredAccount(B, read, true)).toBeUndefined();
+    signIn(A, "b1"); // one that only wrote the keychain
+    expect(await w.vault.refreshStoredAccount(B, read, true)).toBeUndefined();
+    signIn(A, "a1");
+    await w.keep(B, "b3");
+    expect(await w.vault.refreshStoredAccount(B, read, true)).toBeUndefined();
+    expect(w.sent("refresh")).toEqual([]);
+    await w.keep(B, "b1");
+    expect(await w.vault.refreshStoredAccount(B, read, true)).toBe("b2");
   });
 
   it("a token polled before ~/.claude.json named its account is not held to the old account", async () => {
@@ -456,14 +473,14 @@ describe("login capture", () => {
     expect(registry().activeId).toBe(B);
   });
 
-  it("a login replaced while its profile is asked is not stored over a newer one of the same account", async () => {
+  it.each(["then replaced", "still named"])("a login of an account with a newer one stored while its profile is asked, %s, is not stored over it", async (now) => {
     const w = build();
     w.owner.set("a1", A);
     await w.capture.capture(false);
     later(3_000);
     w.during.set("profile a1", async () => {
       await w.keep(A, "a2", Date.now() + 7_200_000); // what a finished switch leaves: the CLI had renewed the token
-      signIn(B, "b1");
+      if (now === "then replaced") signIn(B, "b1");
     });
     await w.capture.capture(false);
     expect(w.stored(A)).toMatchObject({ accessToken: "a2" });
@@ -481,6 +498,7 @@ describe("login capture", () => {
 
   it("does not read a login while an account switch writes it", async () => {
     const w = build();
+    w.owner.set("a1", A);
     await w.keep(B, "b1");
     let during: Promise<void> | undefined;
     let reads = 0;
@@ -498,6 +516,7 @@ describe("login capture", () => {
 describe("account switches", () => {
   it("writes the target's login for Claude Code, keeps the old one, and polls with the new token", async () => {
     const w = build();
+    w.owner.set("a1", A);
     await w.keep(B, "b1");
     w.used.set("a1", 10).set("b1", 20);
     await w.usage.pollUsage(false);
@@ -526,6 +545,7 @@ describe("account switches", () => {
 
   it("a second switch and a remote one wait for the running one; refused writes change nothing", async () => {
     const w = build();
+    w.owner.set("a1", A);
     await w.keep(B, "b1");
     w.used.set("b1", 20);
     const running = w.switcher.switchToAccount(B);
@@ -542,6 +562,7 @@ describe("account switches", () => {
 
   it("a remote switch without claude-switch does it here", async () => {
     const w = build();
+    w.owner.set("a1", A);
     await w.keep(B, "b1");
     w.used.set("b1", 20);
     expect(await w.switcher.remoteSwitch(EMAIL[B])).toMatchObject({ ok: true });
@@ -590,6 +611,23 @@ describe("account switches", () => {
     expect(rec.notes).toHaveLength(1);
   });
 
+  it("an automatic switch that finds the lock held says nothing and tries again at the next poll", async () => {
+    const w = build();
+    await w.keep(A, "a1");
+    await w.keep(B, "b1");
+    w.used.set("a1", 95).set("b1", 20);
+    await w.usage.pollOtherAccounts(false);
+    w.settings.set("autoRotate", true);
+    fs.writeFileSync(SWITCH_LOCK_FILE, `${process.pid} ${Date.now()} other`);
+    await w.usage.pollUsage(true);
+    await vi.waitFor(() => expect(w.switcher.switching()).toBe(false));
+    expect(rec.notes).toEqual([]);
+    fs.rmSync(SWITCH_LOCK_FILE);
+    await w.usage.pollUsage(true);
+    await vi.waitFor(() => expect(registry().activeId).toBe(B));
+    await vi.waitFor(() => expect(w.switcher.switching()).toBe(false));
+  });
+
   it("does not rotate when another window already switched", async () => {
     const w = build();
     await w.keep(B, "b1");
@@ -615,6 +653,18 @@ describe("account switches", () => {
     expect(w.stored(A)).toMatchObject({ accessToken: "a1" });
     expect(fs.existsSync(officialUsageFileFor(B))).toBe(false);
     expect(w.accounts.usage.has(B)).toBe(false);
+    expect(registry().accounts.map((a) => a.id)).toEqual([A]);
+  });
+
+  it("forgetting waits for a renewal under way, which leaves nothing of the account behind", async () => {
+    const w = build();
+    await w.keep(B, "b1", Date.now() + 60_000);
+    w.renew.set("r-b1", "b2");
+    let forgetting: Promise<void> | undefined;
+    w.during.set("refresh r-b1", () => void (forgetting = w.switcher.forgetOtherAccounts()));
+    expect(await w.vault.refreshStoredAccount(B, w.stored(B)!, false)).toBe("b2");
+    await forgetting;
+    expect([...w.secrets.keys()].filter((key) => key.includes(B))).toEqual([]);
     expect(registry().accounts.map((a) => a.id)).toEqual([A]);
   });
 

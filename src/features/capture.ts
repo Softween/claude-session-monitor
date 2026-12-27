@@ -128,9 +128,8 @@ export function captureFeature(kernel: Kernel, deps: CaptureFeatureDeps): Captur
     const mtimeMs = await login.identityMtimeMs();
     const current = mtimeMs === undefined ? undefined : await login.identityAt(mtimeMs);
     const moved = current?.id !== ident.id; // another login while the profile was asked: this one is still kept for later
-    const vaulted = moved ? await vault.readVaultOauth(ident.id) : undefined;
-    // A switch stores the login it replaces itself, maybe with a newer token.
-    if (deps.switching() || (vaulted && (vaulted.expiresAt ?? 0) >= (creds.expiresAt ?? 0))) return "unconfirmed";
+    // A switch, here or in another window, stores the login it replaces itself, maybe with a newer token.
+    if (deps.switching() || !(await captureWanted(ident, creds))) return "unconfirmed";
     if (!(await writeVault(ident, creds, owners))) return "failed";
     vault.loginStored(ident.id);
     const disk = readAccountsFile();

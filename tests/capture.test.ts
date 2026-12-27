@@ -31,6 +31,10 @@ describe("decideCapture", () => {
   it("stores when the refresh token changed", () => {
     expect(decideCapture({ identity: ident, keychain: blob({ refreshToken: "rt-2" }), vaulted: blob() })).toBe("store");
   });
+  it("skips when the vaulted blob is newer: a switch or a renewal stored it", () => {
+    expect(decideCapture({ identity: ident, keychain: blob({ refreshToken: "rt-0", expiresAt: 500 }), vaulted: blob() })).toBe("skip");
+    expect(decideCapture({ identity: ident, keychain: blob({ refreshToken: "rt-0", expiresAt: undefined }), vaulted: blob() })).toBe("store");
+  });
   it("stores when the access token or expiry changed", () => {
     expect(decideCapture({ identity: ident, keychain: blob({ accessToken: "at-2" }), vaulted: blob() })).toBe("store");
     expect(decideCapture({ identity: ident, keychain: blob({ expiresAt: 2_000 }), vaulted: blob() })).toBe("store");

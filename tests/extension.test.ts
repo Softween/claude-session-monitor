@@ -2232,7 +2232,7 @@ describe("active login and Use this account", () => {
     const keychainWrites = () => rec.execFiles.filter((a) => a[0] === "security" && a[1][0] === "add-generic-password").length;
     const writesBefore = keychainWrites();
     try {
-      const secrets = new Map(storedAs(loginOf("b", 6 * 3_600_000), UB));
+      const secrets = new Map([...storedAs(loginOf("a", 3_600_000), UA), ...storedAs(loginOf("b", 6 * 3_600_000), UB)]);
       if (marked) secrets.set(`csm.origin.${UB}`, tokenFingerprint("rt-b")!);
       await passivePass(secrets, undefined, 200);
       await rec.commands.get("claudeSessionMonitor.switchToBestAccount")!();

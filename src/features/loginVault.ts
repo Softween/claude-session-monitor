@@ -183,6 +183,16 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
   }
 
   /**
+   * Whether `oauth` is still the stored login of an account that is not signed in, asked under the lock: since it was
+   * read another window may have renewed it or switched to it, and its refresh token works once.
+   */
+  async function stillPassive(id: string, oauth: OAuthBlob): Promise<boolean> {
+    if ((await readVaultOauth(id))?.refreshToken !== oauth.refreshToken) return false;
+    if ((await login.identity())?.id === id) return false;
+    return !oauth.refreshToken || (await login.credentials())?.oauth?.refreshToken !== oauth.refreshToken; // a switch writes the keychain before ~/.claude.json
+  }
+
+  /**
    * Refresh an INACTIVE account's stored token pair (never the active login:
    * Claude Code owns that one), nor a login the profile gave to another account
    * (seedOwnerConfirmed): refreshing it as this account would rotate the other
@@ -199,7 +209,7 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
     const release = acquireSwitchLock(SWITCH_LOCK_FILE);
     if (!release) return undefined; // a switch may be writing this very login: the next poll tries again
     try {
-      return await renew(id, oauth);
+      return (await stillPassive(id, oauth)) ? await renew(id, oauth) : undefined;
     } finally {
       release();
     }

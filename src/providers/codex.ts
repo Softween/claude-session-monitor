@@ -113,6 +113,7 @@ export interface CodexRefreshOptions {
   hideEndedOlderThanSec: number;
   showEnded: boolean;
   workspaceCwd?: string;
+  checkHooks?: boolean; // ask for the hooks' trust now, whatever the last answer's age
 }
 
 export interface CodexProviderSnapshot {
@@ -587,6 +588,13 @@ function safeErrorMessage(error: unknown): string {
   return `Codex app-server unavailable: ${raw.replace(os.homedir(), "~").slice(0, 180)}`;
 }
 
+/**
+ * hooks/list makes the app-server read every hook and plugin again, about 2 s of processor time a call (the other
+ * requests take about 20 ms), and its answer changes only when the user edits or trusts a hook.
+ */
+const HOOKS_EVERY_SEC = 300;
+const HOOKS_RETRY_SEC = 60; // after a request that failed
+
 export class CodexAppServerClient {
   private proc?: ChildProcessWithoutNullStreams;
   private lines?: readline.Interface;
@@ -595,6 +603,7 @@ export class CodexAppServerClient {
   private pending = new Map<number, PendingRequest>();
   private disposed = false;
   private lastGood?: CodexProviderSnapshot;
+  private hooks?: { list: PromiseSettledResult<unknown>; cwd?: string; nextAt: number };
 
   constructor(
     private readonly executable = "codex",
@@ -631,10 +640,9 @@ export class CodexAppServerClient {
   async refresh(opts: CodexRefreshOptions): Promise<CodexProviderSnapshot> {
     try {
       const threads = await this.listThreads(opts);
-      const [rateLimits, accountUsage, hooksList] = await Promise.allSettled([
-        this.request("account/rateLimits/read"),
-        this.request("account/usage/read"),
-        this.request("hooks/list", { cwds: opts.workspaceCwd ? [opts.workspaceCwd] : [] }),
+      const [[rateLimits, accountUsage], hooksList] = await Promise.all([
+        Promise.allSettled([this.request("account/rateLimits/read"), this.request("account/usage/read")]),
+        this.listHooks(opts),
       ]);
       const hooks = readCodexHookStatuses();
       const sessions = mapCodexThreads(threads, hooks, opts);
@@ -673,6 +681,16 @@ export class CodexAppServerClient {
     this.proc?.kill("SIGTERM");
     this.proc = undefined;
     this.ready = undefined;
+  }
+
+  private async listHooks(opts: CodexRefreshOptions): Promise<PromiseSettledResult<unknown>> {
+    const last = this.hooks?.cwd === opts.workspaceCwd ? this.hooks : undefined;
+    if (last && !opts.checkHooks && opts.now < last.nextAt) return last.list;
+    const [asked] = await Promise.allSettled([this.request("hooks/list", { cwds: opts.workspaceCwd ? [opts.workspaceCwd] : [] })]);
+    const failed = asked.status === "rejected";
+    const list = failed && last ? last.list : asked;
+    this.hooks = { list, cwd: opts.workspaceCwd, nextAt: opts.now + (failed ? HOOKS_RETRY_SEC : HOOKS_EVERY_SEC) };
+    return list;
   }
 
   private async listThreads(opts: CodexRefreshOptions): Promise<CodexThread[]> {

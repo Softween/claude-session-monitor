@@ -5,7 +5,8 @@ import * as os from "os";
 import { TabInputWebview, env as vscodeEnv, window as vscodeWindow, workspace as vscodeWorkspace } from "vscode";
 
 // Isolate the extension from the real home: core derives its dirs from os.homedir().
-const HOME = "/tmp/csm-ext-test";
+// One folder per run: every test empties it, so a second run at the same time would delete this one's files.
+const HOME = vi.hoisted(() => `/tmp/csm-ext-test-${process.pid}`);
 
 const rec = vi.hoisted(() => ({
   commands: new Map<string, (...a: any[]) => any>(),
@@ -39,7 +40,7 @@ const rec = vi.hoisted(() => ({
 
 vi.mock("os", async (orig) => {
   const real = await orig<typeof import("os")>();
-  return { ...real, homedir: () => "/tmp/csm-ext-test", userInfo: () => ({ username: "tester" }) };
+  return { ...real, homedir: () => HOME, userInfo: () => ({ username: "tester" }) };
 });
 
 // No real process spawns (keychain / ps / osascript).
@@ -955,6 +956,7 @@ describe("extension activate()", () => {
   });
 
   it("backs off automatic Codex retries after a missing CLI but manual refresh forces one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); // the 5 s poll interval must not pass by itself
     rec.config.set("enableClaude", false);
     rec.config.set("enableCodex", true);
     rec.config.set("codexPollSeconds", 5);
@@ -1953,7 +1955,7 @@ describe("active login and Use this account", () => {
       await vi.waitFor(() => expect(debugLog()).toContain("cli vault seeded (acct bbbbbbbb)"));
       expect(fs.statSync(`${SW}/vault/${UB}.json`).mode & 0o777).toBe(0o600);
       vi.setSystemTime(Date.now() + 2 * 3_600_000); // the seeded token expires before the keeper refreshed it
-      await vi.waitFor(() => expect(debugLog()).toContain("acct bbbbbbbb: tokens expired, waiting for claude-switch keeper"), { timeout: 5000 });
+      await vi.waitFor(() => expect(debugLog()).toContain("acct bbbbbbbb: tokens expired, waiting for claude-switch keeper"), { timeout: 45_000 }); // the next poll, about 1.5 s of real time
       expect(debugLog()).not.toContain("oauth refresh failed");
       await vi.waitFor(() => expect(card(posted[posted.length - 1], UB).note).toBe("waiting for claude-switch keeper"));
       expect(posted[posted.length - 1].switchHtml).toContain("claude-switch: no data (file missing)");

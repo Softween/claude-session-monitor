@@ -10,7 +10,7 @@ import { loadRuntime } from "../src/loadRuntime";
 
 const API = Symbol.for("claudeSessionMonitor.vscode");
 const SHIM = path.resolve(__dirname, "../src/vscodeShim.cjs");
-const api = { version: "1.0.0" } as unknown as typeof import("vscode");
+const api = { flags: v8Flags.set } as unknown as typeof import("vscode");
 
 describe("loadRuntime", () => {
   let dir: string;
@@ -32,7 +32,13 @@ describe("loadRuntime", () => {
     expect(API in globalThis).toBe(false);
   });
 
-  it("loads it with V8's compilation cache off and puts both back when the bundle throws", () => {
+  it("loads it with V8's compilation cache off", () => {
+    const runtime = loadRuntime(bundle(`exports.flags = [...require(${JSON.stringify(SHIM)}).flags];`), api) as unknown as Record<string, unknown>;
+    expect(runtime.flags).toEqual(["--no-compilation-cache"]); // while it loaded
+    expect(v8Flags.set).toEqual(["--no-compilation-cache", "--compilation-cache"]);
+  });
+
+  it("puts the cache and the global back when the bundle throws", () => {
     expect(() => loadRuntime(bundle(`throw new Error("broken build");`), api)).toThrow("broken build");
     expect(v8Flags.set).toEqual(["--no-compilation-cache", "--compilation-cache"]);
     expect(API in globalThis).toBe(false);

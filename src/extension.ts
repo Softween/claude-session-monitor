@@ -12,11 +12,12 @@ import { activateRestartGuard } from "./restartGuard";
 const VIEWS: readonly ViewId[] = ["claudeSessionMonitor.view", "claudeSessionMonitor.limits"];
 
 export function activate(ctx: vscode.ExtensionContext): void {
+  const runtime = loadRuntime(path.join(__dirname, "runtime.js"), vscode); // first: a build that does not load leaves nothing registered
   const drawnBy = new Map<ViewId, vscode.WebviewViewProvider>();
   for (const id of VIEWS) {
     ctx.subscriptions.push(vscode.window.registerWebviewViewProvider(id, { resolveWebviewView: (...shown) => drawnBy.get(id)?.resolveWebviewView(...shown) }));
   }
-  loadRuntime(path.join(__dirname, "runtime.js"), vscode).activate(ctx, {
+  runtime.activate(ctx, {
     registerView: (id, provider) => void drawnBy.set(id, provider),
     restartGuard: (deps) => activateRestartGuard(ctx, deps),
   });

@@ -682,9 +682,9 @@
     ]
   },
   "scripts": {
-    "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify && esbuild src/runtime.ts --bundle --outfile=dist/runtime.js --alias:vscode=./src/vscodeShim.cjs --format=cjs --platform=node --minify",
+    "build": "node scripts/build.mjs",
     "smoke": "node scripts/smoke-dist.mjs",
-    "watch": "npm run build && esbuild src/runtime.ts --bundle --outfile=dist/runtime.js --alias:vscode=./src/vscodeShim.cjs --format=cjs --platform=node --sourcemap --watch",
+    "watch": "node scripts/build.mjs --watch",
     "verify": "esbuild src/verify.ts --bundle --platform=node --format=cjs --outfile=dist/verify.cjs && node dist/verify.cjs",
     "burn": "esbuild src/burnCli.ts --bundle --platform=node --format=cjs --outfile=dist/burn.cjs && node dist/burn.cjs",
     "bench": "esbuild src/benchRefresh.ts --bundle --platform=node --format=cjs --outfile=dist/bench.cjs && node dist/bench.cjs",

@@ -355,6 +355,23 @@ describe("DailyReloader", () => {
       h.reloader.dispose();
     });
 
+    it("a value that comes after the 15 s a check waits counts at the next check, until it is 3 minutes old", async () => {
+      const h = over();
+      h.st.readMemory = () => new Promise((resolve) => setTimeout(() => resolve(OVER), 16_000)); // two hidden remote windows, 2026-12-27
+      await vi.advanceTimersByTimeAsync(MEMORY_GAP_MS + 5 * MIN + COUNTDOWN_MS);
+      expect(h.reloads()).toBe(1);
+      expect(h.logs.filter((l) => l.includes("unreadable"))).toHaveLength(1); // the very first check
+      h.reloader.dispose();
+      const silent = over();
+      await vi.advanceTimersByTimeAsync(TICK_MS);
+      silent.st.readMemory = () => new Promise(() => undefined);
+      await vi.advanceTimersByTimeAsync(2 * TICK_MS);
+      expect(silent.logs.some((l) => l.includes("unreadable"))).toBe(false);
+      await vi.advanceTimersByTimeAsync(3 * TICK_MS);
+      expect(silent.logs.at(-1)).toContain("unreadable");
+      silent.reloader.dispose();
+    });
+
     it("the hours rule reloads before those 4 h", async () => {
       const h = over();
       h.st.afterHours = 1;
@@ -557,9 +574,9 @@ describe("activateDailyReload", () => {
     vi.restoreAllMocks();
   });
 
-  const start = () => {
+  const start = (beforeReload: () => Promise<void> = async () => void env.executed.push("cover")) => {
     const ctx = { subscriptions: [] as { dispose(): void }[] };
-    activateDailyReload(ctx as any, { log: () => {}, idleMs: async () => 0, working: async () => 0, busy: () => false, tabMemory: async () => ({ first: false }) });
+    activateDailyReload(ctx as any, { log: () => {}, idleMs: async () => 0, working: async () => 0, busy: () => false, tabMemory: async () => ({ first: false }), beforeReload });
     return ctx;
   };
 
@@ -580,10 +597,24 @@ describe("activateDailyReload", () => {
     expect(ctx.subscriptions).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(3 * TICK_MS + COUNTDOWN_MS);
     expect(env.warnings).toEqual([["Agent Session Monitor will reload this window in 20 s (daily reload, open 1.0 h).", NOT_NOW]]);
-    expect(env.executed).toEqual([RELOAD_COMMAND]);
+    expect(env.executed).toEqual(["cover", RELOAD_COMMAND]);
     for (const d of ctx.subscriptions) d.dispose();
     await vi.advanceTimersByTimeAsync(3 * H);
+    expect(env.executed).toEqual(["cover", RELOAD_COMMAND]);
+  });
+
+  it.each([
+    ["fails", () => Promise.reject(new Error("no group"))],
+    ["hangs", () => new Promise<void>(() => undefined)],
+  ])("reloads also when the text tab %s", async (_name, beforeReload) => {
+    vi.spyOn(process, "uptime").mockReturnValue(3600);
+    env.config.set("dailyReload", true);
+    env.config.set("dailyReloadAfterHours", 0.5);
+    env.config.set("dailyReloadIdleMinutes", 0);
+    const ctx = start(beforeReload);
+    await vi.advanceTimersByTimeAsync(3 * TICK_MS + COUNTDOWN_MS + 10_000);
     expect(env.executed).toEqual([RELOAD_COMMAND]);
+    for (const d of ctx.subscriptions) d.dispose();
   });
 });
 

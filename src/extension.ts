@@ -65,6 +65,8 @@ import { FOCUS_COMMAND, FOCUS_SETTLE_MS, focusCommandBlocker, typingLine, waitFo
 import { acquireSwitchLock, autoRotateOn, remoteSwitch as routeRemoteSwitch } from "./accountSwitch";
 import { activateRestartGuard } from "./restartGuard";
 import { activateDailyReload, inFlight } from "./dailyReload";
+import { coverClaudeTabs, uncoverLater } from "./features/reloadCover";
+import { isClaudePanelTab, loadedClaudeTabs } from "./kernel/editorTabs";
 import { tabMemoryProbe } from "./tabMemory";
 import { activateCrashReload } from "./crashReload";
 import { observerMode } from "./observerMode";
@@ -5243,7 +5245,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return { live, own: parents ? new Set(ownSessions(live, parents, process.pid)) : undefined };
   };
   // Reload the window at a calm moment once it has been open dailyReloadAfterHours or the Claude Code tabs hold dailyReloadMemoryGB (dailyReload.ts).
-  if (allowed("dailyReload")) stages.safe("daily reload start", () => activateDailyReload(ctx, {
+  if (allowed("dailyReload")) stages.safe("daily reload start", () => {
+    const loaded = loadedClaudeTabs(ctx.subscriptions);
+    uncoverLater(ctx, log); // this window may be the reloaded one
+    return activateDailyReload(ctx, {
     log,
     idleMs: probes.idleMs,
     // This window's sessions with work in flight (inFlight); every session when ownership cannot be read.
@@ -5252,8 +5257,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
       return inFlight(live, lastAllViews.filter((v) => groupOf(v) === "working").map((v) => v.sessionId), own);
     },
     busy: () => tabWaker?.isBusy() === true || resumeActive,
-    tabMemory: tabMemoryProbe(ctx, win, async () => (await tabSessions()).own?.size),
-  }));
+    tabMemory: tabMemoryProbe(ctx, win, async () => loaded()),
+    beforeReload: async (turkish) => {
+      uncoverLater(ctx, log); // for a reload that does not happen
+      await coverClaudeTabs(ctx, turkish);
+    },
+    });
+  });
   // Reload the window when the renderer that draws its Claude Code tabs crashed and left them grey (crashReload.ts).
   if (allowed("crashReload")) stages.safe("crash reload start", () => activateCrashReload(ctx, {
     log,
@@ -5855,11 +5865,6 @@ async function revealTab(group: vscode.TabGroup, tab: vscode.Tab): Promise<void>
 /** Focus `group` by its screen slot (viewColumn); throws unless it became the active group. */
 function focusTabGroup(group: vscode.TabGroup): Promise<void> {
   return focusGroupBySlot(group, TAB_FOCUS);
-}
-
-/** A Claude Code editor tab (the anthropic.claude-code `claudeVSCodePanel` webview). */
-function isClaudePanelTab(tab: vscode.Tab): boolean {
-  return tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith("claudeVSCodePanel");
 }
 
 /**

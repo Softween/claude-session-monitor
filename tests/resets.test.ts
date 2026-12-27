@@ -367,6 +367,12 @@ describe("claimUnresolved", () => {
     expect(claimUnresolved({ ok: false, kind: "auth", httpStatus: 401 })).toBe(false);
     expect(claimUnresolved({ ok: false, kind: "rate_limited", httpStatus: 429 })).toBe(false);
   });
+  it("a refused retry leaves the earlier try open, except for a refusal of the request itself", () => {
+    expect(claimUnresolved({ ok: false, kind: "auth", httpStatus: 401 }, true)).toBe(true);
+    expect(claimUnresolved({ ok: false, kind: "rate_limited", httpStatus: 429 }, true)).toBe(true);
+    expect(claimUnresolved({ ok: false, kind: "error", httpStatus: 400 }, true)).toBe(false);
+    expect(claimUnresolved(reply("already_used"), true)).toBe(false);
+  });
 });
 
 describe("describeClaim", () => {
@@ -387,7 +393,9 @@ describe("describeClaim", () => {
   });
   it("explains failures", () => {
     expect(describeClaim({ ok: false, kind: "rate_limited", httpStatus: 429, retryAfterSec: 30 }, "Full reset", "a@x.com", now)).toContain("try again in 30 s");
-    expect(describeClaim({ ok: false, kind: "auth", httpStatus: 401 }, "Full reset", "a@x.com", now)).toContain("rejected (HTTP 401)");
+    expect(describeClaim({ ok: false, kind: "auth", httpStatus: 401 }, "Full reset", "a@x.com", now)).toBe("The token for a@x.com was rejected (HTTP 401); the Full reset was not used.");
+    expect(describeClaim({ ok: false, kind: "auth", httpStatus: 401 }, "Full reset", "a@x.com", now, true))
+      .toBe("The token for a@x.com was rejected (HTTP 401); the Full reset may or may not have been used by the earlier try.");
     expect(describeClaim({ ok: false, kind: "error" }, "Full reset", "a@x.com", now)).toContain("may or may not have been used");
     expect(describeClaim({ ok: false, kind: "error", httpStatus: 404 }, "Full reset", "a@x.com", now)).toBe("The server refused the Full reset on a@x.com (HTTP 404).");
     expect(describeClaim({ ok: false, kind: "invalid", field: "grant id" }, "Full reset", "a@x.com", now)).toContain("nothing was sent");

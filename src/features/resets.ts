@@ -78,6 +78,7 @@ export function resetsFeature(kernel: Kernel, deps: ResetsFeatureDeps): ResetsFe
   const { log } = kernel;
   const { globalState } = kernel.ctx;
   const byAccount = new Map<string, ResetsEntry>();
+  const unanswered = new Map<string, string>(); // this window's part of UNRESOLVED_KEY: another window's globalState write can drop the stored one
   const logged = new Map<string, string>(); // accountId -> last logged summary (a debug line only when it changes)
   let claiming = false;
   let done: { at: number } | null = null; // the last finished Use click (at = its click time)
@@ -140,18 +141,22 @@ export function resetsFeature(kernel: Kernel, deps: ResetsFeatureDeps): ResetsFe
       "Use reset",
     );
     if (pick !== "Use reset") return;
+    const notSent = (why: string, detail = ""): void => {
+      log(`resets: claim ${email} ${grant.id} not sent: ${why}${detail}`);
+      void vscode.window.showWarningMessage(`Nothing was sent for the ${label} on ${email}: ${why}.`);
+    };
     const ua = cliUa();
     const creds = await deps.credentials(id);
-    if (!ua || !creds.token || !creds.orgUuid) {
-      const why = !ua ? "Claude Code CLI not found" : !creds.token ? creds.why : "its organization is unknown";
-      log(`resets: claim ${email} ${grant.id} not sent: ${why}`);
-      void vscode.window.showWarningMessage(`The ${label} on ${email} was not used: ${why}.`);
-      return;
-    }
+    if (!ua || !creds.token || !creds.orgUuid) return notSent(!ua ? "Claude Code CLI not found" : !creds.token ? creds.why : "its organization is unknown");
     const slot = `${id}|${grant.id}`;
-    const retry = unresolved()[slot];
+    const retry = unanswered.get(slot) ?? unresolved()[slot];
     const requestId = retry ?? randomUUID();
-    if (!retry) await globalState.update(UNRESOLVED_KEY, { ...unresolved(), [slot]: requestId }); // before it is sent
+    try {
+      await globalState.update(UNRESOLVED_KEY, { ...unresolved(), [slot]: requestId }); // before it is sent, and again on a retry: the stored one may be gone
+    } catch (e) {
+      return notSent("its request id could not be saved", ` (${String(e)})`);
+    }
+    unanswered.set(slot, requestId);
     log(`resets: claim ${email} ${grant.id}${retry ? " (same request id as the unresolved try)" : ""}`);
     const out = await claimReset(creds.token, creds.orgUuid, grant.id, requestId, ua, (url, init) => fetch(url, init));
     const result = out.ok
@@ -161,12 +166,13 @@ export function resetsFeature(kernel: Kernel, deps: ResetsFeatureDeps): ResetsFe
         : `${out.kind}${out.httpStatus ? ` (HTTP ${out.httpStatus})` : ""}`;
     log(`resets: claim ${email} ${grant.id} -> ${result}`);
     const sent = out.ok || out.kind !== "invalid";
-    if (sent && !claimUnresolved(out)) {
+    if (sent && !claimUnresolved(out, !!retry)) {
+      unanswered.delete(slot);
       const { [slot]: _answered, ...others } = unresolved();
       void globalState.update(UNRESOLVED_KEY, others).then(undefined, (e: unknown) => log("resets: could not forget the answered claim: " + String(e)));
     }
     if (!out.ok || out.reply.result !== "reset") {
-      void vscode.window.showWarningMessage(describeClaim(out, label, email, Date.now()));
+      void vscode.window.showWarningMessage(describeClaim(out, label, email, Date.now(), !!retry));
       return;
     }
     const entry = byAccount.get(id);

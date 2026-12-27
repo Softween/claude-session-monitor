@@ -262,7 +262,7 @@ describe("resets", () => {
   const card = { provider: "claude" as const, label: "Claude", active: true };
 
   /** A home with claude-switch and the Claude Code CLI, one reading of `left` resets, and a server that answers each claim in turn. */
-  function claims(left: number, ...replies: Array<object | Error | Promise<never>>) {
+  function claims(left: number, ...replies: Array<object | number /* an HTTP error */ | Error | Promise<never>>) {
     fs.mkdirSync(path.join(HOME, ".claude", "bin"), { recursive: true });
     fs.mkdirSync(MONITOR, { recursive: true });
     fs.mkdirSync(path.join(HOME, ".local", "share", "claude", "versions", "2.1.0"), { recursive: true });
@@ -273,7 +273,8 @@ describe("resets", () => {
       const reply = replies.shift();
       if (!reply || reply instanceof Error) throw reply ?? new Error("no reply left");
       await (reply instanceof Promise && reply);
-      return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(reply) };
+      const status = typeof reply === "number" ? reply : 200;
+      return { ok: status === 200, status, headers: { get: () => null }, text: async () => JSON.stringify(reply) };
     });
     const built = build();
     const { resets } = built.features;
@@ -316,6 +317,40 @@ describe("resets", () => {
     const [first, again, next] = sent.map((s) => s.body.request_id);
     expect(again).toBe(first);
     expect(next).not.toBe(first);
+  });
+
+  it.each([401, 429])("an HTTP %i on the retry says nothing about the first try, so the next one repeats it too", async (refusal) => {
+    const { sent, click } = claims(2, new Error("timeout"), refusal, { result: "reset", resets_left: 1 }, { result: "reset", resets_left: 0 });
+    rec.answer = agree;
+    for (let i = 0; i < 4; i++) await click();
+    const [first, second, third, next] = sent.map((s) => s.body.request_id);
+    expect([second, third]).toEqual([first, first]);
+    expect(rec.asks.some((text) => text.includes("was not used"))).toBe(false);
+    expect(next).not.toBe(first);
+  });
+
+  it("repeats an unresolved claim even when another window's write dropped the stored id", async () => {
+    const { sent, click, stored } = claims(2, new Error("network"), { result: "reset", resets_left: 1 });
+    rec.answer = agree;
+    await click();
+    stored.clear();
+    await click();
+    expect(sent[1].body.request_id).toBe(sent[0].body.request_id);
+  });
+
+  it("sends nothing, and says so, while the request id cannot be saved", async () => {
+    const { sent, click, stored } = claims(2, { result: "reset", resets_left: 1 });
+    rec.answer = agree;
+    stored.set = (key, value) => {
+      Map.prototype.set.call(stored, key, value); // VS Code changes its copy in memory before the write fails
+      throw new Error("disk full");
+    };
+    for (let i = 0; i < 2; i++) await click();
+    expect(sent).toEqual([]);
+    expect(rec.asks.filter((text) => text === "Nothing was sent for the Full reset on a@x.com: its request id could not be saved.")).toHaveLength(2);
+    stored.set = Map.prototype.set;
+    await click();
+    expect(sent).toHaveLength(1);
   });
 
   it("a second click while one waits for its confirmation claims nothing", async () => {

@@ -10,7 +10,7 @@
  * and accounts the other windows saved and shows them in both panels.
  * `claudeSessionMonitor.dev.enableFeatures` turns chosen ones back on for a live
  * test; any other mode ignores it. Each feature start and each write path asks
- * featureAllowed. No `vscode` import: extension.ts passes the mode, the setting
+ * featureAllowed. No `vscode` import: runtime.ts passes the mode, the setting
  * and a notifier in.
  */
 

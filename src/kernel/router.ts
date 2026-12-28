@@ -1,4 +1,4 @@
-/** The one place that registers commands: extension.ts hands it each module's table, a feature its own table when it starts. */
+/** The one place that registers commands: runtime.ts hands it each module's table, a feature its own table when it starts. */
 import * as vscode from "vscode";
 
 /** What each command runs, by its id; VS Code passes on whatever the caller gave it. */

@@ -2,7 +2,7 @@
  * core.ts — pure Node data layer for the Claude provider.
  *
  * No `vscode` import lives here on purpose: this module is unit-testable on its
- * own (see verify.ts) and is consumed by extension.ts for the UI.
+ * own (see verify.ts) and is consumed by runtime.ts for the UI.
  *
  * Data sources, merged per session id:
  *   1. ~/.claude/session-monitor/<id>.json  — live state written by hook.py

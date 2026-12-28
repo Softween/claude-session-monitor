@@ -2,7 +2,7 @@
  * Auto-resume (rules in ../autoResume.ts) as a kernel feature: when sessions are limited,
  * schedule one staggered resume sweep of those sessions for just after the window resets.
  * A limited session's own choice (remote `autoResume`) overrides the setting. The sweep
- * itself, shared with Resume All, is extension.ts's.
+ * itself, shared with Resume All, is runtime.ts's.
  */
 import * as vscode from "vscode";
 import type { AutomationGate } from "../automationGate";

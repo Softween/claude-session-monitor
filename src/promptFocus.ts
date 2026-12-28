@@ -23,7 +23,7 @@
  * for 1.6 s (webview/index.js, 300, 800 and 1600 ms), so the typing waits that
  * out and focuses the target panel's group again before it reads the focus.
  *
- * No `vscode` import: extension.ts passes the editor state in.
+ * No `vscode` import: runtime.ts passes the editor state in.
  */
 import { nothingTyped, type TypeResult } from "./keystrokeTyping";
 

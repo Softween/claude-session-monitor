@@ -126,7 +126,7 @@ export interface RestartGuardState {
   armed(): boolean;
 }
 
-/** What the guard needs from extension.ts. */
+/** What the guard needs from runtime.ts. */
 export interface GuardDeps {
   log(msg: string): void;
   register(commands: Commands): void;

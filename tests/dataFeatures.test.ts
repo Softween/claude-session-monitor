@@ -69,7 +69,7 @@ function build(stored = new Map<string, unknown>() /* globalState, which a reloa
   const rows: SessionView[] = [];
   const load = new Map<string, { cpu: number; rssMb: number }>(); // each session's processes
   const stages = stageGuard(() => {});
-  const asked: string[] = []; // what the features asked extension.ts to do
+  const asked: string[] = []; // what the features asked runtime.ts to do
   const kernel = {
     ctx: { globalState: { get: (key: string, fallback: unknown) => stored.get(key) ?? fallback, update: async (key: string, value: unknown) => void stored.set(key, value) } },
     host: { workspaceCwd: () => "/w", configuration: () => ({ get: (key: string, fallback: unknown) => (settings.has(key) ? settings.get(key) : fallback) }) },
@@ -101,7 +101,7 @@ function build(stored = new Map<string, unknown>() /* globalState, which a reloa
   return { on, settings, stored, rows, load, stages, asked, features };
 }
 
-/** Refreshes one feature as extension.ts does and returns its status in the health file. */
+/** Refreshes one feature as runtime.ts does and returns its status in the health file. */
 async function statusAfterRefresh<Input>(key: string, feature: SwitchableFeature<Input>, input: Input, during: () => void = () => {}): Promise<string> {
   const stages = stageGuard(() => {}, () => 1000);
   const registry = new FeatureRegistry<Input>(stages);

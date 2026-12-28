@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterAll, afterEach } from "vites
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
+import * as path from "path";
 import { TabInputText, TabInputWebview, env as vscodeEnv, window as vscodeWindow, workspace as vscodeWorkspace } from "vscode";
 
 // Isolate the extension from the real home: core derives its dirs from os.homedir().
@@ -36,6 +37,7 @@ const rec = vi.hoisted(() => ({
   claudeCommands: ["claude-vscode.editor.open", "claude-vscode.focus"] as string[],
   extensionListeners: [] as Array<() => void>,
   windowListeners: [] as Array<() => void>, // onDidChangeWindowState
+  loads: [] as Array<{ file: string; api: unknown }>, // what the loader loaded
 }));
 
 vi.mock("os", async (orig) => {
@@ -305,6 +307,12 @@ vi.mock("vscode", () => {
   };
 });
 
+// The loader (extension.ts) requires the built runtime beside it; here it gets the runtime's source, over the same vscode mock.
+vi.mock("../src/loadRuntime", async () => {
+  const runtime = await import("../src/runtime");
+  return { loadRuntime: (file: string, api: unknown) => (rec.loads.push({ file, api }), runtime) };
+});
+
 // Pass-through: records the bridge's deps so a test can run a remote command.
 vi.mock("../src/remoteBridge", async (orig) => {
   const real = await orig<typeof import("../src/remoteBridge")>();
@@ -424,6 +432,7 @@ afterEach(() => {
   rec.warningMessages.length = 0;
   rec.treeViews.length = 0;
   rec.webviews.length = 0;
+  rec.loads.length = 0;
   rec.statusBars.length = 0;
   rec.spawns.length = 0;
   // Close every terminal, so the module-level resume registry forgets them.
@@ -625,8 +634,8 @@ describe("extension activate()", () => {
       expect(ids).toContain(`claudeSessionMonitor.${c}`);
     }
     expect(rec.treeViews).toHaveLength(0); // the sessions list is a webview table now
-    expect(rec.webviews.some((w) => w.id === "claudeSessionMonitor.view")).toBe(true);
-    expect(rec.webviews.some((w) => w.id === "claudeSessionMonitor.limits")).toBe(true);
+    expect(rec.webviews.map((w) => w.id)).toEqual(["claudeSessionMonitor.view", "claudeSessionMonitor.limits"]); // by the loader, once each
+    expect(rec.loads).toEqual([{ file: path.resolve(__dirname, "../src/runtime.js"), api: expect.objectContaining({ commands: expect.anything() }) }]); // beside the loader
     expect(rec.statusBars).toHaveLength(1);
     expect(rec.spawns).toHaveLength(0);
   });

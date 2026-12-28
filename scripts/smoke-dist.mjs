@@ -1,5 +1,5 @@
-// Smoke test of the built bundle (`npm run build && npm run smoke`): loads
-// dist/extension.js the way VS Code does, with a fake vscode
+// Smoke test of the built bundles (`npm run build && npm run smoke`): loads
+// dist/extension.js the way VS Code does, which loads dist/runtime.js, with a fake vscode
 // (scripts/smoke-dist-fakes.mjs) behind a Module._load hook, a fresh temporary
 // HOME, every child process stubbed and the network refused. It activates,
 // resolves the webview views, lets TICKS refresh ticks reach the Sessions view,
@@ -10,6 +10,7 @@
 //  - process resources (process.getActiveResourcesInfo) stay above the baseline
 //    taken before loading, or a timer the bundle started is still pending
 //  - the bundle read a vscode member the fake lacks
+//  - dist/runtime.js asked for vscode itself instead of taking the loader's
 //  - package.json contributes a command the bundle did not register, or the
 //    bundle registered one package.json does not contribute (INTERNAL_COMMANDS aside)
 import Module, { createRequire } from "node:module";
@@ -118,11 +119,12 @@ function refuseNetwork(fetched) {
   };
 }
 
-/** require("vscode") and require("child_process") from the bundle get the fakes. */
-function hookModuleLoad(fakes) {
+/** require("vscode") and require("child_process") from the bundles get the fakes; `askedVscode` collects who asked for vscode. */
+function hookModuleLoad(fakes, askedVscode) {
   const load = Module._load;
   Module._load = function (request, parent, isMain) {
     const name = request.startsWith("node:") ? request.slice(5) : request;
+    if (name === "vscode") askedVscode.add(parent?.filename);
     return Object.hasOwn(fakes, name) ? fakes[name] : load.call(this, request, parent, isMain);
   };
 }
@@ -263,7 +265,8 @@ async function run(pkg, home) {
   const timers = trackTimers();
   refuseNetwork(rec.fetched);
   const vscode = fakeVscode({ pkg, rec, missing, workspaceDir: path.join(home, "workspace") });
-  hookModuleLoad({ vscode, child_process: childProcessStub(rec, missing) });
+  const askedVscode = new Set();
+  hookModuleLoad({ vscode, child_process: childProcessStub(rec, missing) }, askedVscode);
   const ctx = extensionContext({ root: ROOT, home, pkg, missing });
   const pollMs = Math.max(500, vscode.workspace.getConfiguration("claudeSessionMonitor").get("pollIntervalMs", 1500));
 
@@ -275,6 +278,7 @@ async function run(pkg, home) {
   const leftover = await settle(baseline, timers);
 
   failures.push(...rec.errors, ...stageFailures(home));
+  for (const file of askedVscode) if (file !== BUNDLE) failures.push(`${short(String(file))} asked for vscode itself; only the loader may (build it with the vscode alias)`);
   if (missing.size) failures.push(`the bundle read vscode members the fake lacks (add them to scripts/smoke-dist-fakes.mjs): ${[...missing].join(", ")}`);
   if (leftover.extra.length) failures.push(`process resources above the baseline after dispose: ${leftover.extra.join(", ")}`);
   for (const timer of leftover.timers) failures.push(`timer still pending after dispose: ${timer}`);

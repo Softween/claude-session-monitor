@@ -1,6 +1,6 @@
 /**
  * view.ts — pure (vscode-free) presentation helpers shared by the extension UI.
- * Kept separate from extension.ts so the grouping / formatting / matching logic
+ * Kept separate from runtime.ts so the grouping / formatting / matching logic
  * is unit-testable without a VS Code host.
  */
 import type { SessionView, ModelStat } from "./core";

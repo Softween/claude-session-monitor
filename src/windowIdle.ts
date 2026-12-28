@@ -1,4 +1,4 @@
-// How long a VS Code window has gone unused. Pure: extension.ts feeds it the window state
+// How long a VS Code window has gone unused. Pure: runtime.ts feeds it the window state
 // in a remote window, whose extension host runs on another computer than the keyboard, so
 // the input idle time read there (nodeProbes, wakeTabs.ts) says nothing about its user.
 

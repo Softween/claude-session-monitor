@@ -4,7 +4,7 @@ import type { StageGuard } from "../safeStage";
 import type { hostGateway } from "./host";
 import type { settings } from "./settings";
 
-/** What every feature module gets from extension.ts. */
+/** What every feature module gets from runtime.ts. */
 export interface Kernel {
   readonly ctx: vscode.ExtensionContext;
   readonly host: ReturnType<typeof hostGateway>;

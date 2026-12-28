@@ -1,8 +1,9 @@
 /** The VS Code side of one activation. Workspace folders and configuration can change while the window stays open. */
 import * as vscode from "vscode";
 import { storageDir, windowKey } from "../continuity";
+import type { Loader } from "../loadRuntime";
 
-export function hostGateway(ctx: vscode.ExtensionContext) {
+export function hostGateway(ctx: vscode.ExtensionContext, loader: Loader) {
   const storage = storageDir(ctx.storageUri?.fsPath);
   return {
     storage,
@@ -25,8 +26,7 @@ export function hostGateway(ctx: vscode.ExtensionContext) {
           return typeof viewType === "string" ? [{ label: t.label, viewType }] : [];
         }),
       ),
-    registerView(id: string, provider: vscode.WebviewViewProvider): void {
-      ctx.subscriptions.push(vscode.window.registerWebviewViewProvider(id, provider));
-    },
+    registerView: loader.registerView,
+    restartGuard: loader.restartGuard,
   };
 }

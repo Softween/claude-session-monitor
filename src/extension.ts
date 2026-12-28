@@ -1,199 +1,26 @@
 /**
- * extension.ts - puts the shared Claude + Codex session monitor together for one VS Code window: the
- * Sessions table (interactive Claude Code and Codex sessions by live state) and the Usage limits view
- * (the accounts' gauges), both in the Activity Bar sidebar, and what acts on the sessions by itself.
- *
- * Every part is a module in features/ or kernel/ with its own state. This file creates them, hands
- * each the functions of the others it needs, and says what one refresh does. Claude state comes from
- * core.ts, Codex metadata and usage from its official app-server and the lifecycle hooks.
+ * extension.ts - the loader: what VS Code starts (dist/extension.js). It holds the registrations that have
+ * to stay as they are while the window is open: the two webview views and the restart guard. Everything
+ * else is the runtime (runtime.ts, dist/runtime.js), which gets VS Code's API from here instead of asking
+ * for it, so that another build of it can take over in a running window (docs/hot-reload-spike.md).
  */
+import * as path from "path";
 import * as vscode from "vscode";
-import { MONITOR_DIR } from "./core";
-import { Dismissals } from "./dismissals";
-import { claudeAccounts } from "./features/accounts";
-import { autoResumeFeature } from "./features/autoResume";
-import { burnFeature } from "./features/burn";
-import { codexFeature } from "./features/codex";
-import { HEALTH_DIR, healthReport } from "./features/healthReport";
-import { limitsPanel } from "./features/limitsPanel";
-import { notificationsFeature } from "./features/notifications";
-import { sessionOpener } from "./features/openSession";
-import { remoteFeature } from "./features/remote";
-import { resourcesFeature } from "./features/resources";
-import { restartGuardFeature } from "./features/restartGuard";
-import { transcriptScans } from "./features/scans";
-import { sessionCommands } from "./features/sessionCommands";
-import { sessionList, type FoundSessions } from "./features/sessions";
-import { sessionsPanel } from "./features/sessionsPanel";
-import { statusBar } from "./features/statusBar";
-import { tabAutomation } from "./features/tabAutomation";
-import { typingSweep } from "./features/typingSweep";
-import { windowReloads } from "./features/windowReload";
-import { worksFeature } from "./features/works";
-import { AccountState } from "./kernel/accountState";
-import { activationLog } from "./kernel/activationLog";
-import { FeatureRegistry, type Kernel } from "./kernel/features";
-import { hostGateway } from "./kernel/host";
-import { promptTyper } from "./kernel/promptTyping";
-import { commandRouter } from "./kernel/router";
-import { createScheduler, type Cycle } from "./kernel/scheduler";
-import { SessionTerminals } from "./kernel/sessionTerminals";
-import { settings } from "./kernel/settings";
-import { observerMode } from "./observerMode";
-import type { SessionView } from "./providers/types";
-import { stageGuard } from "./safeStage";
+import { loadRuntime, type ViewId } from "./loadRuntime";
+import { activateRestartGuard } from "./restartGuard";
+
+const VIEWS: readonly ViewId[] = ["claudeSessionMonitor.view", "claudeSessionMonitor.limits"];
 
 export function activate(ctx: vscode.ExtensionContext): void {
-  const host = hostGateway(ctx);
-  const config = settings(host);
-  // An Extension Development Host only reads and shows both panels; dev.enableFeatures lists what it may do besides (observerMode.ts).
-  const observer = observerMode({ development: host.development, enableFeatures: config.devFeatures(), notify: host.notify });
-  const allowed = observer.featureAllowed;
-  const log = activationLog(ctx, host, allowed("sharedFiles"));
-  log(`activated: version ${host.version} pid ${process.pid} window ${host.win}`, "activation");
-  if (observer.on) log(observer.summary());
-  const stages = stageGuard(log); // a refresh stage or feature start that throws is logged and skipped (safeStage.ts)
-  const kernel: Kernel = { ctx, host, config, allowed, log };
-  const register = commandRouter(ctx);
-
-  // What the features share.
-  const accounts = new AccountState(config); // tokens are in SecretStorage, everything else about the logins in here
-  const terminals = new SessionTerminals();
-  const dismissals = new Dismissals(ctx.globalState);
-  const rows = (): SessionView[] => sessions.rows();
-
-  const scheduler = createScheduler(kernel, {
-    stages,
-    cycle,
-    switchPanelChanged: () => claude.activeAccount.followActive(true),
-    providersChanged(changed) {
-      if (changed("claudeSessionMonitor.enableClaude") && !config.claudeEnabled()) {
-        autoResume.cancel();
-        sweep.stop();
-      }
-      codex.configChanged(changed);
-    },
-  });
-  const { refresh, disposed } = scheduler;
-  const typeIntoFocused = promptTyper(log);
-  const sweep = typingSweep(kernel, {
-    rows,
-    gate: () => automation.gate,
-    idleMs: () => automation.probes.idleMs(),
-    mayWriteSettings: () => observer.actionAllowed("accountWrites"),
-    typeIntoFocused,
-  });
-  const { sweeping, inThisWindow, rivalLabels } = sweep;
-
-  // The two views and the status bar.
-  const opener = sessionOpener(kernel, { terminals });
-  const scans = transcriptScans(kernel);
-  const codex = codexFeature(kernel, { workspaceOnly: () => sessionsView.workspaceOnly(), changed: () => scheduler.request() });
-  const resources = resourcesFeature(kernel, () => {
-    if (disposed()) return;
-    stages.safe("sessions", () => (drawStatusBar(), sessionsView.redraw()));
-  });
-  const drawStatusBar = statusBar(kernel, { rows, accounts, resources: resources.fresh });
-  const health = healthReport(kernel, {
-    stages,
-    times: () => scheduler.times,
-    switches: () => ({ codex, burn, resets: claude.resets, remote, autoResume, continuity: automation.continuity, wake: automation.wake, restartGuard, notifications }),
-    guardArmed: () => restartGuard.armed(),
-    holds: () => remote.held(),
-    openTabs: () => sessions.openTabs(),
-  });
-  const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write });
-  const sessionsView = sessionsPanel(kernel, {
-    rows, accounts, opener, refresh,
-    burn: () => burn,
-    tokens: scans.tokens,
-    resources: resources.fresh,
-    codexHealth: () => codex.snapshot().health,
-    automationNotice: () => automation.gate.notice(),
-  });
-  const claude = claudeAccounts(kernel, { accounts, observer, usageAlerts: (gauges) => notifications.usage(gauges), pollCodex: () => codex.poll(true), changed: () => limitsView.redraw() });
-  const burn = burnFeature(kernel, { rows, show: (payload) => limitsView.updateBurn(payload), open: (v) => void opener.jumpToSession(v) });
-  const limitsView = limitsPanel(kernel, {
-    stages, rows, accounts, codex,
-    tokens: scans.tokens,
-    usageNote: claude.usage.note,
-    switchPayload: claude.claudeSwitch.payload,
-    resetsPayload: claude.resets.payload,
-    drawn: drawStatusBar,
-    actions: {
-      refresh: () => void vscode.commands.executeCommand("claudeSessionMonitor.refreshUsage"),
-      switchAccount: (id) => void claude.accountSwitch.switchToAccount(id),
-      rotate: () => void vscode.commands.executeCommand("claudeSessionMonitor.switchToBestAccount"),
-      use: claude.claudeSwitch.useAccountViaCli,
-      exclude: claude.claudeSwitch.setExcludedViaCli,
-      useReset: (key, clickedAt) => void claude.resets.use(key, clickedAt),
-      burn: burn.action,
-    },
-  });
-
-  // What acts by itself. Observer mode skips the bridge, the restart guard and the reloads and keeps wakes and continuity disabled.
-  const autoResume = autoResumeFeature(kernel, {
-    rows,
-    sessionResetMs: () => accounts.activeUsage()?.gauges.find((g) => g.key === "session")?.resetMs,
-    gate: () => automation.gate,
-    sweeping,
-    inThisWindow,
-    sweep: (queue) => sweep.resume(queue, "autoResume"),
-  });
-  const automation = tabAutomation(kernel, { rows, observer, autoResumeWanted: autoResume.wanted });
-  const remote = remoteFeature(kernel, {
-    rows, terminals, register, refresh, disposed, sweeping, rivalLabels, typeIntoFocused, autoResume,
-    accounts: claude.accountSwitch.remoteAccounts,
-    switchAccount: claude.accountSwitch.remoteSwitch,
-    claudeBinary: () => opener.claudeBinary,
-    resumeInBackground: (v) => opener.resumeInTerminal(v, { show: false }),
-    gate: () => automation.gate,
-    dirs: { monitorDir: MONITOR_DIR, healthDir: HEALTH_DIR },
-    holdsChanged: health.write,
-  });
-  const restartGuard = restartGuardFeature(kernel, { idleMs: automation.machineIdleMs, register });
-  const notifications = notificationsFeature(kernel, { stages, resources: resources.fresh, openTranscript: opener.openTranscript });
-
-  // One refresh: the background polls it does not wait for, the transcript scans, the sessions, then every feature in panel order.
-  const polls = new FeatureRegistry<{ now: number }>(stages);
-  const accountPolls = new FeatureRegistry<{ now: number }>(stages);
-  const features = new FeatureRegistry<FoundSessions & { views: SessionView[] }>(stages);
-  async function cycle(c: Cycle): Promise<void> {
-    sessionsView.checkProviderFilter();
-    polls.refresh(c);
-    await scans.run(c);
-    if (disposed()) return;
-    accountPolls.refresh(c);
-    const found = await sessions.collect(c);
-    if (found) features.refresh({ ...found, views: sessionsView.filter(found) });
+  const runtime = loadRuntime(path.join(__dirname, "runtime.js"), vscode); // first: a build that does not load leaves nothing registered
+  const drawnBy = new Map<ViewId, vscode.WebviewViewProvider>();
+  for (const id of VIEWS) {
+    ctx.subscriptions.push(vscode.window.registerWebviewViewProvider(id, { resolveWebviewView: (...shown) => drawnBy.get(id)?.resolveWebviewView(...shown) }));
   }
-
-  // Before anything starts: an id another extension took stops the activation with nothing running.
-  const onSession = sessionCommands({ rows, opener, terminals, dismissals, forgetCollected: sessions.forget, refresh });
-  for (const commands of [sessionsView.commands, onSession, sweep.commands, claude.commands, automation.commands]) register(commands);
-
-  ctx.subscriptions.push(polls.register(codex));
-  for (const feature of [claude.activeAccount, claude.capture, claude.usage]) accountPolls.register(feature);
-  // The bridge sees all windows' tabs, auto-resume only this window's. Each start fails alone: the others and the first refresh still run.
-  features.register(sessionsView);
-  features.register(worksFeature((payload) => limitsView.updateWorks(payload)));
-  const burning = features.register(burn);
-  burning.start();
-  features.register(claude.resets).start(); // before the limits: they show what it loads
-  features.register(limitsView);
-  if (allowed("remoteBridge")) features.register(remote).start();
-  ctx.subscriptions.push(burning, features.register(autoResume));
-  automation.start(features);
-  if (allowed("restartGuard")) features.register(restartGuard).start();
-  for (const reload of windowReloads(kernel, { rows, probes: automation.probes, busy: () => automation.wake.busy() || sweeping() })) features.register(reload).start();
-  features.register(notifications);
-  features.register(resources);
-
-  // The commands of a feature observer mode keeps off say so instead of "command not found".
-  for (const { command, feature } of observer.offCommands()) register({ [command]: () => observer.actionAllowed(feature) });
-
-  health.start();
-  scheduler.start(health.observe);
+  runtime.activate(ctx, {
+    registerView: (id, provider) => void drawnBy.set(id, provider),
+    restartGuard: (deps) => activateRestartGuard(ctx, deps),
+  });
 }
 
 export function deactivate(): void {}

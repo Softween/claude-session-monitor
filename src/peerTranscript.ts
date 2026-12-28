@@ -73,6 +73,8 @@ interface Scan {
   open: BashCall[];
   /** when each command that keeps running was up: the time of its tool result, Infinity before one */
   background: number[];
+  /** the time of the oldest line read, -Infinity when the whole file was */
+  from: number;
 }
 
 export interface TurnEvidence extends Pick<Scan, "accepted" | "delivered"> {
@@ -97,17 +99,41 @@ function addRewrite(calls: Map<string, BashCall>, attachment: any): void {
   }
 }
 
+const MOVED = /^Command (running in background|(did not complete within .{1,20} timeout and )?was moved to the background)/m;
+
+/**
+ * Claude Code also moves a foreground command to the background, on a timeout or on the user's key.
+ * A subagent's file says so only in the text, often after the output so far.
+ */
+function movedToBackground(row: any, content: unknown): boolean {
+  const text = Array.isArray(content) ? content.map((c) => c?.text ?? "").join("\n") : content;
+  return !!row.toolUseResult?.backgroundTaskId || (typeof text === "string" && MOVED.test(text));
+}
+
+/** Whether a command that must keep running can be as young as `earliest`; also when the lines read do not reach that far back. */
+function backgroundSince({ background, from }: Scan, earliest: number): boolean {
+  return background.some((up) => up >= earliest) || !(from <= earliest);
+}
+
 function queued(row: any, sent: SentMessage): boolean {
   return row.type === "queue-operation" && row.operation === "enqueue" && typeof row.content === "string" &&
     row.content.includes('from-name="agent-fleet"') && row.content.includes(sent.text) && Date.parse(row.timestamp) >= sent.from;
 }
+
+const TAIL = 1024 * 1024;
 
 function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
   const open = new Map<string, BashCall>();
   const background = new Map<string, number>();
   let accepted = false;
   let delivered = false;
-  for (const row of transcriptLines(file, (size) => Math.max(0, size - 1024 * 1024))) {
+  let from: number | undefined;
+  const start = (size: number) => {
+    if (size <= TAIL) from = -Infinity;
+    return Math.max(0, size - TAIL);
+  };
+  for (const row of transcriptLines(file, start)) {
+    from ??= Date.parse(row.timestamp) || undefined;
     if (sent && queued(row, sent)) accepted = true;
     if (sent?.msgId && row.origin?.msg_id === sent.msgId) delivered = true;
     addRewrite(open, row.attachment);
@@ -117,8 +143,7 @@ function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
     for (const block of msg.content) {
       if (row.type === "user" && block?.type === "tool_result") {
         open.delete(block.tool_use_id);
-        // Claude Code also moves a foreground command to the background, on a timeout or on the user's key.
-        if (background.has(block.tool_use_id) || row.toolUseResult?.backgroundTaskId) background.set(block.tool_use_id, at);
+        if (background.has(block.tool_use_id) || movedToBackground(row, block.content)) background.set(block.tool_use_id, at);
       }
       if (row.type !== "assistant" || block?.type !== "tool_use" || typeof block.id !== "string" || !block.id) continue;
       if (block.name === "Monitor" || (block.name === "Bash" && block.input?.run_in_background)) background.set(block.id, Infinity);
@@ -127,7 +152,7 @@ function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
       }
     }
   }
-  return { accepted, delivered, open: [...open.values()], background: [...background.values()] };
+  return { accepted, delivered, open: [...open.values()], background: [...background.values()], from: from ?? Infinity };
 }
 
 /** `ps` gives whole seconds, so a shell of these calls can seem that much older. */
@@ -137,11 +162,11 @@ export function earliestStart(calls: BashCall[]): number {
 
 /** Only calls started by the old turn qualify. Results and delivery evidence can arrive after cutoff. */
 export function turnEvidence(file: string, cutoff: number, sent?: SentMessage): TurnEvidence {
-  const { accepted, delivered, open, background } = scan(file, cutoff, sent);
+  const lines = scan(file, cutoff, sent);
+  const { accepted, delivered, open } = lines;
   const newest = open.reduce<BashCall | undefined>((latest, c) => !latest || c.at >= latest.at ? c : latest, undefined)?.messageId;
   const calls = open.filter((c) => c.messageId === newest);
-  const earliest = earliestStart(calls);
-  return { accepted, delivered, calls, background: background.some((up) => up >= earliest) };
+  return { accepted, delivered, calls, background: calls.length > 0 && backgroundSince(lines, earliestStart(calls)) };
 }
 
 function agentShell(dir: string, changedSince: number, earliest: number): boolean {
@@ -149,8 +174,8 @@ function agentShell(dir: string, changedSince: number, earliest: number): boolea
     const file = path.join(dir, entry.name);
     if (entry.isDirectory() && agentShell(file, changedSince, earliest)) return true;
     if (!entry.isFile() || !/^agent-.*\.jsonl$/.test(entry.name) || fs.statSync(file).mtimeMs < changedSince) continue;
-    const { open, background } = scan(file, Infinity);
-    if (open.length || background.some((up) => up >= earliest)) return true;
+    const lines = scan(file, Infinity);
+    if (lines.open.length || backgroundSince(lines, earliest)) return true;
   }
   return false;
 }

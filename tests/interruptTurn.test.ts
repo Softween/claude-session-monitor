@@ -94,6 +94,12 @@ describe("open foreground calls", () => {
     ["of the same message", (to: string) => [use("bg", "./server.sh", now - 8044, "msg", true)].forEach((l) => append(l, to)), ""],
     ["of a later message", (to: string) => [use("bg", "./server.sh", now - 2000, "later", true)].forEach((l) => append(l, to)), ""],
     ["moved there on a timeout", (to: string) => [use("bg", "./server.sh", now - 9000, "before"), result("bg", now - 7000, { backgroundTaskId: "b1" })].forEach((l) => append(l, to)), ""],
+    ...["Command was moved to the background (ID: b1).", "tick 1\ntick 2\nCommand did not complete within its 120s timeout and was moved to the background (ID: b1)."].map((content): [string, (to: string) => void, string] => [
+      `that a subagent's file calls moved ("${content.slice(0, 20)}")`,
+      (to) => [use("bg", "./server.sh", now - 9000, "agent"), { ...result("bg", now - 6000), message: { content: [{ type: "tool_result", tool_use_id: "bg", content }] } }].forEach((l) => append(l, to)),
+      "sid/subagents",
+    ]),
+    ["a subagent started over 1 MB ago", (to: string) => [use("bg", "./server.sh", now - 7000, "agent", true), result("bg", now - 6000), { type: "user", pad: "x".repeat(1024 * 1024) }, result("later", now - 100)].forEach((l) => append(l, to)), "sid/subagents"],
     ["of a subagent", (to: string) => [use("bg", "./server.sh", now - 7000, "agent", true), result("bg", now - 6000)].forEach((l) => append(l, to)), "sid/subagents"],
   ])("does not take a background command %s for the foreground one", async (_name, write, sub) => {
     const f = fake();

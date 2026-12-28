@@ -1031,14 +1031,22 @@ describe("resolve / collectSessions branch coverage", () => {
     return p;
   };
 
-  it("marks a long-silent working session as stalled", () => {
-    const p = backdated("st.jsonl", [
-      { type: "assistant", entrypoint: "claude-vscode", message: { content: [{ type: "tool_use" }], stop_reason: "tool_use" }, timestamp: iso(NOW - 300) },
-    ], NOW - 300);
-    const v = collect([{ session_id: "st", state: "working", ts: NOW - 300, cwd: "/repo", transcript_path: p }]).find((x) => x.sessionId === "st");
-    expect(v?.bucket).toBe("working");
-    expect(v?.stale).toBe(true);
-    expect(v?.sub).toBe("working (stalled?)");
+  it("marks a long-silent working session as stalled, but not while one of its tools runs", () => {
+    const uses = (id: string, sec: number, ...tools: string[]) =>
+      tools.map((t) => ({ type: "assistant", entrypoint: "claude-vscode", message: { id, content: [{ type: "tool_use", id: t, name: "Bash", input: {} }], stop_reason: "tool_use" }, timestamp: iso(sec) }));
+    const result = (tool: string, sec: number) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tool, content: "ok" }] }, timestamp: iso(sec) });
+    const row = (name: string, sec: number, lines: unknown[]) => {
+      const p = backdated(`${name}.jsonl`, lines, sec);
+      const v = collect([{ session_id: name, state: "working", ts: sec, cwd: "/repo", transcript_path: p }]).find((x) => x.sessionId === name);
+      return [v?.bucket, v?.sub, v?.stale];
+    };
+    const stalled = ["working", "working (stalled?)", true];
+    const running = ["working", "working", false];
+    expect(row("answered", NOW - 300, [...uses("m1", NOW - 310, "a"), result("a", NOW - 300)])).toEqual(stalled);
+    expect(row("open", NOW - 300, uses("m1", NOW - 300, "a"))).toEqual(running);
+    expect(row("parallel", NOW - 300, [...uses("m1", NOW - 310, "a", "b"), result("b", NOW - 300)])).toEqual(running); // a still runs
+    expect(row("killed", NOW - 300, [...uses("m1", NOW - 900, "a"), ...uses("m2", NOW - 310, "b"), result("b", NOW - 300)])).toEqual(stalled); // a never got a result
+    expect(row("hung", NOW - 700, uses("m1", NOW - 700, "a"))).toEqual(stalled); // longer than a command may run
   });
 
   it("hides ended sessions by default, shows them only with showEnded, and respects the cutoff", () => {

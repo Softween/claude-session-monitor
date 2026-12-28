@@ -43,6 +43,7 @@ export const SETTINGS_FILE = path.join(HOME, ".claude", "settings.json");
 const MAX_TAIL = 512 * 1024; // bytes of transcript tail to read
 const MAX_TAIL_GROW = 4 * 1024 * 1024; // grown window when a huge last line hides the conv line
 const STALE_SECONDS = 120;
+const TOOL_STALE_SECONDS = 11 * 60; // while a tool runs nothing is written; Claude Code ends a command after 10 minutes at the latest
 
 export const DEFAULT_ENTRYPOINTS = ["claude-vscode", "cli"];
 const EXCLUDED_DIR_HINTS = ["observer-sessions", "claude-mem"];
@@ -89,6 +90,7 @@ export interface TxInfo {
   closing?: ClosingStatus; // closing status line of the newest end_turn text
   openTurn?: boolean; // the newest turn has no final answer yet and the user did not stop it (turnOpen)
   askPending?: boolean; // the newest tool_use is AskUserQuestion and no tool_result answered it yet
+  toolRunning?: boolean; // a tool call of the newest reply has no tool_result yet
   toolRefs?: string[]; // paths and commands of the newest tool calls, oldest first (projectOf)
   planRefs?: string[]; // plan folder names the tool calls named, oldest first (works.ts)
 }
@@ -465,11 +467,12 @@ function toolRef(input: unknown): string {
     .join(" ");
 }
 
-/** The newest tool_use block of a transcript, and whether a tool_result answered it (askPending). */
+/** The newest tool_use block of a transcript, and the calls of its reply that no tool_result answered yet. */
 interface LastUse {
   id: unknown;
   name: unknown;
-  answered: boolean;
+  reply: unknown; // message.id: parallel calls are one reply; a newer reply means the calls before it are over
+  open: unknown[];
 }
 
 /**
@@ -492,15 +495,17 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
     if (type === "assistant") {
       for (const b of blocks) {
         if (b?.type !== "tool_use") continue;
-        lastUse = { id: b.id, name: b.name, answered: false };
+        const reply = obj.message.id;
+        const open = lastUse && lastUse.reply === reply ? lastUse.open.filter((id) => id !== b.id) : [];
+        lastUse = { id: b.id, name: b.name, reply, open: [...open, b.id] };
         const ref = toolRef(b.input);
         if (ref) info.toolRefs = [...(info.toolRefs ?? []), ref].slice(-MAX_TOOL_REFS);
         const plans = planNames(b.input);
         if (plans.length) info.planRefs = [...(info.planRefs ?? []), ...plans].slice(-MAX_PLAN_REFS);
       }
-    } else if (type === "user" && lastUse && !lastUse.answered) {
-      const id = lastUse.id;
-      lastUse = { ...lastUse, answered: blocks.some((b: any) => b?.type === "tool_result" && b.tool_use_id === id) };
+    } else if (type === "user" && lastUse?.open.length) {
+      const done = new Set(blocks.filter((b: any) => b?.type === "tool_result").map((b: any) => b.tool_use_id));
+      lastUse = { ...lastUse, open: lastUse.open.filter((id) => !done.has(id)) };
     }
 
     if (type === "ai-title" && typeof obj.aiTitle === "string" && obj.aiTitle.trim()) {
@@ -577,8 +582,10 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
     }
   }
 
-  if (lastUse?.name === "AskUserQuestion" && !lastUse.answered) info.askPending = true;
+  if (lastUse?.name === "AskUserQuestion" && lastUse.open.includes(lastUse.id)) info.askPending = true;
   else delete info.askPending;
+  if (lastUse?.open.length) info.toolRunning = true;
+  else delete info.toolRunning;
   return lastUse;
 }
 
@@ -881,7 +888,7 @@ function resolve(
 
   const applyWorking = () => {
     bucket = "working";
-    stale = now - lastActivity > STALE_SECONDS;
+    stale = now - lastActivity > (tx?.toolRunning ? TOOL_STALE_SECONDS : STALE_SECONDS);
     sub = stale ? "working (stalled?)" : "working";
   };
 

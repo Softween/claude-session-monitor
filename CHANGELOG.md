@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows
 - **Closing one of several tabs with the same name now removes its row.** Closed sessions took another session's tab of that name for their own. Each tab now stands for one session: a running one first, then the closed one used last.
 - **Codex copies of Claude sessions are left out.** Codex can import Claude Code sessions, and each import had a second row, "live state unavailable". One you go on with in Codex is still listed.
 - **A session that handed its work to a new tab stays in In background when it answers another session.** Only your own message, or a question it asks you, brings it back.
+- **"working (stalled?)" no longer appears while a command runs.** A session that waited for a test or a build of its own was marked after two minutes. With a tool call open the mark now comes after 11 minutes, longer than a command may run.
 - **The age of a row is the time since somebody wrote in it.** A window reload or an account switch only restarts the processes, but set every row to "just now", moved it to the top and brought hidden rows back.
 - **Sleeping tabs are woken sooner after a memory shortage.** The wait between two tries grew to 10 minutes, although the shortage was long over; it now ends at 2 minutes.
 - **Stopping a turn from the phone also spares a subagent that a skill or a message has just started.** After such a call only a command whose whole text matches is ended.

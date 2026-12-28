@@ -675,9 +675,9 @@ describe("readCappedBody", () => {
     let read = false;
     return {
       headers: { get: (n: string) => (n.toLowerCase() === "content-length" ? contentLength : null) },
-      text: async () => {
+      get body() {
         read = true;
-        return body;
+        return new Blob([body]).stream();
       },
       wasRead: () => read,
     };
@@ -696,5 +696,13 @@ describe("readCappedBody", () => {
   it("refuses a body over 256 KB that did not declare it (bytes, not characters)", async () => {
     await expect(readCappedBody(res("x".repeat(MAX_RESPONSE_BYTES + 1), null))).rejects.toThrow("too large");
     await expect(readCappedBody(res("ş".repeat(MAX_RESPONSE_BYTES / 2 + 1), "garbage"))).rejects.toThrow("too large");
+  });
+  it("stops reading at 256 KB, however much more would come (a small compressed body can unpack to any size)", async () => {
+    let sent = 0;
+    const body = (async function* () {
+      for (; sent < 100; sent++) yield new Uint8Array(64 * 1024);
+    })();
+    await expect(readCappedBody({ headers: { get: () => "300" }, body })).rejects.toThrow("too large");
+    expect(sent).toBe(4);
   });
 });

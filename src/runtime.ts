@@ -139,7 +139,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     gate: () => automation.gate,
     sweeping,
     inThisWindow,
-    sweep: (queue) => sweep.resume(queue, "autoResume"),
+    sweep: (queue, cut) => sweep.resume(queue, "autoResume", cut),
     swept: loader.kept.sweptReset,
   });
   const automation = tabAutomation(kernel, { rows, observer, autoResumeWanted: autoResume.wanted });

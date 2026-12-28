@@ -41,18 +41,26 @@ function host() {
 }
 
 describe("RuntimeScope", () => {
-  it("a question the runtime left open counts as dismissed once it ended", async () => {
+  it("a picker or a modal holds the build, and an answer that comes after the end reaches nobody", async () => {
     const answers: Array<(picked: string) => void> = [];
-    const window = Object.freeze({ tabGroups: Object.freeze({}), showQuickPick: () => new Promise<string>((over) => answers.push(over)) });
+    const ask = () => new Promise<string>((over) => answers.push(over));
+    const window = Object.freeze({ tabGroups: Object.freeze({}), showQuickPick: ask, showWarningMessage: ask });
     const scope = new RuntimeScope({ window } as any, { subscriptions: [] } as any, "2.0.0");
-    const ask = () => scope.api.window.showQuickPick(["opus"]);
-    const before = ask();
-    answers[0]("opus");
-    expect(await before).toBe("opus");
-    const open = ask();
+    const { showQuickPick, showWarningMessage } = scope.api.window;
+    for (const inFront of [() => showQuickPick(["opus"]), () => showWarningMessage("Switch?", { modal: true }, "opus")]) {
+      const asked = inFront();
+      expect(scope.asking()).toBe(true);
+      answers.pop()!("opus");
+      expect(await asked).toBe("opus");
+      expect(scope.asking()).toBe(false);
+    }
+    const reached = vi.fn();
+    void showWarningMessage("Pin its key?", "Review…").then(reached);
+    expect(scope.asking()).toBe(false);
     scope.end();
-    answers[1]("opus");
-    expect(await open).toBeUndefined();
+    answers.pop()!("Review…");
+    await new Promise((over) => setImmediate(over));
+    expect(reached).not.toHaveBeenCalled();
   });
 
   it("takes back everything the runtime registered, kept or not, but no terminal", () => {

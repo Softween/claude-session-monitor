@@ -1,7 +1,8 @@
 /**
  * What one runtime gets as `vscode` and `ctx`: the loader's own, except that everything it registers is
  * remembered, so that end() takes all of it back, also from a build that failed halfway through its start.
- * A question still open then counts as dismissed: its answer would start work nothing can stop any more.
+ * The answer to a notification that stands longer than its build is dropped: nothing could stop what it starts.
+ * Any other question holds the build (asking).
  * Terminals stay: they outlive the build that opened them. Timers and processes are the runtime's own to
  * end; the smoke test fails on a timer that is left.
  */
@@ -16,6 +17,7 @@ export class RuntimeScope {
   readonly ctx: vscode.ExtensionContext;
   private readonly registered: vscode.Disposable[] = [];
   private ended = false;
+  private open = 0; // questions in front of the user
 
   /** `version`: the build's own, which ctx.extension then names instead of the installed extension's. */
   constructor(api: typeof vscode, ctx: vscode.ExtensionContext, version: string) {
@@ -26,6 +28,11 @@ export class RuntimeScope {
     this.api = Object.create(api, Object.fromEntries(parts)) as typeof vscode;
     const extension = ctx.extension && this.over(ctx.extension, { packageJSON: { ...ctx.extension.packageJSON, version } });
     this.ctx = this.over(ctx, { subscriptions: [], secrets: ctx.secrets && this.over(ctx.secrets), extension });
+  }
+
+  /** A picker, an input or a modal waits for the user. */
+  asking(): boolean {
+    return this.open > 0;
   }
 
   /** The view as this runtime sees it. After end() it takes and sends nothing: another build draws the page then. */
@@ -58,7 +65,7 @@ export class RuntimeScope {
         const value: unknown = Reflect.get(target, key);
         if (typeof value !== "function") return value;
         if (typeof key !== "string") return value.bind(target);
-        if (ASKS.test(key)) return async (...args: unknown[]) => this.unlessEnded(await value.apply(target, args));
+        if (ASKS.test(key)) return (...args: unknown[]) => this.ask(value.apply(target, args), !key.endsWith("Message") || args.some((a) => !!(a as vscode.MessageOptions)?.modal));
         if (!REGISTERS.test(key)) return value.bind(target);
         return (...args: unknown[]) => this.remember(value.apply(target, args));
       },
@@ -67,8 +74,14 @@ export class RuntimeScope {
     });
   }
 
-  private unlessEnded<T>(answer: T): T | undefined {
-    return this.ended ? undefined : answer;
+  private async ask<T>(answer: Thenable<T>, inFront: boolean): Promise<T> {
+    if (inFront) this.open++;
+    try {
+      const given = await answer;
+      return this.ended ? await new Promise<never>(() => {}) : given; // no answer at all: "dismissed" would be taken for a choice
+    } finally {
+      if (inFront) this.open--;
+    }
   }
 
   private remember<T>(made: T): T {

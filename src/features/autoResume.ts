@@ -20,7 +20,7 @@ export interface AutoResumeFeatureDeps {
   gate(): AutomationGate;
   sweeping(): boolean; // a typing sweep runs
   inThisWindow(views: SessionView[]): SessionView[];
-  sweep(queue: SessionView[]): void;
+  sweep(queue: SessionView[], cut: () => void): void; // `cut`: this build ended in the middle of it
   swept: { fireAt: number }; // the reset whose sweep started: that reset is not scheduled again
 }
 
@@ -59,7 +59,7 @@ export function autoResumeFeature(kernel: Kernel, deps: AutoResumeFeatureDeps): 
     if (!queue.length) return; // every window sweeps its own sessions; one without any stays silent (and retries)
     deps.swept.fireAt = fireAt; // started: later refreshes must not re-arm this reset every 5 s
     void vscode.window.showInformationMessage("Claude Sessions: limit reset — starting auto resume sweep.");
-    deps.sweep(queue);
+    deps.sweep(queue, () => (deps.swept.fireAt = 0)); // the build that takes over does the rest
   }
 
   function schedule(views: SessionView[]): void {

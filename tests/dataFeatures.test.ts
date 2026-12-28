@@ -74,6 +74,7 @@ function build(
   const load = new Map<string, { cpu: number; rssMb: number }>(); // each session's processes
   const stages = stageGuard(() => {});
   const asked: string[] = []; // what the features asked runtime.ts to do
+  const cuts: Array<() => void> = []; // what each sweep calls when its build ends in the middle of it
   const kernel = {
     ctx: { globalState: { get: (key: string, fallback: unknown) => stored.get(key) ?? fallback, update: async (key: string, value: unknown) => void stored.set(key, value) } },
     host: { workspaceCwd: () => "/w", configuration: () => ({ get: (key: string, fallback: unknown) => (settings.has(key) ? settings.get(key) : fallback) }) },
@@ -99,12 +100,12 @@ function build(
       gate: () => ({ blocker: () => (on.held ? "held" : undefined) }) as unknown as AutomationGate,
       sweeping: () => on.sweeping,
       inThisWindow: (views) => (on.elsewhere ? [] : views),
-      sweep: (queue) => void asked.push(`sweep ${queue.map((v) => v.sessionId).join()}`),
+      sweep: (queue, cut) => void (asked.push(`sweep ${queue.map((v) => v.sessionId).join()}`), cuts.push(cut)),
       swept: kept.sweptReset,
     }),
     codex: codexFeature(kernel, { workspaceOnly: () => false, changed: () => void asked.push("codex changed") }),
   };
-  return { on, settings, stored, kept, rows, load, stages, asked, features };
+  return { on, settings, stored, kept, cuts, rows, load, stages, asked, features };
 }
 
 /** Refreshes one feature as runtime.ts does and returns its status in the health file. */
@@ -548,7 +549,7 @@ describe("auto-resume", () => {
   }
 
   it("sweeps the limited sessions once, 90 s after the reset", () => {
-    const { autoResume, rows, asked, refresh, kept } = limited();
+    const { autoResume, rows, asked, refresh, kept, cuts } = limited();
     rows.push(session("done", { bucket: "attention" }));
     void refresh();
     expect(autoResume.sweepAt()).toBe(RESET + 90_000);
@@ -561,6 +562,9 @@ describe("auto-resume", () => {
     const next = build(new Map(), kept).features.autoResume; // nor by the build that takes over
     void next.refresh?.({ allViews: rows });
     expect(next.sweepAt()).toBe(0);
+    cuts[0](); // the first build ended before its sweep was through
+    void next.refresh?.({ allViews: rows });
+    expect(next.sweepAt()).toBe(RESET + 90_000);
   });
 
   it("drops the sweep when nothing is limited any more, on cancel and at dispose", () => {

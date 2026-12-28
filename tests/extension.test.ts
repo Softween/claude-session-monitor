@@ -39,6 +39,7 @@ const rec = vi.hoisted(() => ({
   windowListeners: [] as Array<() => void>, // onDidChangeWindowState
   loads: [] as Array<{ build: any; api: any }>, // what the loader loaded
   active: undefined as any, // the runtime it activated, as the loader sees it
+  kept: undefined as any, // what the loader hands to the next build
 }));
 
 vi.mock("os", async (orig) => {
@@ -317,7 +318,7 @@ vi.mock("../src/loadRuntime", async (orig) => {
     embeddedBuild: (version: string) => ({ id: "embedded", version, file: "runtime.js", source: "", installedMs: 0 }),
     loadRuntime: (build: unknown, api: unknown) => {
       rec.loads.push({ build, api });
-      return { activate: (ctx: any, loader: any) => (rec.active = runtime.activate(ctx, loader)) };
+      return { activate: (ctx: any, loader: any) => ((rec.kept = loader.kept), (rec.active = runtime.activate(ctx, loader))) };
     },
   };
 });
@@ -2888,6 +2889,10 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     await vi.advanceTimersByTimeAsync(120_000); // two minutes of 5 s refreshes
     expect(scheduled()).toBe(afterFire);
     expect(modals).toHaveLength(1);
+    expect(rec.active.busy()).toContain("typing sweep");
+    expect(rec.kept.sweptReset.fireAt).toBeGreaterThan(0);
+    disposeCtx(lastCtx);
+    expect(rec.kept.sweptReset.fireAt).toBe(0); // still unanswered: the build that takes over sweeps for this reset
   });
 
   /**

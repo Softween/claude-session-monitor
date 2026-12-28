@@ -37,7 +37,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         kept,
       });
       views.redraw();
-      return { ...active, stop: () => scope.end() };
+      return { ...active, busy: () => [...active.busy(), ...(scope.asking() ? ["an open question"] : [])], stop: () => scope.end() };
     } catch (e) {
       try {
         scope.end();

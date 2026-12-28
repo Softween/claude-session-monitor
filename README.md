@@ -280,6 +280,8 @@ Off by default. When you run a relay that implements the `/fleet/*` routes, the 
 3. Optional: `claudeSessionMonitor.remote.host` names this machine (default: the OS host name). Each machine needs its own name: two under one name overwrite each other's list. In a Remote-SSH window VS Code hands over the setting of the computer in front of you, so a machine you reach over SSH takes its name from the first line of `~/.claude/state/fleet-chat/host`, or its OS host name. Where that file exists it wins over the setting.
 4. Optional: set `claudeSessionMonitor.remote.acceptCommands` to `true` in your user settings (off by default) to let the bridge run commands. `claudeSessionMonitor.remote.allowedCommands` lists the command types that run (by default every type but `send`, `newSession` and `switchAccount`); `claudeSessionMonitor.remote.typeFallback` (off by default) lets a `send` or `resume` type into a tab.
 
+5. Optional: `claudeSessionMonitor.remote.tokenCommand` (user settings; an array: the program's absolute path, then its arguments) prints the token, for example from your password manager. VS Code keeps the token on the computer in front of you, for its Remote-SSH windows too, so on another computer the bridge has none; with this setting it runs the command once, without a shell, and stores what it prints. A token you cleared stays cleared.
+
 With both the URL and the token set, the extension:
 
 - posts a snapshot (sessions, accounts, a CPU / memory sample) to `POST <url>/fleet/ingest` when it changes, at most every 10 s, plus a heartbeat every 2 minutes;

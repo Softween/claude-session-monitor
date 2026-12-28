@@ -29,6 +29,7 @@
         "claudeSessionMonitor.trackAllAccounts",
         "claudeSessionMonitor.remote.url",
         "claudeSessionMonitor.remote.host",
+        "claudeSessionMonitor.remote.tokenCommand",
         "claudeSessionMonitor.remote.typeFallback",
         "claudeSessionMonitor.dev.enableFeatures"
       ]
@@ -583,6 +584,15 @@
           "scope": "application",
           "default": "",
           "markdownDescription": "Name this machine reports to the remote bridge. Empty uses the OS host name."
+        },
+        "claudeSessionMonitor.remote.tokenCommand": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "scope": "application",
+          "default": [],
+          "markdownDescription": "Program (absolute path) and arguments that print the remote bridge token, for example a password manager's command line. Runs without a shell, only when this VS Code never stored a token (a new computer, or one you moved to); the token then goes into Secret Storage, bound to the origin of `#claudeSessionMonitor.remote.url#`. User settings only."
         },
         "claudeSessionMonitor.remote.allowedCwds": {
           "type": "array",

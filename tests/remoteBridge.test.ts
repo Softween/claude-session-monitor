@@ -338,6 +338,39 @@ function startBridge(
   return new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute, devices, nonces: memoryNonces(), imagesDir });
 }
 
+describe("remote.tokenCommand", () => {
+  const TOKEN = "t".repeat(43);
+  /** A bridge on the fake relay whose Secret Storage holds `stored`; the bearer of its first request, or undefined when it stays off. */
+  async function bearer(stored: string | undefined, command: unknown) {
+    settings.set("remote.url", "https://relay.test");
+    settings.set("remote.tokenCommand", command);
+    const r = relay([]);
+    const store = vi.fn(async () => undefined);
+    const ctx = { extension: { packageJSON: {} }, secrets: { get: async () => stored, store } };
+    const bridge = new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute: async () => ({ ok: true, message: "" }), devices: everyDevice, nonces: memoryNonces(), register: () => undefined });
+    await bridge.restart();
+    const { running } = bridge;
+    bridge.dispose();
+    const headers = (r.calls[0]?.init as unknown as { headers?: Record<string, string> } | undefined)?.headers;
+    return { running, auth: headers?.Authorization, store };
+  }
+
+  it("fills a store that never had a token, bound to the url's origin", async () => {
+    const b = await bearer(undefined, ["/bin/echo", TOKEN]);
+    expect([b.running, b.auth]).toEqual([true, `Bearer ${TOKEN}`]);
+    expect(b.store).toHaveBeenCalledWith("csm.remote.token", JSON.stringify({ origin: "https://relay.test", token: TOKEN }));
+  });
+
+  it("never runs over a stored or cleared token, and a command that prints none keeps the bridge off", async () => {
+    const own = await bearer(JSON.stringify({ origin: "https://relay.test", token: "own" }), ["/bin/echo", TOKEN]);
+    expect([own.auth, own.store.mock.calls]).toEqual(["Bearer own", []]);
+    for (const [stored, command] of [["", ["/bin/echo", TOKEN]], [undefined, ["/bin/echo", "locked"]], [undefined, ["/usr/bin/false"]], [undefined, ["echo", TOKEN]], [undefined, `/bin/echo ${TOKEN}`], [undefined, undefined]] as const) {
+      const b = await bearer(stored, command);
+      expect([b.running, b.store.mock.calls]).toEqual([false, []]);
+    }
+  });
+});
+
 describe("RemoteBridge command loop", () => {
   it("runs at most 20 commands per poll, expires old or undated ones unrun, and refuses redirects", async () => {
     const now = Date.now();

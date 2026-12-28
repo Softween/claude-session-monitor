@@ -10,6 +10,7 @@
  */
 import { execFile } from "child_process";
 import * as os from "os";
+import * as path from "path";
 import * as vscode from "vscode";
 import { liveMarkers } from "./answers";
 import { GitInfo } from "./gitInfo";
@@ -24,6 +25,7 @@ import {
   allowedCommandTypes,
   buildSnapshot,
   checkRemoteUrl,
+  runTool,
   commandRefusal,
   originMatches,
   parseStoredToken,
@@ -36,6 +38,7 @@ import {
   snapshotHash,
   type FleetAutoResume,
   type SnapshotAccountInput,
+  type StoredRemoteToken,
 } from "./remote";
 import { cwdRoots } from "./remoteCwds";
 import { createDeviceGate, pairedDevices, type DeviceCheck, type PairedLookup } from "./remoteDevices";
@@ -50,6 +53,7 @@ const POLL_WAIT_SEC = 25;
 const POLL_TIMEOUT_MS = (POLL_WAIT_SEC + 10) * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const IMAGE_TIMEOUT_MS = 30_000;
+const TOKEN_COMMAND_TIMEOUT_MS = 15_000;
 const MIN_POLL_CYCLE_MS = 20_000; // an early empty answer never turns the long-poll into a busy loop
 const PRESSURE_SAMPLE_MS = 30_000;
 const FLUSH_WAIT_MS = 5_000; // how long a finished newSession waits for the snapshot that lists it
@@ -239,10 +243,12 @@ export class RemoteBridge implements vscode.Disposable {
     this.halt();
     const rawUrl = remoteSetting("remote.url");
     const host = machineHost(this.deps.pinnedHost?.(), vscode.env.remoteName, remoteSetting("remote.host"), os.hostname());
-    const stored = parseStoredToken(await this.ctx.secrets.get(REMOTE_TOKEN_KEY));
-    if (seq !== this.restartSeq) return; // a newer restart won
-    if (!rawUrl || !stored) return;
+    if (!rawUrl) return;
     const checked = checkRemoteUrl(rawUrl);
+    const raw = await this.ctx.secrets.get(REMOTE_TOKEN_KEY);
+    const stored = raw === undefined && "url" in checked ? await this.commandToken(checked.origin) : parseStoredToken(raw);
+    if (seq !== this.restartSeq) return; // a newer restart won
+    if (!stored) return;
     if ("error" in checked) {
       this.fail(checked.error);
       return;
@@ -265,6 +271,24 @@ export class RemoteBridge implements vscode.Disposable {
     this.deps.log(`remote: bridge on (${url}, host ${host})`);
     void this.deps.devices.migrate(this.pairedLookup(this.cfg, this.stop.signal));
     void this.pollLoop(this.cfg, this.stop.signal);
+  }
+
+  /**
+   * This VS Code's Secret Storage never had a token: the one the user's `remote.tokenCommand` prints, stored for the
+   * url's origin. The store belongs to the computer in front of the user and serves its Remote-SSH windows too, so
+   * someone who moves to another computer has the bridge back in every window. A token that was cleared stays cleared.
+   */
+  private async commandToken(origin: string): Promise<StoredRemoteToken | null> {
+    const [command, ...args] = remoteTokenCommand();
+    if (!command) return null;
+    const token = ((await runTool(command, args, TOKEN_COMMAND_TIMEOUT_MS)) ?? "").trim();
+    if (!/^\S{32,}$/.test(token)) {
+      this.fail("remote.tokenCommand printed no token; bridge stays off");
+      return null;
+    }
+    await this.ctx.secrets.store(REMOTE_TOKEN_KEY, JSON.stringify({ origin, token }));
+    this.deps.log("remote: bridge token stored from remote.tokenCommand");
+    return { origin, token };
   }
 
   /** Called from the extension's poll cycle once the rows are resolved. */
@@ -593,6 +617,12 @@ export function remoteSetting(key: "remote.url" | "remote.host"): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
+/** `remote.tokenCommand` as program (absolute path) and arguments, user (global) value only like remote.url; [] when unset or anything else. */
+export function remoteTokenCommand(): string[] {
+  const v = vscode.workspace.getConfiguration("claudeSessionMonitor").inspect<unknown>("remote.tokenCommand")?.globalValue;
+  return Array.isArray(v) && v.every((a) => typeof a === "string") && path.isAbsolute(v[0] ?? "") ? v : [];
+}
+
 /** A boolean remote setting, user (global) value only like remote.url; unset means off. */
 export function remoteFlag(key: "remote.acceptCommands" | "remote.typeFallback"): boolean {
   const v = vscode.workspace.getConfiguration("claudeSessionMonitor").inspect<boolean>(key)?.globalValue;
@@ -629,7 +659,7 @@ export function registerRemoteBridge(ctx: vscode.ExtensionContext, deps: RemoteB
         await ctx.secrets.store(REMOTE_TOKEN_KEY, JSON.stringify({ origin: checked.origin, token: v.trim() }));
         vscode.window.showInformationMessage(`Agent Sessions: remote bridge token saved for ${checked.origin}.`);
       } else {
-        await ctx.secrets.delete(REMOTE_TOKEN_KEY);
+        await ctx.secrets.store(REMOTE_TOKEN_KEY, ""); // not deleted: remote.tokenCommand fills only a store that never had one
         vscode.window.showInformationMessage("Agent Sessions: remote bridge token cleared.");
       }
     },

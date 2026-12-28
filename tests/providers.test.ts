@@ -9,8 +9,10 @@ import {
   mapCodexThreads,
   parseCodexUsage,
   readCodexHookStatuses,
+  readCodexImports,
   type CodexRefreshOptions,
   type CodexThread,
+  withoutUnusedImports,
 } from "../src/providers/codex";
 import {
   countProviders,
@@ -490,6 +492,31 @@ describe("assessCodexHooks", () => {
       missing: ["permissionRequest"],
       needsReview: [],
     });
+  });
+});
+
+describe("Codex copies of another agent's sessions", () => {
+  it("are left out until somebody goes on with them in Codex", () => {
+    const at = (id: string, updatedAt: number, recencyAt?: number) => ({ ...thread(id, { type: "notLoaded" }), updatedAt, recencyAt });
+    const threads = [at("copy", NOW - 100), at("copied now", NOW - 50), at("used", NOW - 10), at("opened", NOW - 100, NOW - 10), at("own", NOW - 100), at("undated", 0)];
+    const imports = new Map([["copy", NOW - 50], ["copied now", NOW - 50], ["used", NOW - 50], ["opened", NOW - 50]]);
+    expect(withoutUnusedImports(threads, imports).map((t) => t.id)).toEqual(["used", "opened", "own", "undated"]);
+  });
+
+  it("reads Codex's own list of them; without one, or with a broken one, nothing is a copy", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-imports-"));
+    try {
+      const file = path.join(dir, "imports.json");
+      expect(readCodexImports(file).size).toBe(0);
+      for (const broken of ["{", "{}", "null"]) {
+        fs.writeFileSync(file, broken);
+        expect(readCodexImports(file).size).toBe(0);
+      }
+      fs.writeFileSync(file, JSON.stringify({ records: [{ imported_thread_id: "t1", imported_at: 5, source_path: "/x.jsonl" }] }));
+      expect([...readCodexImports(file)]).toEqual([["t1", 5]]);
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
   });
 });
 

@@ -1098,7 +1098,7 @@ describe("resolve / collectSessions branch coverage", () => {
     expect(v).toMatchObject({ bucket: "attention", sub: "your turn", pid: 4242 });
     expect(v?.capabilities.kill).toBe(true);
     // A pid of the hook's own wins over the terminal's.
-    expect(collect([{ ...ended, state: "idle", pid: 777 }], { resumePids }).find((x) => x.sessionId === "rs")?.pid).toBe(777);
+    expect(collect([{ ...ended, state: "idle", pid: 777 }], { resumePids, pidAlive: () => true }).find((x) => x.sessionId === "rs")?.pid).toBe(777);
   });
 
   it("an ended session whose Claude Code tab is still open (a window reload) shows as your turn", () => {
@@ -1128,6 +1128,74 @@ describe("resolve / collectSessions branch coverage", () => {
     expect(row(ended, { hasOpenTab: () => true })?.here).toBeUndefined(); // its tab is here too: this window's own row
     expect(row({ ...ended, state: "idle" }, {})?.here).toBeUndefined(); // it runs: every window sees that by itself
     expect(row({ ...ended, reason: "clear" }, {})).toBeUndefined();
+  });
+
+  describe("a session whose process was killed, so that no SessionEnd was written", () => {
+    const line = (stop: "end_turn" | "tool_use") => ({
+      type: "assistant", entrypoint: "claude-vscode", cwd: "/repo", timestamp: iso(NOW - 80),
+      message: { content: [stop === "end_turn" ? { type: "text", text: "done" } : { type: "tool_use", id: "t1", name: "Bash", input: {} }], stop_reason: stop },
+    });
+    const limit = { type: "assistant", entrypoint: "claude-vscode", cwd: "/repo", isApiErrorMessage: true, timestamp: iso(NOW - 80), message: { content: [{ type: "text", text: "You've hit your session limit · resets 6:20am (Europe/Istanbul)" }] } };
+    const row = (last: object, opts: object, over: Partial<HookStatus> = {}) => {
+      const p = writeTranscript("kl.jsonl", [last]);
+      const hook = { session_id: "kl", state: "working", event: "UserPromptSubmit", ts: NOW - 300, pid: 777, cwd: "/repo", transcript_path: p, ...over } as HookStatus;
+      return collect([hook], { pidAlive: () => false, ...opts }).find((x) => x.sessionId === "kl");
+    };
+
+    it("is closed once no window has its tab, whatever its record says", () => {
+      for (const last of [line("end_turn"), line("tool_use"), limit])
+        for (const state of ["working", "idle", "waiting"]) expect(row(last, { hasOpenTab: () => false }, { state })).toBeUndefined();
+      expect(row(line("tool_use"), { pidAlive: () => true })).toMatchObject({ bucket: "working", pid: 777 });
+      expect(row(line("tool_use"), { pidAlive: () => undefined })).toMatchObject({ bucket: "working" }); // not known: as before
+    });
+
+    it("waits under its open tab, without the pid another process may get", () => {
+      const cut = row(line("tool_use"), { hasOpenTab: () => true });
+      expect(cut).toMatchObject({ bucket: "attention", sub: "interrupted" });
+      expect(cut?.pid).toBeUndefined();
+      expect(row(line("end_turn"), { hasOpenTab: () => true })).toMatchObject({ bucket: "attention", sub: "your turn" });
+      expect(row(line("end_turn"), { openElsewhere: new Set(["kl"]) })).toMatchObject({ sub: "your turn", here: null });
+    });
+
+    it("runs on in the terminal this window resumed it in", () => {
+      const pidAlive = (pid?: number) => pid === 4242;
+      expect(row(line("tool_use"), { pidAlive, resumePids: new Map([["kl", 4242]]) })).toMatchObject({ bucket: "working" });
+    });
+  });
+
+  it("asks for the tabs of running sessions first, then for closed ones from the newest on", () => {
+    const hook = (sid: string, age: number, over: Partial<HookStatus>): HookStatus => ({
+      session_id: sid, state: "ended", event: "SessionEnd", ts: NOW - 5, cwd: "/repo", ...over,
+      transcript_path: writeTranscript(`${sid}.jsonl`, [
+        { type: "ai-title", aiTitle: "Nightly check", timestamp: iso(NOW - age) },
+        { type: "assistant", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "done" }], stop_reason: "end_turn" }, timestamp: iso(NOW - age) },
+      ]),
+    });
+    const asked: string[] = [];
+    collect([hook("old", 900, {}), hook("new", 100, {}), hook("run", 500, { state: "working", event: "UserPromptSubmit", pid: 1 })], {
+      pidAlive: () => true,
+      runs: (labels: string[]) => void asked.push(`runs ${labels[0]}`),
+      hasOpenTab: (_: string[], sid: string) => (asked.push(sid), false),
+    });
+    expect(asked).toEqual(["runs Nightly check", "new", "old"]);
+  });
+
+  it("a process that only ended or started again is no activity; a prompt and a compact are", () => {
+    const p = writeTranscript("ac.jsonl", [
+      { type: "assistant", entrypoint: "claude-vscode", cwd: "/repo", message: { content: [{ type: "text", text: "done" }], stop_reason: "end_turn" }, timestamp: iso(NOW - 3000) },
+    ]);
+    const age = (over: Partial<HookStatus>, opts: object = {}) => {
+      const hook = { session_id: "ac", state: "idle", ts: NOW - 5, cwd: "/repo", transcript_path: p, ...over } as HookStatus;
+      const v = collect([hook], opts).find((x) => x.sessionId === "ac");
+      return v && NOW - v.lastActivityMs / 1000;
+    };
+    expect(age({ event: "SessionStart", source: "resume" })).toBe(3000);
+    expect(age({ event: "SessionStart", source: "startup" })).toBe(3000);
+    expect(age({ state: "ended", event: "SessionEnd" }, { hasOpenTab: () => true })).toBe(3000);
+    expect(age({ event: "SessionStart", source: "compact" })).toBe(5);
+    expect(age({ event: "Stop" })).toBe(5);
+    expect(age({ state: "ended", event: "SessionEnd" }, { showEnded: true })).toBe(5); // closed: since when
+    expect(age({ event: "SessionStart", source: "startup", transcript_path: writeTranscript("ac0.jsonl", [{ type: "mode" }]) })).toBe(5); // nothing written yet
   });
 
   describe("a session whose process went away in the middle of a turn", () => {
@@ -1711,13 +1779,14 @@ describe("phantom hook records", () => {
   const NOW_S = 1_800_000_000;
   const mk = (over: Partial<HookStatus>): HookStatus =>
     ({ session_id: "s1", state: "idle", event: "SessionStart", ts: NOW_S - 30, cwd: "/x", ...over }) as HookStatus;
-  const collect = (h: HookStatus, alive: boolean | undefined) =>
+  const collect = (h: HookStatus, alive: boolean | undefined, hasOpenTab?: () => boolean) =>
     collectSessions({
       now: NOW_S,
       hookStatuses: new Map([[h.session_id, h]]),
       extraTranscripts: [],
       effortSettings: { level: "high" },
       pidAlive: () => alive,
+      hasOpenTab,
     });
 
   it("hides idle record with dead pid and no transcript", () => {
@@ -1747,10 +1816,13 @@ describe("phantom hook records", () => {
     });
     expect(views.map((v) => v.sessionId)).toEqual(["s1"]);
   });
-  it("shows record whose transcript exists even if pid is dead", () => {
+  it("a record with a transcript is no phantom, but with a dead pid it shows only while its tab is open", () => {
     const t = path.join(tmp, "t.jsonl");
     fs.writeFileSync(t, JSON.stringify({ type: "user", message: { role: "user", content: "hi" }, timestamp: new Date(NOW_S * 1000).toISOString() }) + "\n");
-    expect(collect(mk({ pid: 99999999, transcript_path: t }), false)).toHaveLength(1);
+    const dead = mk({ pid: 99999999, transcript_path: t });
+    expect(isPhantom(dead, NOW_S, { alive: () => false })).toBe(false);
+    expect(collect(dead, false)).toHaveLength(0);
+    expect(collect(dead, false, () => true)).toHaveLength(1);
   });
   it("isPhantom: ended without transcript, and old without pid", () => {
     const exists = () => false;

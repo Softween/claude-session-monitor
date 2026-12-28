@@ -14,7 +14,7 @@
  * included) also wait while memory is tight (kern.memorystatus_vm_pressure_level at
  * warn or above, or the pulse daemon at ORANGE or RED where it is installed) and
  * once this window woke 3 tabs in 5 minutes; each such refusal backs the next try
- * off, 30 s doubling up to 10 min. Right before a wake puts the tabs back the
+ * off, 30 s doubling up to 2 min. Right before a wake puts the tabs back the
  * switches and Claude Code are checked again; memory is not, since a restore only
  * shows tabs that were visible before and starts no process. A configuration change that
  * turns an automation off aborts its AbortSignal: a wake's wait and restore and a
@@ -60,7 +60,7 @@ export const BIG_WAKE_BUDGET = 10; // ...on a computer with BIG_MEMORY or more: 
 export const BIG_MEMORY = 48 * 2 ** 30;
 export const BUDGET_WINDOW_MS = 5 * 60_000; // ...in any 5 minutes
 export const BACKOFF_MS = 30_000; // after a refused wake, doubling with each refusal in a row...
-export const BACKOFF_MAX_MS = 10 * 60_000; // ...up to 10 minutes
+export const BACKOFF_MAX_MS = 2 * 60_000; // ...up to 2 minutes: a refused try costs one reading of the memory, and tight memory often passes within minutes
 
 /** What holds a wake back: an automation switched off or Claude Code incompatible (off), memory, or the spawn budget. */
 export interface Hold {

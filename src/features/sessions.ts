@@ -75,6 +75,14 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     try {
       const tabLabels = vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab).map((t) => t.label));
       const tabsHere: string[] = [];
+      // shortcut: a session running in another window takes a same-named tab here; tell windows apart by parent process when that shows
+      const takeTab = (titles: string[]): boolean => {
+        for (const title of titles) {
+          const i = tabLabels.findIndex((label) => labelsMatchStrict(label, title));
+          if (i >= 0) return tabLabels.splice(i, 1).length > 0;
+        }
+        return false;
+      };
       const cockpit = await clock.wait(cockpitState.read()); // the sessions the Cockpit panel holds (providers/cockpit.ts)
       const collected = await collector.collect({
         now,
@@ -86,8 +94,9 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
         showEnded: c.get<boolean>("showEnded", false),
         closingMarkers: c.get<boolean>("closingStatusMarkers", false),
         resumePids: deps.terminals.resumed.livePids(),
+        runs: takeTab,
         hasOpenTab: (labels, sid) => {
-          const open = labels.some((title) => tabLabels.some((label) => labelsMatchStrict(label, title)));
+          const open = takeTab(labels);
           if (open) tabsHere.push(sid);
           return open;
         },

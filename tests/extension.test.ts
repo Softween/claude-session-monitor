@@ -4045,6 +4045,28 @@ describe("sessions of a second Mac (macpair)", () => {
         groups.all = saved;
       }
     });
+
+    it("is closed when the only tab with its name belongs to a running session of that name", async () => {
+      seedOwn("ended", 20);
+      const monitor = `${HOME}/.claude/session-monitor`;
+      const own = JSON.parse(fs.readFileSync(`${monitor}/own.json`, "utf8"));
+      const transcript = `${path.dirname(own.transcript_path)}/twin.jsonl`;
+      fs.copyFileSync(own.transcript_path, transcript);
+      fs.writeFileSync(`${monitor}/twin.json`, JSON.stringify({ ...own, session_id: "twin", state: "idle", event: "Stop", pid: process.pid, transcript_path: transcript }));
+      const groups = vscodeWindow.tabGroups as unknown as { all: unknown[] };
+      const saved = groups.all;
+      const tab = () => ({ label: "WEBSHOP s2 - checkout", input: new TabInputWebview("mainThreadWebview-claudeVSCodePanel") });
+      try {
+        groups.all = [{ tabs: [tab()] }];
+        const panel = await open();
+        expect(rowsOf(panel.last()).map((r) => r.id)).toEqual(["claude:twin"]);
+        groups.all = [{ tabs: [tab(), tab()] }];
+        await panel.refresh();
+        expect(rowsOf(panel.last()).map((r) => r.id).sort()).toEqual(["claude:own", "claude:twin"]);
+      } finally {
+        groups.all = saved;
+      }
+    });
   });
 
   it("the calm reload is wired up: a text tab left by it goes, a new one stands in front of a Claude Code tab, and shown tabs count", async () => {

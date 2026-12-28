@@ -269,13 +269,13 @@ describe("spawn budget", () => {
     expect(await wake.admit()).toEqual({ kind: "budget", reason: "10 wakes in 5 min" });
   });
 
-  it("each refusal in a row doubles the wait before the next try, from 30 s up to 10 min, without reading memory meanwhile; a wake resets it", async () => {
+  it("each refusal in a row doubles the wait before the next try, from 30 s up to 2 min, without reading memory meanwhile; a wake resets it", async () => {
     const h = harness();
     await h.gate.checkCompat();
     const wake = h.gate.wakeGate("wake");
     h.env.pressure = 2;
     const held = { kind: "memory", reason: "memory pressure 2" };
-    const waits = [30, 60, 120, 240, 480, 600, 600];
+    const waits = [30, 60, 120, 120, 120];
     for (const s of waits) {
       expect(await wake.admit()).toEqual(held);
       await vi.advanceTimersByTimeAsync(s * 1000 - 1);

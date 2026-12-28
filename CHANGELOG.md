@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
+- **The list no longer keeps sessions that are gone.** A session whose process was killed writes no end, and its row stayed for hours as "your turn", "working" or "moved to a new tab", with nothing to open behind it. It now counts as closed, or waits as "your turn" or "interrupted" while its tab is still open.
+- **Closing one of several tabs with the same name now removes its row.** Closed sessions took another session's tab of that name for their own. Each tab now stands for one session: a running one first, then the closed one used last.
+- **Codex copies of Claude sessions are left out.** Codex can import Claude Code sessions, and each import had a second row, "live state unavailable". One you go on with in Codex is still listed.
+- **The age of a row is the time since somebody wrote in it.** A window reload or an account switch only restarts the processes, but set every row to "just now", moved it to the top and brought hidden rows back.
+- **Sleeping tabs are woken sooner after a memory shortage.** The wait between two tries grew to 10 minutes, although the shortage was long over; it now ends at 2 minutes.
 - **Stopping a turn from the phone also spares a subagent that a skill or a message has just started.** After such a call only a command whose whole text matches is ended.
 
 ## 2.66.0

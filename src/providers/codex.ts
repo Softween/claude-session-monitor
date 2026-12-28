@@ -17,6 +17,7 @@ import {
 export const CODEX_MONITOR_DIR = path.join(os.homedir(), ".codex", "session-monitor");
 const LEGACY_CLAUDE_MONITOR_DIR = path.join(os.homedir(), ".claude", "session-monitor");
 const CODEX_HOOKS_FILE = path.join(os.homedir(), ".codex", "hooks.json");
+const CODEX_IMPORTS_FILE = path.join(os.homedir(), ".codex", "external_agent_session_imports.json");
 const STALE_SECONDS = 120;
 
 /** `~/x` → absolute; other paths are resolved as given. */
@@ -398,6 +399,23 @@ function resolveState(
   return { bucket: "unknown", sub: "live state unavailable", stale: false };
 }
 
+/** When Codex copied each thread it took over from another agent (its import of Claude sessions), by thread id. */
+export function readCodexImports(file = CODEX_IMPORTS_FILE): Map<string, number> {
+  const imports = new Map<string, number>();
+  try {
+    const { records } = JSON.parse(fs.readFileSync(file, "utf8")) as { records: { imported_thread_id: string; imported_at: number }[] };
+    for (const r of records) imports.set(r.imported_thread_id, r.imported_at);
+  } catch {
+    // Codex imported nothing, or writes the list right now.
+  }
+  return imports;
+}
+
+/** `threads` without the imported copies nobody went on with in Codex: the session itself has its own row or is closed. */
+export function withoutUnusedImports(threads: CodexThread[], imports: ReadonlyMap<string, number>): CodexThread[] {
+  return threads.filter((t) => Math.max(t.recencyAt ?? 0, t.updatedAt) > (imports.get(t.id) ?? -1));
+}
+
 export function mapCodexThreads(
   threads: ReadonlyArray<CodexThread>,
   hooks: ReadonlyMap<string, SessionHookStatus>,
@@ -639,7 +657,7 @@ export class CodexAppServerClient {
 
   async refresh(opts: CodexRefreshOptions): Promise<CodexProviderSnapshot> {
     try {
-      const threads = await this.listThreads(opts);
+      const threads = withoutUnusedImports(await this.listThreads(opts), readCodexImports());
       const [[rateLimits, accountUsage], hooksList] = await Promise.all([
         Promise.allSettled([this.request("account/rateLimits/read"), this.request("account/usage/read")]),
         this.listHooks(opts),

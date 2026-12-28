@@ -835,7 +835,11 @@ function resolve(
   // no timestamped line yet: Claude Code rewrites metadata lines (cost-state,
   // last-prompt, ...) in long-closed transcripts when it starts, so a fresh
   // mtime alone never proves activity.
-  const stamped = Math.max(hookTs, convTs, tx?.activityTs ?? 0);
+  // Nor does a process that only ended or started again under an open tab (a window
+  // reload, an account switch): nobody wrote anything. A compact runs inside a turn.
+  const restarted = hook?.state !== "ended" && (hook?.event === "SessionEnd" || (hook?.event === "SessionStart" && hook.source !== "compact"));
+  const written = Math.max(convTs, tx?.activityTs ?? 0);
+  const stamped = restarted && written > 0 ? written : Math.max(hookTs, written);
   const lastActivity = stamped > 0 ? stamped : tx ? tx.mtimeMs / 1000 : 0;
 
   const tabName = cleanTitle(tx?.customTitle); // what its tab and other sessions call it
@@ -1150,7 +1154,8 @@ export interface CollectOpts {
   phantomGraceSec?: number; // default 600
   pidAlive?: (pid?: number) => boolean | undefined; // injectable for tests
   resumePids?: Map<string, number>; // session id -> pid of the live terminal this window resumed it in
-  hasOpenTab?: (labels: string[], sessionId: string) => boolean; // a Claude Code tab with one of these titles is open in this window
+  hasOpenTab?: (labels: string[], sessionId: string) => boolean; // a Claude Code tab with one of these titles is open in this window; each tab answers for one session
+  runs?: (labels: string[]) => void; // called before any hasOpenTab, for each session with a live process: its own tab answers for no other
   openElsewhere?: ReadonlySet<string>; // ended sessions whose tab another window has (health.ts openTabs): listed as open, with `here`
   hostedSessions?: ReadonlySet<string>; // session ids the Cockpit panel holds (providers/cockpit.ts): shown whatever their entrypoint, never "ended" while held
   onError?: (sessionId: string, error: unknown) => void; // a candidate that throws is dropped and reported here; the others still show
@@ -1248,7 +1253,9 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
     return ageSec <= maxAge;
   };
 
+  const alive = opts.pidAlive ?? pidAlive;
   const views: SessionView[] = [];
+  const ended: { view: SessionView; open: SessionView; hosted: boolean }[] = []; // as closed and as under an open tab
   for (const [sid, txPath] of candidates) {
     try {
       let tx: TxInfo | undefined;
@@ -1262,7 +1269,7 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // A session this window started in a terminal (a remote new session waiting for
       // its first prompt) is no probe and no phantom while that terminal's process runs.
       const resumedPid = opts.resumePids?.get(sid);
-      const ownRunning = resumedPid !== undefined && (opts.pidAlive ?? pidAlive)(resumedPid) === true;
+      const ownRunning = resumedPid !== undefined && alive(resumedPid) === true;
 
       // Drop phantom hook records (account-switch tab bursts that never got a transcript).
       if (hook && !hasTranscript && !ownRunning && isPhantom(hook, now, { graceSec: opts.phantomGraceSec, alive: opts.pidAlive, exists }))
@@ -1278,25 +1285,41 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
 
       // A session this window resumed in a terminal runs there even when its hook
       // record has no pid and still says "ended" (no hook event since the resume).
+      // A process that was killed wrote no SessionEnd: its record still says "working" or "idle".
+      const killed = hook && hook.state !== "ended" && !ownRunning && alive(hook.pid) === false;
       const status =
         hook && hook.pid === undefined && resumedPid
           ? { ...hook, pid: resumedPid, state: hook.state === "ended" ? "idle" : hook.state }
-          : hook;
+          : killed
+            ? { ...hook, pid: undefined, state: "ended", event: "SessionEnd", ts: Math.max(hook.ts, (tx?.convTs ?? 0) + 1) }
+            : hook;
       const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers, moved: opts.moved };
-      let view = resolve(sid, status, tx, resolveOpts);
+      const view = resolve(sid, status, tx, resolveOpts);
       // A window reload ends every tab's process (SessionEnd) and Claude Code starts it again only
       // when the tab is shown: while its tab is open the session is not closed but the user's turn, or
       // interrupted when the reload cut a turn.
       // The same holds while the Cockpit panel holds it (its CLI asleep or ended, the next message starts it).
       // A /clear end (reason "clear") is over: the same tab and process go on as a new session id.
       if (status && view.bucket === "ended" && status.state === "ended" && status.reason !== "clear") {
-        const asOpen = () => resolve(sid, { ...status, state: "idle" }, tx, resolveOpts);
-        if (hosted || opts.hasOpenTab?.(view.matchLabels, sid)) view = asOpen();
-        else if (opts.openElsewhere?.has(sid)) view = { ...asOpen(), here: listed(view) ? view : null };
+        ended.push({ view, open: resolve(sid, { ...status, state: "idle" }, tx, resolveOpts), hosted });
+        continue;
       }
+      if (alive(status?.pid) === true) opts.runs?.(view.matchLabels);
       views.push(view);
     } catch (error) {
       opts.onError?.(sid, error); // a malformed record or transcript drops only its own session
+    }
+  }
+  // A tab is found by its title, and closed sessions can have the title of an open one: the newest gets the tab.
+  ended.sort((a, b) => b.open.lastActivityMs - a.open.lastActivityMs);
+  for (const { view, open, hosted } of ended) {
+    const sid = view.sessionId;
+    try {
+      if (hosted || opts.hasOpenTab?.(view.matchLabels, sid)) views.push(open);
+      else if (opts.openElsewhere?.has(sid)) views.push({ ...open, here: listed(view) ? view : null });
+      else views.push(view);
+    } catch (error) {
+      opts.onError?.(sid, error);
     }
   }
 

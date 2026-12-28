@@ -454,9 +454,13 @@ export class ContinuityServer<G, T> {
     this.poll(); // the session may have gone on meanwhile
     const req = this.closing.find((r) => r.id === id);
     if (!req || !this.on()) return;
-    const plan = closePlan(tabsFor(this.deps.tabs(), req.sid, req.title), req.title, this.deps.liveSessions().find((s) => s.sessionId === req.sid));
+    const plan = closePlan(this.deps.tabs(), req.title, this.deps.liveSessions().find((s) => s.sessionId === req.sid));
     if (plan.kind !== "close") {
       this.record(req, { result: plan.kind, detail: plan.detail }, "");
+      return;
+    }
+    if (plan.ref.sid !== undefined && plan.ref.sid !== req.sid) {
+      this.record(req, { result: "kept", detail: "another session's tab" }, "");
       return;
     }
     let error = "the tab stayed open";

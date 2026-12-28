@@ -2,7 +2,8 @@
 # Stages the build in dist/ on the named computers (ssh aliases) and then on this one, each checked before the next:
 #   npm run build && npm run smoke && bash scripts/rollout.sh [host ...]
 # A computer where something got worse goes back to its previous build by itself, and the rollout stops there.
-# Exit: 0 all windows run it, 1 taken back or a computer that does not answer, 2 a window has not taken it yet.
+# Exit: 0 every window runs it and was checked, 1 taken back or not staged, 2 a window has not taken it or could not be
+# checked, any other: a computer did not answer (ssh, scp).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 npx --no-install esbuild src/stageCli.ts --bundle --platform=node --format=cjs --outfile=dist/stage.cjs --log-level=warning

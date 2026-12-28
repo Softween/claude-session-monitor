@@ -45,6 +45,7 @@ export function healthReport(kernel: Kernel, deps: HealthReportDeps): HealthRepo
   const overseer = new OverseerBeat(beatDeps);
   let started = false;
   let rowCheck: RowCheckResult | undefined;
+  let checking = false;
 
   const saveStageErrors = (): void => {
     const records = stages.unsaved();
@@ -84,7 +85,10 @@ export function healthReport(kernel: Kernel, deps: HealthReportDeps): HealthRepo
       stages.safe("error registry", saveStageErrors);
       write();
       // The next beat reports it: on a busy computer the look at the processes takes seconds.
-      if (allowed("sharedFiles")) void deps.checkRows().then((r) => void (rowCheck = r)).catch((e: unknown) => stages.fail("row check", e));
+      if (allowed("sharedFiles") && !checking) {
+        checking = true;
+        void deps.checkRows().then((r) => void (rowCheck = r)).catch((e: unknown) => stages.fail("row check", e)).finally(() => void (checking = false));
+      }
       void overseer.tick().catch((e: unknown) => stages.fail("overseer", e));
     },
     start() {

@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { afterEach, describe, expect, it } from "vitest";
-import { EditorRecord, TabClaims, pairTabs, parseEditorRecord } from "../src/editorRecord";
+import { EditorRecord, TabClaims, TabSessions, pairTabs, parseEditorRecord, type RecordedTab } from "../src/editorRecord";
 
 const claude = (title: string, state?: unknown) => ({
   id: "workbench.editors.webviewInput",
@@ -35,6 +35,46 @@ describe("pairTabs", () => {
     expect(pairTabs(["Same", "Only"], record)).toEqual([undefined, "b"]); // one of the two was closed: nobody knows which
     expect(pairTabs(["Same", "Renamed", "Same", "Same"], record)).toEqual([undefined, undefined, undefined, undefined]);
     expect(pairTabs(["Only"], [])).toEqual([undefined]);
+  });
+});
+
+describe("TabSessions", () => {
+  /** Tabs a, b of one name and c; `write` is VS Code writing its record at `ms`. */
+  function build() {
+    const t = { a: { tab: { id: "a" }, label: "Same" }, b: { tab: { id: "b" }, label: "Same" }, c: { tab: { id: "c" }, label: "Only" } };
+    const record = { tabs: () => state, mtimeMs: 10 };
+    let state: readonly RecordedTab[] | undefined = [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "Only", sid: "sc" }];
+    let ms = 100;
+    const sessions = new TabSessions<{ id: string }>(record, () => ms);
+    return { t, sessions, at: (n: number) => void (ms = n), write: (n: number, tabs: RecordedTab[]) => ((state = tabs), (record.mtimeMs = n)) };
+  }
+  it("keeps a session with its tab when tabs of one name change places, before and after the record is written", () => {
+    const { t, sessions, at, write } = build();
+    expect(sessions.of([t.a, t.b, t.c])).toEqual(["sa", "sb", "sc"]);
+    at(200);
+    expect(sessions.of([t.b, t.a, t.c])).toEqual(["sb", "sa", "sc"]);
+    write(150, [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "Only", sid: "sc" }]); // from before the move
+    expect(sessions.of([t.b, t.a, t.c])).toEqual(["sb", "sa", "sc"]);
+    write(250, [{ label: "Same", sid: "sb" }, { label: "Same", sid: "sa" }, { label: "Only", sid: "sc" }]);
+    expect(sessions.of([t.b, t.a, t.c])).toEqual(["sb", "sa", "sc"]);
+  });
+  it("knows nothing of a tab that took the place of one with its name until the next write", () => {
+    const { t, sessions, at, write } = build();
+    sessions.of([t.a, t.b, t.c]);
+    at(200);
+    const fresh = { tab: { id: "d" }, label: "Same" };
+    expect(sessions.of([t.b, fresh, t.c])).toEqual(["sb", undefined, "sc"]);
+    write(250, [{ label: "Same", sid: "sb" }, { label: "Same", sid: "sd" }, { label: "Only", sid: "sc" }]);
+    expect(sessions.of([t.b, fresh, t.c])).toEqual(["sb", "sd", "sc"]);
+  });
+  it("follows a tab that was renamed, and one that goes on with another session", () => {
+    const { t, sessions, at, write } = build();
+    sessions.of([t.a, t.b, t.c]);
+    at(200);
+    const renamed = { ...t.c, label: "New name" };
+    expect(sessions.of([t.a, t.b, renamed])).toEqual(["sa", "sb", "sc"]);
+    write(250, [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "New name", sid: "next" }]);
+    expect(sessions.of([t.a, t.b, renamed])).toEqual(["sa", "sb", "next"]);
   });
 });
 
@@ -74,6 +114,20 @@ describe("EditorRecord", () => {
     expect(record.tabs()).toEqual([{ label: "One", sid: "s1" }]);
     next = () => text("s2");
     expect(record.tabs()).toEqual([{ label: "One", sid: "s2" }]); // the failed read is made up for
+  });
+  it("does not read a record it cannot use again and again", () => {
+    let reads = 0;
+    fs.writeFileSync(db, "1");
+    const unknown = new EditorRecord(db, () => (reads++, "{}"));
+    unknown.tabs();
+    expect(unknown.tabs()).toBeUndefined();
+    const without = new EditorRecord(db, () => {
+      reads++;
+      throw Object.assign(new Error("No such built-in module: node:sqlite"), { code: "ERR_UNKNOWN_BUILTIN_MODULE" });
+    });
+    without.tabs();
+    expect(without.tabs()).toBeUndefined();
+    expect(reads).toBe(2);
   });
   it("has nothing to tell in a window without a folder", () => {
     expect(new EditorRecord(undefined).tabs()).toBeUndefined();

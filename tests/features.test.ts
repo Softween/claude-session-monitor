@@ -71,7 +71,7 @@ function build(over: Partial<{ ctx: object; host: object }> = {}) {
   const remoteDeps = { rows: () => [], terminals: new SessionTerminals(), register: () => {}, dirs: { monitorDir: dir, healthDir: path.join(dir, "health") }, autoResume: { row: () => null } } as unknown as RemoteFeatureDeps;
   const features = {
     remote: remoteFeature(kernel, remoteDeps),
-    continuity: continuityFeature(kernel, { probes, machineIdleMs: idleMs, gate, record: { tabs: () => undefined } as never, othersBusy: () => false }),
+    continuity: continuityFeature(kernel, { probes, machineIdleMs: idleMs, gate, tabSessions: { of: (tabs: unknown[]) => tabs.map(() => undefined) } as never, othersBusy: () => false }),
     wake: wakeFeature(kernel, { probes, gate, titleOf: () => undefined, yieldTo: () => false }),
     restartGuard: restartGuardFeature(kernel, { idleMs, register: () => {} }),
   };

@@ -6,10 +6,10 @@
  * Code cuts them after 24 characters, and a session that hands its work on leaves a
  * tab of the same name behind.
  *
- * VS Code writes the record some seconds after a change, so it is matched with the
- * open tabs by label: only a label that is there as often in both counts, the k-th
- * tab with it for the k-th entry. Any other tab has no known session until the next
- * write, and callers go by its label, as they do where there is no record: in a
+ * VS Code writes the record some seconds to a minute after a change. It is matched with
+ * the open tabs by label (pairTabs) when it is newer than their last change, and a tab
+ * keeps the session it was matched with (TabSessions). A tab without one is unknown
+ * until the next write, and callers go by its label, as they do where there is no record: in a
  * remote window (it lies on the other computer), or in a VS Code without node:sqlite.
  *
  * No `vscode` import.
@@ -54,7 +54,7 @@ export function parseEditorRecord(text: string): RecordedTab[] {
   return out;
 }
 
-/** The session of each open Claude Code tab (`labels`, in screen order), undefined where the record does not tell. */
+/** The session of each open Claude Code tab (`labels`, in screen order): the k-th tab of a label for its k-th entry, undefined where the label is not there as often in both. */
 export function pairTabs(labels: readonly string[], record: readonly RecordedTab[]): (string | undefined)[] {
   const recorded = new Map<string, RecordedTab[]>();
   for (const t of record) recorded.set(norm(t.label), [...(recorded.get(norm(t.label)) ?? []), t]);
@@ -87,31 +87,80 @@ function readRecord(file: string): string | undefined {
   }
 }
 
-/** The record of one window, read again only when its file changed and parsed only when its text did. */
+/** The record of one window, read again only when its file changed and parsed only when its text did: the same array until then. */
 export class EditorRecord {
-  private mtimeMs = -1;
+  mtimeMs = -1; // of the file as last read
   private text: string | undefined;
-  private parsed: RecordedTab[] | undefined;
+  private parsed: readonly RecordedTab[] | undefined;
 
   constructor(
-    private readonly file: string | undefined, // undefined: a window without a folder
+    private file: string | undefined, // undefined: a window without a folder
     private readonly read: (file: string) => string | undefined = readRecord,
   ) {}
 
   /** The recorded Claude Code tabs; undefined without a readable record. */
   tabs(): readonly RecordedTab[] | undefined {
     if (!this.file) return undefined;
+    let text: string | undefined;
+    let mtimeMs: number;
     try {
-      const { mtimeMs } = fs.statSync(this.file);
+      ({ mtimeMs } = fs.statSync(this.file));
       if (mtimeMs === this.mtimeMs) return this.parsed;
-      const text = this.read(this.file);
-      if (text !== this.text) this.parsed = text === undefined ? undefined : parseEditorRecord(text);
-      this.text = text;
-      this.mtimeMs = mtimeMs;
+      text = this.read(this.file);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ERR_UNKNOWN_BUILTIN_MODULE" || code === "MODULE_NOT_FOUND") this.file = undefined; // no node:sqlite here, now or later
+      return this.parsed; // no such file yet, or locked for a moment
+    }
+    this.mtimeMs = mtimeMs;
+    if (text === this.text) return this.parsed;
+    this.text = text;
+    try {
+      this.parsed = text === undefined ? undefined : parseEditorRecord(text);
     } catch {
-      // Locked for a moment, or no such file: what was read last still pairs by label.
+      this.parsed = undefined; // a format this code does not know
     }
     return this.parsed;
+  }
+}
+
+/**
+ * The session each open tab holds. A label pairs a tab with an entry only right after
+ * VS Code wrote the record; from then on the session belongs to the tab itself,
+ * however it is renamed or moved. A record written before the tabs last changed says
+ * nothing: two tabs of one name could have changed places since.
+ */
+export class TabSessions<T extends object> {
+  private sids = new Map<T, string | undefined>();
+  private last: readonly { tab: T; label: string }[] | undefined;
+  private changedMs = 0; // when the tabs last changed: opened, closed, moved or renamed
+  private seen: readonly RecordedTab[] | undefined;
+
+  constructor(
+    private readonly record: Pick<EditorRecord, "tabs" | "mtimeMs">,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** Looks for a change of the tabs (screen order); call it with every tab event, so that the change is dated right. */
+  note(tabs: readonly { tab: T; label: string }[]): void {
+    const last = this.last;
+    this.last = tabs;
+    if (last && (last.length !== tabs.length || tabs.some((t, i) => t.tab !== last[i].tab || t.label !== last[i].label))) this.changedMs = this.now();
+  }
+
+  /** The session of each of `tabs`, undefined where it is not known. */
+  of(tabs: readonly { tab: T; label: string }[]): (string | undefined)[] {
+    this.note(tabs);
+    const recorded = this.record.tabs();
+    if (recorded !== this.seen) {
+      this.seen = recorded;
+      if (!recorded) this.sids.clear();
+      else if (this.record.mtimeMs >= this.changedMs) {
+        const sids = pairTabs(tabs.map((t) => t.label), recorded);
+        this.sids = new Map(tabs.map((t, i) => [t.tab, sids[i] ?? this.sids.get(t.tab)]));
+      }
+    }
+    return tabs.map((t) => this.sids.get(t.tab));
   }
 }
 

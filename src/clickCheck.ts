@@ -5,9 +5,9 @@
  * done, and the counts go into the window's health file (health.ts `rowCheck`),
  * where a monitor can see them.
  *
- * VS Code's record of what a tab holds can be a minute old, so a tab that seems to
- * hold another session is looked at again before it counts. A front tab the user
- * chose meanwhile counts for nothing.
+ * VS Code's record of what a tab holds can be a minute old, so the tab is looked at
+ * again before the click counts. A front tab the user chose meanwhile, and one whose
+ * session is not known, count for nothing unless the name is right.
  *
  * No `vscode` import: features/openSession.ts injects the editor side.
  */
@@ -15,6 +15,7 @@
 /** The tab in front: `sid` the session it is known to hold, `named` it carries the clicked session's name. */
 export interface FrontTab {
   tab: unknown;
+  claude: boolean; // a Claude Code tab
   sid?: string;
   named: boolean;
 }
@@ -42,21 +43,22 @@ export class ClickCheck {
 
   constructor(private readonly deps: ClickDeps) {}
 
-  /** Watches the tab in front (`front()`, undefined: no Claude Code tab) after a click on `sid`; `before` was in front when it was clicked. */
+  /** Watches the tab in front (`front()`, undefined: none, or the window runs another build) after a click on `sid`; `before` was in front when it was clicked. */
   async watch(sid: string, before: FrontTab | undefined, front: () => FrontTab | undefined): Promise<void> {
     const click = ++this.latest;
     let now: FrontTab | undefined;
-    for (let waited = 0; waited < LOOK_FOR_MS; waited += LOOK_EVERY_MS) {
+    for (let waited = 0; waited < LOOK_FOR_MS && now?.sid !== sid; waited += LOOK_EVERY_MS) {
       await this.deps.sleep(LOOK_EVERY_MS);
       if (click !== this.latest) return; // clicked on: the user did not wait for this one
       now = front();
-      if (now && (now.sid === sid || (now.sid === undefined && now.named))) {
-        this.counts.right++;
-        return;
-      }
+      if (now && now.sid === undefined && now.named) return void this.counts.right++;
     }
-    if (now?.tab === before?.tab) return this.wrong(sid, "the tab in front did not change");
-    if (!now?.sid) return; // the user went elsewhere, or a tab whose session is not known
+    if (!now) return;
+    if (now.tab === before?.tab && now.sid !== sid) {
+      if (now.sid !== undefined || !now.claude) this.wrong(sid, "the tab in front did not change");
+      return;
+    }
+    if (now.sid === undefined) return;
     await this.deps.sleep(RECHECK_MS);
     const holds = this.deps.sidOf(now.tab);
     if (holds === sid) this.counts.right++;

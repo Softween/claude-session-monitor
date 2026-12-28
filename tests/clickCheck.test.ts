@@ -9,25 +9,31 @@ async function click(front: (ms: number) => FrontTab | undefined, later?: string
   await check.watch("mine", before, () => front(ms));
   return { ...check.counts, ms, lines };
 }
-const tab = (id: string, sid?: string, named = false): FrontTab => ({ tab: id, sid, named });
+const tab = (id: string, sid?: string, named = false, claude = true): FrontTab => ({ tab: id, claude, sid, named });
 const old = tab("t0", "other");
 
-it("counts a click that brought the session's tab to the front", async () => {
-  expect(await click((ms) => (ms > 3000 ? tab("t1", "mine") : old))).toMatchObject({ right: 1, wrong: 0 });
+it("counts a click that brought the session's tab to the front, once a second look agrees", async () => {
+  expect(await click((ms) => (ms > 3000 ? tab("t1", "mine") : old), "mine")).toMatchObject({ right: 1, wrong: 0, ms: 3250 + RECHECK_MS });
+  expect(await click(() => tab("t1", "mine"), "third")).toMatchObject({ right: 0, wrong: 1 }); // the record was behind at the first look
   expect(await click(() => tab("t1", undefined, true))).toMatchObject({ right: 1, wrong: 0 }); // its session is not known: by name
 });
 it("counts a click that showed nothing", async () => {
   const r = await click(() => old);
   expect(r).toMatchObject({ right: 0, wrong: 1, last: { sid: "mine", ts: 20 }, ms: LOOK_FOR_MS });
   expect(r.lines).toEqual(["click: mine was not shown: the tab in front did not change"]);
+  const file = tab("f", undefined, false, false);
+  expect(await click(() => file, undefined, file)).toMatchObject({ wrong: 1 }); // a file stayed in front
 });
 it("counts another session's tab only when it still holds that one at the second look", async () => {
   expect(await click(() => tab("t1", "stale"), "mine")).toMatchObject({ right: 1, wrong: 0, ms: LOOK_FOR_MS + RECHECK_MS });
   expect(await click(() => tab("t1", "third"), "third")).toMatchObject({ right: 0, wrong: 1, last: { sid: "mine", ts: 110 } });
   expect(await click(() => tab("t1", "third"), undefined)).toMatchObject({ right: 0, wrong: 0 }); // closed meanwhile
 });
-it("judges nothing when the user went elsewhere or clicked on", async () => {
-  expect(await click(() => undefined)).toMatchObject({ right: 0, wrong: 0 });
+it("judges nothing when the user went elsewhere or clicked on, or the front tab's session is not known", async () => {
+  expect(await click(() => undefined)).toMatchObject({ right: 0, wrong: 0 }); // another build runs the window
+  expect(await click(() => tab("f", undefined, false, false))).toMatchObject({ right: 0, wrong: 0 }); // the user opened a file
+  const unknown = tab("t0");
+  expect(await click(() => unknown, undefined, unknown)).toMatchObject({ right: 0, wrong: 0 });
   let wake = (): void => {};
   const check = new ClickCheck({ sidOf: () => undefined, sleep: () => new Promise((r) => (wake = r)), now: () => 0, log: () => {} });
   const first = check.watch("mine", old, () => old);

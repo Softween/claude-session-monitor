@@ -4,11 +4,12 @@
  * on a session reads `rows()`, which holds this Mac's sessions as this window lists them.
  */
 import * as path from "path";
+import type * as vscode from "vscode";
 import { markFollowed, parseWatch, type WatchEntry } from "../closingBuckets";
 import { continuityDir, readText } from "../continuity";
 import { DEFAULT_ENTRYPOINTS, type RecentTranscript } from "../core";
 import type { Dismissals } from "../dismissals";
-import { TabClaims, type EditorRecord } from "../editorRecord";
+import { TabClaims, type TabSessions } from "../editorRecord";
 import type { AccountState } from "../kernel/accountState";
 import { claudeTabs, type ClaudeTab } from "../kernel/editorTabs";
 import type { Kernel } from "../kernel/features";
@@ -31,7 +32,7 @@ export interface SessionListDeps {
   codex: Pick<CodexFeature, "snapshot" | "sessionAccounts">;
   terminals: SessionTerminals;
   dismissals: Dismissals;
-  record: EditorRecord;
+  tabSessions: TabSessions<vscode.Tab>;
   recent(): RecentTranscript[];
   workspaceOnly(): boolean;
   openElsewhere(): ReadonlySet<string>; // ended sessions another window lists as open because it has their tab
@@ -75,7 +76,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
   async function collectClaude({ now, clock }: Cycle, wsOnly: boolean): Promise<SessionView[] | undefined> {
     const c = cfg();
     try {
-      const tabs = new TabClaims(claudeTabs(deps.record));
+      const tabs = new TabClaims(claudeTabs(deps.tabSessions));
       const tabsHere: string[] = [];
       const cockpit = await clock.wait(cockpitState.read()); // the sessions the Cockpit panel holds (providers/cockpit.ts)
       const collected = await collector.collect({

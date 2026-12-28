@@ -3,27 +3,34 @@
  * take it and compares each with how it was before. A window takes back a build that
  * fails at the start (runtimeSwitch.ts); this looks at what only shows afterwards:
  * sessions that ended, rows that are gone or can no longer be opened, features in
- * error. When something got worse the build that ran before is staged again.
+ * error. When something got worse the build that ran before is staged again; without
+ * one to go back to nothing is staged.
  * scripts/rollout.sh runs it on one computer after the other. No `vscode` import.
  */
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { MONITOR_DIR, pidAlive } from "./core";
 import { parseHealth, type WindowHealth } from "./health";
-import type { Build } from "./loadRuntime";
+import { buildOf, type Build } from "./loadRuntime";
 import { stagedRuntimes, stageRuntime } from "./stagedRuntime";
 import { readLiveSessions } from "./wakeTabs";
 
 const FRESH_SEC = 90;
-const TAKE_MS = 180_000; // a window waits until nothing it does is cut off
+const TAKE_MS = 180_000; // a window takes a build once nothing it does would be cut off
+const CHECK_MS = 90_000; // its row check comes with the second health beat after that
+const BEAT_MS = 35_000;
 const POLL_MS = 3_000;
+const EXTENSION = "softween.claude-code-session-monitor";
 
 export interface Snapshot {
   windows: WindowHealth[];
   sessions: Map<string, number>; // the running sessions of Claude Code tabs: id -> pid
   rows: number; // of the list this computer hands on (machines.ts)
+  rowsAt: number; // when it was written, epoch seconds; 0: never
 }
 
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const failing = (w: WindowHealth): string[] => Object.keys(w.features).filter((f) => w.features[f] === "error");
 const lost = (w: WindowHealth): number => w.rowCheck?.lost.length ?? 0;
 
@@ -32,21 +39,32 @@ export function cutSessions(before: Snapshot, after: Snapshot): string[] {
   return [...before.sessions].filter(([sid, pid]) => after.sessions.get(sid) !== pid).map(([sid]) => sid);
 }
 
-/** What got worse from `before` to `after`; empty: the build can stay. */
-export function worse(before: Snapshot, after: Snapshot): string[] {
+/** What got worse from `before` to `after`, taken at `nowSec`; empty: the build can stay. */
+export function worse(before: Snapshot, after: Snapshot, nowSec: number): string[] {
   const out: string[] = [];
   for (const was of before.windows) {
     const is = after.windows.find((w) => w.win === was.win);
-    if (!is) continue; // the user closed it
+    if (!is) continue; // unaccounted for: see pending()
+    if (is.pid !== was.pid) out.push(`window ${is.win}: its extension host started anew`);
     const errors = failing(is).filter((f) => !failing(was).includes(f));
     if (errors.length) out.push(`window ${is.win}: ${errors.join(", ")} in error`);
-    if (lost(is) > lost(was)) out.push(`window ${is.win}: ${lost(is)} rows cannot be opened, ${lost(was)} before`);
+    if (was.rowCheck && lost(is) > lost(was)) out.push(`window ${is.win}: rows that cannot be opened`);
   }
   // One or two sessions end by themselves within minutes.
   const cut = cutSessions(before, after).length;
-  if (cut >= 3 && cut * 4 > before.sessions.size) out.push(`${cut} of ${before.sessions.size} sessions were cut off`);
-  if (before.rows >= 4 && after.rows * 2 < before.rows) out.push(`${after.rows} rows, ${before.rows} before`);
+  if (cut >= 6 || (cut >= 3 && cut * 4 > before.sessions.size)) out.push("sessions were cut off");
+  if (before.rows >= 4 && after.rows * 2 < before.rows) out.push("half of the rows are gone");
+  const listed = (s: Snapshot, at: number): boolean => s.rowsAt > 0 && at - s.rowsAt <= FRESH_SEC;
+  if (listed(before, before.rowsAt) && after.windows.length && !listed(after, nowSec)) out.push("the list is no longer written");
   return out;
+}
+
+/** Why a window that was open before is not checked yet; undefined: it runs `version` and its row check is there. */
+export function pending(was: WindowHealth, after: Snapshot, version: string): string | undefined {
+  const is = after.windows.find((w) => w.win === was.win);
+  if (!is) return "gone"; // between two builds, closed, or crashed
+  if (is.version !== version) return `runs ${is.version}`;
+  return is.rowCheck || is.features.sessions !== "ok" ? undefined : "no row check yet";
 }
 
 function look(nowMs: number): Snapshot {
@@ -60,45 +78,76 @@ function look(nowMs: number): Snapshot {
   const dir = path.join(MONITOR_DIR, "health");
   const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith(".json")) : [];
   const windows = files.map((n) => parseHealth(read(path.join(dir, n)))).filter((w): w is WindowHealth => !!w && nowMs / 1000 - w.ts <= FRESH_SEC && pidAlive(w.pid) === true);
-  const { rows } = JSON.parse(read(path.join(MONITOR_DIR, "panel", "rows.json")) ?? '{"rows":[]}') as { rows: unknown[] };
+  const { rows, ts } = JSON.parse(read(path.join(MONITOR_DIR, "panel", "rows.json")) ?? '{"rows":[],"ts":0}') as { rows: unknown[]; ts: number };
   const live = readLiveSessions().filter((s) => s.entrypoint === "claude-vscode");
-  return { windows, sessions: new Map(live.map((s) => [s.sessionId, s.pid])), rows: rows.length };
+  return { windows, sessions: new Map(live.map((s) => [s.sessionId, s.pid])), rows: rows.length, rowsAt: ts };
 }
 
-/** The build staged now, to go back to, read with the loader's own checks (owner, mode, hash, not marked bad); undefined when it does not pass them. */
-export function previousBuild(dir: string): Build | undefined {
+/** The build staged now, read with the loader's own checks (owner, mode, hash, not marked bad); undefined when it does not pass them. */
+export function stagedBuild(dir: string): Build | undefined {
   const build = stagedRuntimes(0)(dir);
   return typeof build === "string" ? undefined : build;
 }
 
-/** Stages `bytes` and checks it; resolves with the exit code: 0 it runs, 1 it was taken back, 2 a window has not taken it yet. */
+/** The build to go back to: one a window of `before` runs, staged or installed. A staged build no window took can be older than what runs. */
+export function wayBack(dir: string, before: Snapshot, home = os.homedir()): Build | undefined {
+  const running = new Set(before.windows.map((w) => w.version));
+  const staged = stagedBuild(dir);
+  if (staged && running.has(staged.version)) return staged;
+  for (const version of running) {
+    for (const extensions of [".vscode", ".vscode-server"]) {
+      const file = path.join(home, extensions, "extensions", `${EXTENSION}-${version}`, "dist", "runtime.js");
+      if (fs.existsSync(file)) return buildOf(file, fs.readFileSync(file), version);
+    }
+  }
+  return undefined;
+}
+
+/** Stages `bytes` and checks it; resolves with the exit code: 0 every window runs it, 1 taken back or not staged, 2 a window has not taken it or could not be checked. */
 export async function stageAndVerify(dir: string, bytes: Buffer, baseVersion: string, say: (line: string) => void): Promise<number> {
-  const previous = previousBuild(dir);
   const before = look(Date.now());
+  const back = wayBack(dir, before);
+  if (before.windows.length && !back) {
+    say(`not staged: no build to go back to (windows run ${before.windows.map((w) => w.version).join(", ")})`);
+    return 1;
+  }
   const { version, sha256 } = stageRuntime(dir, bytes, baseVersion, Date.now());
   say(`staged ${version}; ${before.windows.length} windows on ${[...new Set(before.windows.map((w) => w.version))].join(", ") || "-"}, ${before.sessions.size} sessions, ${before.rows} rows`);
   const badMark = path.join(dir, `bad-${sha256}.txt`);
-  const over = Date.now() + TAKE_MS;
+  const goBack = (why: string): number => {
+    say(`WORSE: ${why}`);
+    if (back && back.version !== version) say(`back to ${stageRuntime(dir, Buffer.from(back.source, "utf8"), back.version.split("+")[0], Date.now()).version}`);
+    return 1;
+  };
+  const taken = new Map<string, number>(); // when a window was first seen on the new build
+  const start = Date.now();
   let after = before;
-  let waiting = before.windows;
-  while (waiting.length && Date.now() < over && !fs.existsSync(badMark)) {
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  let open = before.windows;
+  while (open.length) {
+    await sleep(POLL_MS);
+    const now = Date.now();
+    if (fs.existsSync(badMark)) return goBack(`a window took it back: ${fs.readFileSync(badMark, "utf8").trim()}`);
+    after = look(now);
+    for (const w of after.windows) if (w.version === version && !taken.has(w.win)) taken.set(w.win, now);
+    open = before.windows.filter((w) => pending(w, after, version) !== undefined && now < (taken.has(w.win) ? (taken.get(w.win) ?? 0) + CHECK_MS : start + TAKE_MS));
+  }
+  let reasons = worse(before, after, Date.now() / 1000);
+  if (reasons.length) {
+    // One reading can catch a session that has just ended or a single failed step: only what the next beat shows too counts.
+    await sleep(BEAT_MS);
     after = look(Date.now());
-    // The row check of a window comes with its second health beat; a build without one never has it.
-    waiting = after.windows.filter((w) => before.windows.some((b) => b.win === w.win) && (w.version !== version || (!w.rowCheck && w.features.sessions === "ok" && Date.now() < over - TAKE_MS / 2)));
+    const again = worse(before, after, Date.now() / 1000);
+    reasons = reasons.filter((r) => again.includes(r));
   }
-  if (fs.existsSync(badMark)) {
-    say(`a window took it back: ${fs.readFileSync(badMark, "utf8").trim()}`);
-  }
-  const reasons = fs.existsSync(badMark) ? ["it failed at the start"] : worse(before, after);
+  if (reasons.length) return goBack(reasons.join("; "));
   const cut = cutSessions(before, after);
-  if (!reasons.length) {
-    say(`${after.windows.filter((w) => w.version === version).length} of ${before.windows.length} windows run ${version}; ${before.sessions.size - cut.length} of ${before.sessions.size} sessions in the same process, ${after.rows} rows`);
-    for (const w of after.windows) say(`window ${w.win}: ${w.rowCheck ? `${w.rowCheck.rows} rows, ${w.rowCheck.byName} by name, ${w.rowCheck.lost.length} cannot be opened` : "no row check"}`);
-    return waiting.length ? 2 : 0;
+  say(`${before.sessions.size - cut.length} of ${before.sessions.size} sessions in the same process, ${after.rows} rows`);
+  let code = 0;
+  for (const was of before.windows) {
+    const why = pending(was, after, version);
+    const check = after.windows.find((w) => w.win === was.win)?.rowCheck;
+    if (why) code = 2;
+    say(`window ${was.win}: ${why ?? `runs it, ${check?.rows ?? 0} rows, ${check?.byName ?? 0} by name, ${check?.lost.length ?? 0} cannot be opened`}`);
   }
-  say(`WORSE: ${reasons.join("; ")}`);
-  if (previous && previous.version !== version) say(`back to ${stageRuntime(dir, Buffer.from(previous.source, "utf8"), previous.version.split("+")[0], Date.now()).version}`);
-  else say("no checked earlier build to go back to; an empty dev.runtimeDir returns to the installed one");
-  return 1;
+  return code;
 }

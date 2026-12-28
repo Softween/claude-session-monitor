@@ -7,7 +7,7 @@ import * as vscode from "vscode";
 import { resolveClaudeBinary } from "../claudeBinary";
 import { ClickCheck, type ClickCounts, type FrontTab } from "../clickCheck";
 import { MONITOR_DIR, pidAlive } from "../core";
-import type { EditorRecord } from "../editorRecord";
+import type { TabSessions } from "../editorRecord";
 import { claudeTabs, focusTab, isClaudePanelTab, matchCandidates, type ClaudeTab } from "../kernel/editorTabs";
 import type { Kernel } from "../kernel/features";
 import { writePrivateTextAtomic } from "../kernel/privateFiles";
@@ -17,7 +17,7 @@ import { focusIfCockpit } from "../providers/cockpit";
 import { defaultCapabilities, providerLabel, sessionKey, type AgentProvider, type SessionView } from "../providers/types";
 import { runTool } from "../remote";
 import { labelsMatch, labelsMatchStrict, truncate } from "../view";
-import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids } from "../wakeTabs";
+import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids, type LiveSession } from "../wakeTabs";
 
 /** What a click on a row shows. */
 export type Target =
@@ -29,15 +29,26 @@ export type Target =
   | { kind: "elsewhere" } // it runs in another window: the user is asked whether to move it here
   | { kind: "ask" }; // nothing here can show it: the user is asked what to do
 
+/** The running sessions and, once asked for, the parent of every process. */
+export interface MachineLook {
+  live: LiveSession[];
+  parents(): ReturnType<typeof readParentPids>;
+}
+
+export function machineLook(): MachineLook {
+  let parents: ReturnType<typeof readParentPids> | undefined;
+  return { live: readLiveSessions(), parents: () => (parents ??= readParentPids()) };
+}
+
 export interface LocateOptions {
-  parentPids?: typeof readParentPids; // the row check reads them once for all rows
+  machine?: MachineLook; // the row check takes one for all rows
   notByProcess?: boolean; // Claude Code could not show the tab it runs the session in
   trace?: TerminalTrace;
 }
 
 export interface OpenerDeps {
   terminals: SessionTerminals;
-  record: EditorRecord;
+  tabSessions: TabSessions<vscode.Tab>;
   held(): ReadonlyMap<string, ClaudeTab>; // the tab the list counted for each session (sessions.ts)
 }
 
@@ -77,8 +88,8 @@ function writeTabDebug(dbg: unknown): void {
 }
 
 /** Where a Claude session runs now (openHere.ts). */
-function locateSession(v: SessionView): Whereabouts {
-  return whereabouts(v.sessionId, readLiveSessions(), !!v.pid && pidAlive(v.pid) !== false);
+function locateSession(v: SessionView, live = readLiveSessions()): Whereabouts {
+  return whereabouts(v.sessionId, live, !!v.pid && pidAlive(v.pid) !== false);
 }
 
 /** The session was started in this window's folder, so Claude Code can open it in a tab here. */
@@ -110,21 +121,21 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
 
   let over = false; // this build no longer runs the window
   kernel.ctx.subscriptions.push({ dispose: () => void (over = true) });
-  const sidOf = (tab: unknown): string | undefined => (over ? undefined : claudeTabs(deps.record).find((t) => t.tab === tab)?.sid);
+  const sidOf = (tab: unknown): string | undefined => (over ? undefined : claudeTabs(deps.tabSessions).find((t) => t.tab === tab)?.sid);
   const clicks = new ClickCheck({ sidOf, sleep, now: () => Date.now(), log });
-  /** The tab in front, for a click on `v`; undefined when it is no Claude Code tab. */
+  /** The tab in front, for a click on `v`. */
   function frontTab(v: SessionView): FrontTab | undefined {
     const tab = vscode.window.tabGroups.activeTabGroup?.activeTab;
-    if (over || !tab || !isClaudePanelTab(tab)) return undefined;
-    return { tab, sid: sidOf(tab), named: matchCandidates(v).some((c) => labelsMatch(tab.label, c)) };
+    if (over || !tab) return undefined;
+    const claude = isClaudePanelTab(tab);
+    return { tab, claude, sid: claude ? sidOf(tab) : undefined, named: claude && matchCandidates(v).some((c) => labelsMatch(tab.label, c)) };
   }
 
   /** The session's `claude` process is a child of this extension host (wakeTabs.ts ownSessions): this window's Claude Code started it. */
-  async function runsHere(v: SessionView, parentPids: typeof readParentPids): Promise<boolean> {
-    if (v.provider !== "claude") return false;
-    const live = readLiveSessions().filter((s) => s.sessionId === v.sessionId);
+  async function runsHere(v: SessionView, machine: MachineLook): Promise<boolean> {
+    const live = v.provider === "claude" ? machine.live.filter((s) => s.sessionId === v.sessionId) : [];
     if (live.length === 0) return false;
-    const parents = await parentPids();
+    const parents = await machine.parents();
     return !!parents && ownSessions(live, parents, process.pid).length > 0;
   }
 
@@ -133,7 +144,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
    * name and is not known to hold another session.
    */
   function tabOf(v: SessionView): Extract<Target, { kind: "tab" }> | undefined {
-    const known = claudeTabs(deps.record);
+    const known = claudeTabs(deps.tabSessions);
     const own = known.find((t) => t.sid === v.sessionId);
     if (own) return { kind: "tab", tab: own.tab, by: "record" };
     const held = deps.held();
@@ -154,13 +165,14 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
   /** Where a click on `v` leads, showing nothing: the click goes there, and the row check (rowCheck.ts) asks the same for every row. */
   async function locate(v: SessionView, opts: LocateOptions = {}): Promise<Target> {
     if (v.host === "cockpit") return { kind: "cockpit" };
-    if (!opts.notByProcess && (await runsHere(v, opts.parentPids ?? readParentPids))) return { kind: "process" };
+    const machine = opts.machine ?? machineLook();
+    if (!opts.notByProcess && (await runsHere(v, machine))) return { kind: "process" };
     const tab = tabOf(v);
     if (tab) return tab;
-    const terminal = await deps.terminals.find(v, [], [], opts.trace);
+    const terminal = await deps.terminals.find(v, [], [], opts.trace, opts.machine?.parents);
     if (terminal) return { kind: "terminal", terminal };
     if (v.provider !== "claude") return { kind: "ask" };
-    if (locateSession(v).kind !== "closed") return { kind: "elsewhere" };
+    if (locateSession(v, machine.live).kind !== "closed") return { kind: "elsewhere" };
     return { kind: opensInTab(v) ? "closed" : "ask" };
   }
 

@@ -6,7 +6,7 @@
 import * as vscode from "vscode";
 import type { AutomationGate } from "../automationGate";
 import { ContinuityServer, continuityDir, readText, writeTextAtomic } from "../continuity";
-import type { EditorRecord } from "../editorRecord";
+import type { TabSessions } from "../editorRecord";
 import { claudeTabs, focusTabGroup, isClaudePanelTab, revealTab, windowFocused } from "../kernel/editorTabs";
 import type { Kernel, SwitchableFeature } from "../kernel/features";
 import type { nodeProbes } from "../wakeTabs";
@@ -16,7 +16,7 @@ export interface ContinuityFeatureDeps {
   /** Since the last input on the computer this extension host runs on; in a remote window `probes.idleMs` is the window's own. */
   machineIdleMs(): Promise<number | undefined>;
   gate: AutomationGate;
-  record: EditorRecord;
+  tabSessions: TabSessions<vscode.Tab>;
   othersBusy(): boolean; // a limit-stopped tab wake is running
 }
 
@@ -44,7 +44,7 @@ export function continuityFeature(kernel: Kernel, deps: ContinuityFeatureDeps): 
       windowFocused,
       othersBusy: deps.othersBusy,
       tabs: () => {
-        const sids = new Map(claudeTabs(deps.record).map((t) => [t.tab, t.sid]));
+        const sids = new Map(claudeTabs(deps.tabSessions).map((t) => [t.tab, t.sid]));
         return vscode.window.tabGroups.all.flatMap((group) =>
           group.tabs.map((tab) => ({ group, tab, label: tab.label, claude: isClaudePanelTab(tab), active: tab.isActive, sid: sids.get(tab) })),
         );

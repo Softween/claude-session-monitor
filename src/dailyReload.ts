@@ -172,6 +172,7 @@ export interface ReloadSettings {
 
 /** What the reload needs from runtime.ts. */
 export interface DailyReloadDeps {
+  kept: ReloadKept;
   log(msg: string): void;
   idleMs(): Promise<number | undefined>; // since the last keyboard or mouse input; undefined: unreadable
   working(): Promise<number>; // this window's sessions in the panel's working group
@@ -190,24 +191,32 @@ export interface ReloaderDeps extends DailyReloadDeps {
   reload(): Thenable<unknown>;
 }
 
+/** What the window still knows after another build of the extension took over (Kept in loadRuntime.ts). */
+export interface ReloadKept {
+  snoozedUntil: number; // epoch ms; 0: not snoozed
+  noticeShown: boolean; // once per window start: a reload starts a new extension host
+  asked: boolean; // the notice's button was pressed and the window has not reloaded yet; the notice may be from the build before
+  overSince?: number; // when this window, first in turn, was first seen over the memory limit
+  waitingSince?: number; // when a window with more tabs first held this one back
+}
+
 /** The minute check, the 20 s countdown and the reload. */
 export class DailyReloader {
   private lastAction = "off"; // a decision is logged when its action changes, a young window's also when its memory state does
   private firstValueLogged = false;
   private lastRead: { m: TabMemory; at: number } | undefined; // the newest answer about the memory
-  private waitingSince: number | undefined; // when a window with more tabs first held this one back
-  private overSince: number | undefined; // when this window, first in turn, was first seen over the memory limit
   private quietSince: number | undefined; // when `working` was last seen fall to what may be cut off
-  private snoozedUntil = 0;
   private nearGb: number | undefined; // the memory, while it is close to the crash size and this window goes first
-  private noticeShown = false; // once per window start: a reload starts a new extension host
-  private asked = false; // the notice's button was pressed and the window has not reloaded yet
   private running = false; // a check or a countdown is in progress
   private disposed = false;
   private interval: ReturnType<typeof setInterval> | undefined;
   private countdownTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly deps: ReloaderDeps) {}
+  private readonly kept: ReloadKept;
+
+  constructor(private readonly deps: ReloaderDeps) {
+    this.kept = deps.kept;
+  }
 
   start(): void {
     this.interval = setInterval(() => void this.tick(), TICK_MS);
@@ -221,7 +230,7 @@ export class DailyReloader {
 
   /** A check or its countdown runs, or the user asked for the reload. */
   busy(): boolean {
-    return this.running || this.asked;
+    return this.running || this.kept.asked;
   }
 
   /** One check; when it says reload, the countdown. Resolves once both are over. */
@@ -230,9 +239,9 @@ export class DailyReloader {
     this.running = true;
     try {
       const d = await this.check();
-      if (d.action === "reload" && !this.asked) await this.countdown(d);
-      else if (this.nearGb !== undefined && !this.noticeShown) this.showNotice(this.nearGb);
-      if (this.asked) await this.reloadAsked();
+      if (d.action === "reload" && !this.kept.asked) await this.countdown(d);
+      else if (this.nearGb !== undefined && !this.kept.noticeShown) this.showNotice(this.nearGb);
+      if (this.kept.asked) await this.reloadAsked();
     } catch (e: unknown) {
       this.deps.log(`daily reload: check failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -257,11 +266,11 @@ export class DailyReloader {
     const over = (gb: number): boolean => memoryGate({ memory: { ...m, limitGb: gb }, uptimeMs: up }).state === "due";
     if (over(Math.max(NOTICE_GB, limitGb))) this.nearGb = m.gb;
     if (m.gb !== undefined) { // an unreadable minute keeps the turn and the wait
-      this.overSince = over(limitGb) ? this.overSince ?? this.deps.now() : undefined;
+      this.kept.overSince = over(limitGb) ? this.kept.overSince ?? this.deps.now() : undefined;
       const heldBack = !m.first && m.gb >= limitGb && up >= MEMORY_GAP_MS;
-      this.waitingSince = heldBack ? this.waitingSince ?? this.deps.now() : undefined;
+      this.kept.waitingSince = heldBack ? this.kept.waitingSince ?? this.deps.now() : undefined;
     }
-    const waited = this.waitingSince !== undefined && this.deps.now() - this.waitingSince >= TURN_MS;
+    const waited = this.kept.waitingSince !== undefined && this.deps.now() - this.kept.waitingSince >= TURN_MS;
     return { ...m, first: m.first || waited, limitGb };
   }
 
@@ -270,7 +279,7 @@ export class DailyReloader {
     const s = this.deps.settings();
     this.nearGb = undefined;
     const memory = s.enabled && s.memoryGb > 0 ? await this.memory(s.memoryGb) : undefined;
-    const time: TimeInput = { enabled: s.enabled, uptimeMs: this.deps.uptimeMs(), afterMs: s.afterHours * HOUR_MS, snoozedUntil: this.snoozedUntil, nowMs: this.deps.now(), memory };
+    const time: TimeInput = { enabled: s.enabled, uptimeMs: this.deps.uptimeMs(), afterMs: s.afterHours * HOUR_MS, snoozedUntil: this.kept.snoozedUntil, nowMs: this.deps.now(), memory };
     const early = timeGate(time);
     if (early) {
       this.quietSince = undefined; // sessions are not watched meanwhile: the quiet starts again
@@ -278,7 +287,7 @@ export class DailyReloader {
     }
     const [working, idleMs] = await Promise.all([this.deps.working(), this.deps.idleMs()]);
     const now = this.deps.now();
-    const mayCut = memory && this.overSince !== undefined && now - this.overSince >= PATIENCE_MS ? 1 : 0;
+    const mayCut = memory && this.kept.overSince !== undefined && now - this.kept.overSince >= PATIENCE_MS ? 1 : 0;
     if (working > mayCut) this.quietSince = undefined;
     else this.quietSince ??= now;
     const quietMs = this.quietSince === undefined ? 0 : now - this.quietSince;
@@ -300,7 +309,7 @@ export class DailyReloader {
     void Promise.resolve(this.deps.warn(text, NOT_NOW)).then(
       (choice) => {
         if (choice !== NOT_NOW) return;
-        this.snoozedUntil = this.deps.now() + SNOOZE_MS;
+        this.kept.snoozedUntil = this.deps.now() + SNOOZE_MS;
         this.lastAction = "snoozed";
         this.deps.log(`daily reload: not now, snoozed for ${SNOOZE_MS / 60_000} min`);
       },
@@ -317,15 +326,15 @@ export class DailyReloader {
 
   /** Tells the user once; the button's reload runs through the minute check. */
   private showNotice(gb: number): void {
-    this.noticeShown = true;
+    this.kept.noticeShown = true;
     const { notice, button } = this.texts();
     this.deps.log(`daily reload: Claude Code tabs at ${gb.toFixed(1)} GB, close to the size at which they turn grey: notice shown`);
     void Promise.resolve(this.deps.warn(notice(gb.toFixed(1)), button)).then(
       (choice) => {
         if (choice !== button) return;
         this.deps.log("daily reload: reload button pressed");
-        this.asked = true;
-        void this.tick(); // a check already running acts on it at its end
+        this.kept.asked = true;
+        void this.tick(); // a check already running acts on it at its end, a build that took over at its next one
       },
       () => undefined,
     );
@@ -337,7 +346,7 @@ export class DailyReloader {
     await this.cover();
     const working = await this.deps.working();
     if (this.deps.busy() || this.disposed) return this.deps.uncover(); // the next check tries again
-    this.asked = false;
+    this.kept.asked = false;
     await this.reload(`asked for, ${working} working`);
   }
 
@@ -358,7 +367,7 @@ export class DailyReloader {
       await this.deps.reload();
     } finally {
       // Still here: the reload did not happen (a dialog was cancelled, say). The next try is an hour away, not a minute.
-      this.snoozedUntil = this.deps.now() + SNOOZE_MS;
+      this.kept.snoozedUntil = this.deps.now() + SNOOZE_MS;
       this.countdownTimer = setTimeout(() => this.deps.uncover(), COUNTDOWN_MS); // not at once: the window may be on its way out
     }
   }

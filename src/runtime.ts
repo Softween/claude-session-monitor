@@ -191,7 +191,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
   ctx.subscriptions.push(burning, features.register(autoResume));
   automation.start(features);
   if (allowed("restartGuard")) features.register(restartGuard).start();
-  const reloads = windowReloads(kernel, { rows, probes: automation.probes, busy: () => automation.wake.busy() || sweeping() });
+  const reloads = windowReloads(kernel, { kept: loader.kept.calmReload, rows, probes: automation.probes, busy: () => automation.wake.busy() || sweeping() });
   for (const reload of reloads) features.register(reload).start();
   features.register(notifications);
   features.register(resources);

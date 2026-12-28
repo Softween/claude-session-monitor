@@ -26,7 +26,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const embedded = embeddedBuild((ctx.extension?.packageJSON as { version?: string } | undefined)?.version ?? "0.0.0");
   const views = new ViewHost();
   const restartGuard = sharedGuard(ctx);
-  const kept: Kept = { resumeTerminals: new Map(), seedHolds: new Map(), unansweredClaims: {}, sweptReset: { fireAt: 0 } };
+  const kept: Kept = { resumeTerminals: new Map(), seedHolds: new Map(), unansweredClaims: {}, sweptReset: { fireAt: 0 }, calmReload: { snoozedUntil: 0, noticeShown: false, asked: false } };
 
   const start = (build: Build): Started => {
     const scope = new RuntimeScope(vscode, ctx, build.version);

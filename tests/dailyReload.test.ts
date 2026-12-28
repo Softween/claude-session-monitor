@@ -32,6 +32,7 @@ import {
   RELOAD_COMMAND,
   SNOOZE_MS,
   TICK_MS,
+  type ReloadKept,
   activateDailyReload,
   decide,
   inFlight,
@@ -156,8 +157,8 @@ describe("readReloadSettings", () => {
 
 const OVER: TabMemory = { gb: 6.1, loaded: 30, first: true }; // over the 5 GB limit, under the 6.5 GB of the notice
 
-/** A reloader on fake deps; `st` is read on every check. */
-function harness() {
+/** A reloader on fake deps; `st` is read on every check. `kept`: what the build before left, when this one took over from it. */
+function harness(kept: ReloadKept = { snoozedUntil: 0, noticeShown: false, asked: false }) {
   const st = {
     enabled: true,
     afterHours: 20,
@@ -179,6 +180,7 @@ function harness() {
   let reloads = 0;
   const t0 = Date.now();
   const reloader = new DailyReloader({
+    kept,
     log: (m) => logs.push(m),
     idleMs: async () => st.idle,
     working: async () => st.working,
@@ -202,7 +204,7 @@ function harness() {
     },
   });
   reloader.start();
-  return { st, logs, warnings, steps, reloads: () => reloads, reloader };
+  return { st, logs, warnings, steps, reloads: () => reloads, reloader, kept };
 }
 
 describe("DailyReloader", () => {
@@ -680,6 +682,61 @@ describe("DailyReloader", () => {
   });
 });
 
+describe("another build takes over in the open window", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  /** 5 h up at 9 GB with two sessions working; `next` is the build that takes over from `h`. */
+  const never = (kept?: ReloadKept) => {
+    const h = harness(kept);
+    Object.assign(h.st, { upAtStart: 5 * H, working: 2, memoryGb: 5, readMemory: async () => ({ ...OVER, gb: 9 }) });
+    return h;
+  };
+  const next = (h: ReturnType<typeof harness>) => (h.reloader.dispose(), never(h.kept));
+
+  it("the button of the notice it left on screen still reloads, and the notice does not come twice", async () => {
+    const old = never();
+    let press: (button: string) => void = () => {};
+    old.st.choice = new Promise((r) => (press = r));
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect(old.warnings).toHaveLength(1);
+    const h = next(old);
+    await vi.advanceTimersByTimeAsync(3 * TICK_MS);
+    expect([h.warnings, h.reloads()]).toEqual([[], 0]);
+    press("Reload window");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.reloader.busy()).toBe(true); // a third build waits for it
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect([old.reloads(), h.reloads()]).toEqual([0, 1]);
+    h.reloader.dispose();
+  });
+
+  it("Not now still holds for its hour", async () => {
+    const old = harness();
+    old.st.choice = "Not now";
+    await vi.advanceTimersByTimeAsync(3 * TICK_MS + COUNTDOWN_MS);
+    expect(old.logs).toContain("daily reload: not now, snoozed for 60 min");
+    old.reloader.dispose();
+    const h = harness(old.kept);
+    await vi.advanceTimersByTimeAsync(55 * TICK_MS);
+    expect([h.warnings, h.reloads()]).toEqual([[], 0]);
+    await vi.advanceTimersByTimeAsync(10 * TICK_MS);
+    expect(h.reloads()).toBe(1);
+    h.reloader.dispose();
+  });
+
+  it("the 2 hours over the limit go on", async () => {
+    const old = never();
+    old.st.working = 1;
+    await vi.advanceTimersByTimeAsync(PATIENCE_MS - 10 * TICK_MS);
+    const h = next(old);
+    h.st.working = 1;
+    await vi.advanceTimersByTimeAsync(20 * TICK_MS);
+    expect([old.reloads(), h.reloads()]).toEqual([0, 1]);
+    h.reloader.dispose();
+  });
+});
+
 describe("activateDailyReload", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -694,7 +751,7 @@ describe("activateDailyReload", () => {
 
   const start = () => {
     const ctx = { subscriptions: [] as { dispose(): void }[] };
-    activateDailyReload(ctx as any, { log: () => {}, idleMs: async () => 0, working: async () => 0, busy: () => false, tabMemory: async () => ({ first: false }), cover: async () => void env.executed.push("cover"), uncover: () => {} });
+    activateDailyReload(ctx as any, { kept: { snoozedUntil: 0, noticeShown: false, asked: false }, log: () => {}, idleMs: async () => 0, working: async () => 0, busy: () => false, tabMemory: async () => ({ first: false }), cover: async () => void env.executed.push("cover"), uncover: () => {} });
     return ctx;
   };
 

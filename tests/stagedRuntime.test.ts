@@ -103,7 +103,7 @@ describe("staged runtime", () => {
   });
 
   it.each([
-    [{ apiVersion: 99 }, "it is made for loader API 99, this loader has 1"],
+    [{ apiVersion: 99 }, "it is made for loader API 99, this loader has 2"],
     [{ sha256: "../../x" }, "no SHA-256"],
     [{ version: "2.65.0\nx" }, "no version"],
     [{ stagedAt: "soon" }, "no date"],

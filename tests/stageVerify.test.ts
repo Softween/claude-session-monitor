@@ -1,6 +1,10 @@
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { expect, it } from "vitest";
 import type { WindowHealth } from "../src/health";
-import { cutSessions, worse, type Snapshot } from "../src/stageVerify";
+import { stageRuntime } from "../src/stagedRuntime";
+import { cutSessions, previousBuild, worse, type Snapshot } from "../src/stageVerify";
 
 const win = (over: Partial<WindowHealth> = {}): WindowHealth => ({ win: "a", version: "1", features: { sessions: "ok", codex: "ok" }, ...over }) as WindowHealth;
 const lost = (n: number) => ({ rowCheck: { rows: 9, byName: 0, lost: Array(n).fill("x"), clicks: { right: 0, wrong: 0 } } });
@@ -21,4 +25,16 @@ it("goes back for a new error, rows that no longer open, cut sessions and a list
 });
 it("does not go back for the one or two sessions that end by themselves", () => {
   expect(worse(snap(), snap({ sessions: new Map([["s1", 1], ["s2", 2], ["s3", 3]]) }))).toEqual([]);
+});
+it("goes back only to a build that passes the loader's checks", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csm-stage-verify-"));
+  try {
+    expect(previousBuild(dir)).toBeUndefined(); // nothing staged yet
+    const { version, sha256 } = stageRuntime(dir, Buffer.from("// one"), "1.0.0", Date.now());
+    expect(previousBuild(dir)).toMatchObject({ version, source: "// one" });
+    fs.writeFileSync(path.join(dir, `runtime-${sha256}.js`), "// changed by someone");
+    expect(previousBuild(dir)).toBeUndefined();
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
 });

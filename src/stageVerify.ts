@@ -10,7 +10,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { MONITOR_DIR, pidAlive } from "./core";
 import { parseHealth, type WindowHealth } from "./health";
-import { stageRuntime } from "./stagedRuntime";
+import type { Build } from "./loadRuntime";
+import { stagedRuntimes, stageRuntime } from "./stagedRuntime";
 import { readLiveSessions } from "./wakeTabs";
 
 const FRESH_SEC = 90;
@@ -64,19 +65,15 @@ function look(nowMs: number): Snapshot {
   return { windows, sessions: new Map(live.map((s) => [s.sessionId, s.pid])), rows: rows.length };
 }
 
-/** The build staged now, to go back to; undefined when none is. */
-function stagedNow(dir: string): { version: string; bytes: Buffer } | undefined {
-  try {
-    const { version, sha256 } = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")) as { version: string; sha256: string };
-    return { version, bytes: fs.readFileSync(path.join(dir, `runtime-${sha256}.js`)) };
-  } catch {
-    return undefined;
-  }
+/** The build staged now, to go back to, read with the loader's own checks (owner, mode, hash, not marked bad); undefined when it does not pass them. */
+export function previousBuild(dir: string): Build | undefined {
+  const build = stagedRuntimes(0)(dir);
+  return typeof build === "string" ? undefined : build;
 }
 
 /** Stages `bytes` and checks it; resolves with the exit code: 0 it runs, 1 it was taken back, 2 a window has not taken it yet. */
 export async function stageAndVerify(dir: string, bytes: Buffer, baseVersion: string, say: (line: string) => void): Promise<number> {
-  const previous = stagedNow(dir);
+  const previous = previousBuild(dir);
   const before = look(Date.now());
   const { version, sha256 } = stageRuntime(dir, bytes, baseVersion, Date.now());
   say(`staged ${version}; ${before.windows.length} windows on ${[...new Set(before.windows.map((w) => w.version))].join(", ") || "-"}, ${before.sessions.size} sessions, ${before.rows} rows`);
@@ -101,6 +98,7 @@ export async function stageAndVerify(dir: string, bytes: Buffer, baseVersion: st
     return waiting.length ? 2 : 0;
   }
   say(`WORSE: ${reasons.join("; ")}`);
-  if (previous && previous.version !== version) say(`back to ${stageRuntime(dir, previous.bytes, previous.version.split("+")[0], Date.now()).version}`);
+  if (previous && previous.version !== version) say(`back to ${stageRuntime(dir, Buffer.from(previous.source, "utf8"), previous.version.split("+")[0], Date.now()).version}`);
+  else say("no checked earlier build to go back to; an empty dev.runtimeDir returns to the installed one");
   return 1;
 }

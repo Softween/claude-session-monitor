@@ -260,13 +260,18 @@ interface FetchCall {
   init: { method: string; body?: string; redirect?: string; signal: AbortSignal };
 }
 
+/** A body that arrives without a turn of the event loop: a Blob's stream takes some, and fake timers run ahead of them. */
+async function* bodyOf(text: string) {
+  yield new TextEncoder().encode(text);
+}
+
 function response(body: unknown, contentLength?: string) {
   const text = JSON.stringify(body);
   return {
     ok: true,
     status: 200,
     headers: { get: (n: string) => (n.toLowerCase() === "content-length" ? (contentLength ?? String(text.length)) : null) },
-    body: new Blob([text]).stream(),
+    body: bodyOf(text),
   };
 }
 

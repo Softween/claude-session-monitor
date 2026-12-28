@@ -46,7 +46,7 @@ describe("TabSessions", () => {
     let state: readonly RecordedTab[] | undefined = [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "Only", sid: "sc" }];
     let ms = 100;
     const sessions = new TabSessions<{ id: string }>(record, () => ms);
-    return { t, sessions, at: (n: number) => void (ms = n), write: (n: number, tabs: RecordedTab[]) => ((state = tabs), (record.mtimeMs = n)) };
+    return { t, record, sessions, at: (n: number) => void (ms = n), write: (n: number, tabs: RecordedTab[]) => ((state = tabs), (record.mtimeMs = n)) };
   }
   it("keeps a session with its tab when tabs of one name change places, before and after the record is written", () => {
     const { t, sessions, at, write } = build();
@@ -57,6 +57,17 @@ describe("TabSessions", () => {
     expect(sessions.of([t.b, t.a, t.c])).toEqual(["sb", "sa", "sc"]);
     write(250, [{ label: "Same", sid: "sb" }, { label: "Same", sid: "sa" }, { label: "Only", sid: "sc" }]);
     expect(sessions.of([t.b, t.a, t.c])).toEqual(["sb", "sa", "sc"]);
+  });
+  it("does not take a record from before the change for a new one because the file was written again", () => {
+    const { t, record, sessions, at, write } = build();
+    sessions.of([t.a, t.b, t.c]);
+    write(150, [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "Only", sid: "sc" }]);
+    at(200);
+    sessions.note([t.b, t.a, t.c]); // the tab event, before the next look
+    record.mtimeMs = 250; // another entry of the file
+    expect(sessions.of([t.b, t.a, t.c])).toEqual(["sb", "sa", "sc"]);
+    write(300, [{ label: "Same", sid: "sb" }, { label: "Same", sid: "sa" }, { label: "Only", sid: "next" }]);
+    expect(sessions.of([t.b, t.a, t.c])).toEqual(["sb", "sa", "next"]);
   });
   it("knows nothing of a tab that took the place of one with its name until the next write", () => {
     const { t, sessions, at, write } = build();

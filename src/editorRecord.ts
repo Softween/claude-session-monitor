@@ -145,7 +145,10 @@ export class TabSessions<T extends object> {
   note(tabs: readonly { tab: T; label: string }[]): void {
     const last = this.last;
     this.last = tabs;
-    if (last && (last.length !== tabs.length || tabs.some((t, i) => t.tab !== last[i].tab || t.label !== last[i].label))) this.changedMs = this.now();
+    if (last && (last.length !== tabs.length || tabs.some((t, i) => t.tab !== last[i].tab || t.label !== last[i].label))) {
+      this.changedMs = this.now();
+      this.seen = this.record.tabs(); // from before the change: only another text can tell of it, the file is written for other reasons too
+    }
   }
 
   /** The session of each of `tabs`, undefined where it is not known. */

@@ -183,6 +183,7 @@ describe("mapCodexThreads", () => {
         "hook-waiting",
         hook("hook-waiting", "waiting", {
           message: "permission: Bash",
+          transcript_path: "/home/test/.codex/sessions/waiting.jsonl",
           cwd: "/workspace/current",
         }),
       ],
@@ -212,6 +213,13 @@ describe("mapCodexThreads", () => {
       sub: "waiting for you",
       notifMessage: "permission: Bash",
     });
+  });
+
+  it.each(["working", "waiting", "idle", "ended"])("lists no %s session that Codex keeps no file of: a click could not open it", (state) => {
+    const hooks = new Map([["helper", hook("helper", state, { transcript_path: undefined, cwd: "/", model: "gpt-6-luna" })]]);
+
+    expect(mapCodexThreads([], hooks, options())).toEqual([]);
+    expect(mapCodexThreads([thread("helper", { type: "idle" })], hooks, options())).toHaveLength(1); // Codex lists it, so it can be resumed
   });
 
   it("applies the workspace filter after letting hook cwd override thread cwd", () => {

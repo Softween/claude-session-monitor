@@ -6,13 +6,14 @@ import * as path from "path";
 import * as v8 from "v8";
 import { compileFunction } from "vm";
 import type * as vscode from "vscode";
+import type { ReloadKept } from "./dailyReload";
 import type { UnresolvedClaims } from "./features/resets";
 import type { OwnerHold } from "./loginOwner";
 import type { GuardDeps, RestartGuardState } from "./restartGuard";
 import type { ResumeEntry } from "./resumeRegistry";
 
-/** Raise it with every change to Loader, Runtime or ActiveRuntime: a loader takes only staged builds made for the same number. */
-export const RUNTIME_API = 1;
+/** Raise it with every change to Loader, Kept, Runtime or ActiveRuntime: a loader takes only staged builds made for the same number. */
+export const RUNTIME_API = 2;
 
 export type ViewId = "claudeSessionMonitor.view" | "claudeSessionMonitor.limits";
 
@@ -22,6 +23,7 @@ export interface Kept {
   readonly seedHolds: Map<string, OwnerHold>; // by account id: stored logins that are not to be seeded, nor renewed when they are another account's
   readonly unansweredClaims: UnresolvedClaims; // the same limit reset is asked for again, not a second one
   readonly sweptReset: { fireAt: number }; // the last reset auto-resume swept for: declined there, it does not ask or type again
+  readonly calmReload: ReloadKept; // the user's answers to its notices, and how long it has waited
 }
 
 /** What the loader does for the runtime: VS Code asks for a view and for the guard's editor only where they were first registered. */

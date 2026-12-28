@@ -1,7 +1,7 @@
 /** The two automatic window reloads: the daily one (dailyReload.ts) and the one after the renderer of the Claude Code tabs crashed (crashReload.ts). */
 import * as vscode from "vscode";
 import { activateCrashReload, type CrashReloader } from "../crashReload";
-import { activateDailyReload, inFlight, type DailyReloader } from "../dailyReload";
+import { activateDailyReload, inFlight, type DailyReloader, type ReloadKept } from "../dailyReload";
 import { isClaudePanelTab, loadedClaudeTabs } from "../kernel/editorTabs";
 import type { Feature, Kernel } from "../kernel/features";
 import type { SessionView } from "../providers/types";
@@ -11,6 +11,7 @@ import { ownSessions, type nodeProbes } from "../wakeTabs";
 import { coverClaudeTabs, uncover, uncoverLater } from "./reloadCover";
 
 export interface WindowReloadDeps {
+  kept: ReloadKept; // the daily reload's
   rows(): SessionView[]; // this Mac's sessions
   probes: ReturnType<typeof nodeProbes>;
   busy(): boolean; // a tab wake or a typing sweep runs
@@ -36,6 +37,7 @@ export function windowReloads(kernel: Kernel, deps: WindowReloadDeps): WindowRel
     const loaded = loadedClaudeTabs(kernel.ctx.subscriptions);
     uncoverLater(kernel.ctx, kernel.log); // this window may be the reloaded one
     daily = activateDailyReload(kernel.ctx, {
+      kept: deps.kept,
       log: kernel.log,
       idleMs: deps.probes.idleMs,
       // This window's sessions with work in flight (inFlight); every session when ownership cannot be read.

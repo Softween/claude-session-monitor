@@ -51,7 +51,7 @@ export class ClickCheck {
       await this.deps.sleep(LOOK_EVERY_MS);
       if (click !== this.latest) return; // clicked on: the user did not wait for this one
       now = front();
-      if (now && now.sid === undefined && now.named) return void this.counts.right++;
+      if (now && now.sid === undefined && now.named && now.tab !== before?.tab) return void this.counts.right++;
     }
     if (!now) return;
     if (now.tab === before?.tab && now.sid !== sid) {

@@ -26,15 +26,16 @@ describe("parseEditorRecord", () => {
 });
 
 describe("pairTabs", () => {
+  const sids = (labels: string[], entries: RecordedTab[]) => pairTabs(labels, entries).map((e) => e?.sid);
   const record = [{ label: "Same", sid: "a" }, { label: "Only", sid: "b" }, { label: "Same ", sid: "c" }, { label: "New" }];
   it("tells tabs of one name apart by their order", () => {
-    expect(pairTabs(["Same", "Only", "Same ", "New"], record)).toEqual(["a", "b", "c", undefined]);
-    expect(pairTabs(["Only", "Same", "New", "Same"], record)).toEqual(["b", "a", undefined, "c"]); // moved since
+    expect(sids(["Same", "Only", "Same ", "New"], record)).toEqual(["a", "b", "c", undefined]);
+    expect(sids(["Only", "Same", "New", "Same"], record)).toEqual(["b", "a", undefined, "c"]); // moved since
   });
   it("names no session where the record is behind", () => {
-    expect(pairTabs(["Same", "Only"], record)).toEqual([undefined, "b"]); // one of the two was closed: nobody knows which
-    expect(pairTabs(["Same", "Renamed", "Same", "Same"], record)).toEqual([undefined, undefined, undefined, undefined]);
-    expect(pairTabs(["Only"], [])).toEqual([undefined]);
+    expect(sids(["Same", "Only"], record)).toEqual([undefined, "b"]); // one of the two was closed: nobody knows which
+    expect(sids(["Same", "Renamed", "Same", "Same"], record)).toEqual([undefined, undefined, undefined, undefined]);
+    expect(sids(["Only"], [])).toEqual([undefined]);
   });
 });
 
@@ -77,6 +78,21 @@ describe("TabSessions", () => {
     expect(sessions.of([t.b, fresh, t.c])).toEqual(["sb", undefined, "sc"]);
     write(250, [{ label: "Same", sid: "sb" }, { label: "Same", sid: "sd" }, { label: "Only", sid: "sc" }]);
     expect(sessions.of([t.b, fresh, t.c])).toEqual(["sb", "sd", "sc"]);
+  });
+  it("forgets the session of a tab that VS Code recorded without one", () => {
+    const { t, sessions, at, write } = build();
+    sessions.of([t.a, t.b, t.c]);
+    at(200);
+    write(250, [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "Only" }]);
+    expect(sessions.of([t.a, t.b, t.c])).toEqual(["sa", "sb", undefined]);
+  });
+  it("is settled once a record came that was written while it watched, and keeps nothing it only took from the first", () => {
+    const { t, sessions, write } = build();
+    expect(sessions.of([t.a, t.b, t.c])).toEqual(["sa", "sb", "sc"]); // could be from before the tabs last changed
+    expect(sessions.settled).toBe(false);
+    write(250, [{ label: "Same", sid: "sa" }, { label: "Only", sid: "sc" }]);
+    expect(sessions.of([t.a, t.b, t.c])).toEqual([undefined, undefined, "sc"]);
+    expect(sessions.settled).toBe(true);
   });
   it("follows a tab that was renamed, and one that goes on with another session", () => {
     const { t, sessions, at, write } = build();

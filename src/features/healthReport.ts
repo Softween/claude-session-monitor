@@ -13,12 +13,14 @@ import { removeHealth, writeHealth, type DurationRing, type HealthDeps } from ".
 import type { Kernel, SwitchableFeature } from "../kernel/features";
 import { writePrivateTextAtomic } from "../kernel/privateFiles";
 import { OverseerBeat, liveWindows, nodeBeatDeps, overseerBin } from "../overseerBeat";
+import { withTimeout } from "../remote";
 import type { RowCheckResult } from "../rowCheck";
 import type { StageGuard } from "../safeStage";
 
 /** The windows' health files and errors.json. */
 export const HEALTH_DIR = path.join(MONITOR_DIR, "health");
 const ERRORS_FILE = path.join(HEALTH_DIR, "errors.json");
+const CHECK_MS = 60_000; // a look at the rows that does not come back would be the last one
 
 export interface HealthReportDeps {
   stages: StageGuard;
@@ -87,7 +89,7 @@ export function healthReport(kernel: Kernel, deps: HealthReportDeps): HealthRepo
       // The next beat reports it: on a busy computer the look at the processes takes seconds.
       if (allowed("sharedFiles") && !checking) {
         checking = true;
-        void deps.checkRows().then((r) => void (rowCheck = r)).catch((e: unknown) => stages.fail("row check", e)).finally(() => void (checking = false));
+        void withTimeout(() => deps.checkRows(), CHECK_MS, undefined).then((r) => void (rowCheck = r)).catch((e: unknown) => stages.fail("row check", e)).finally(() => void (checking = false));
       }
       void overseer.tick().catch((e: unknown) => stages.fail("overseer", e));
     },

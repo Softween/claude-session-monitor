@@ -53,6 +53,7 @@ export function continuityFeature(kernel: Kernel, deps: ContinuityFeatureDeps): 
       activeTabOf: (group) => group.activeTab,
       reveal: revealTab,
       focusGroup: focusTabGroup,
+      tabsSettled: () => deps.tabSessions.settled,
       closeTab: (tab) => vscode.window.tabGroups.close(tab, true),
       remote: vscode.env.remoteName !== undefined,
       // A remote window's extension host cannot read the keyboard: there only VS Code's own activity flag counts.

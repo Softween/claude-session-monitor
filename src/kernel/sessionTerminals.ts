@@ -56,7 +56,7 @@ export class SessionTerminals {
     const terms = vscode.window.terminals;
     const pids = await Promise.all(terms.map((t) => Promise.resolve(t.processId).catch(() => undefined)));
     const candidates = terms.map((t, i) => ({ name: t.name, pid: pids[i] ?? undefined }));
-    const pidChain = v.pid && terms.length ? [v.pid, ...(await ancestorPids(v.pid, await parents?.()))] : [];
+    const pidChain = v.pid && terms.length ? [v.pid, ...(await ancestorPids(v.pid, parents && ((await parents()) ?? new Map())))] : [];
     const hit = terms[pickSessionTerminal(candidates, labels, pidChain, rivals)];
     const term = hit ?? this.resumed.liveTerminalFor(v.sessionId);
     if (trace) {

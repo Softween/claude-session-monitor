@@ -32,6 +32,8 @@ it("counts another session's tab only when it still holds that one at the second
 it("judges nothing when the user went elsewhere or clicked on, or the front tab's session is not known", async () => {
   expect(await click(() => undefined)).toMatchObject({ right: 0, wrong: 0 }); // another build runs the window
   expect(await click(() => tab("f", undefined, false, false))).toMatchObject({ right: 0, wrong: 0 }); // the user opened a file
+  const same = tab("t0", undefined, true); // of the same name, and it was in front before the click
+  expect(await click(() => same, undefined, same)).toMatchObject({ right: 0, wrong: 0 });
   const unknown = tab("t0");
   expect(await click(() => unknown, undefined, unknown)).toMatchObject({ right: 0, wrong: 0 });
   let wake = (): void => {};

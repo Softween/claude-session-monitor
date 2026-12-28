@@ -54,8 +54,8 @@ export function parseEditorRecord(text: string): RecordedTab[] {
   return out;
 }
 
-/** The session of each open Claude Code tab (`labels`, in screen order): the k-th tab of a label for its k-th entry, undefined where the label is not there as often in both. */
-export function pairTabs(labels: readonly string[], record: readonly RecordedTab[]): (string | undefined)[] {
+/** The entry of each open Claude Code tab (`labels`, in screen order): the k-th tab of a label for its k-th entry, undefined where the label is not there as often in both. */
+export function pairTabs(labels: readonly string[], record: readonly RecordedTab[]): (RecordedTab | undefined)[] {
   const recorded = new Map<string, RecordedTab[]>();
   for (const t of record) recorded.set(norm(t.label), [...(recorded.get(norm(t.label)) ?? []), t]);
   const open = new Map<string, number>();
@@ -67,7 +67,7 @@ export function pairTabs(labels: readonly string[], record: readonly RecordedTab
     if (!key || entries?.length !== open.get(key)) return undefined;
     const k = next.get(key) ?? 0;
     next.set(key, k + 1);
-    return entries?.[k].sid;
+    return entries?.[k];
   });
 }
 
@@ -127,10 +127,12 @@ export class EditorRecord {
 /**
  * The session each open tab holds. A label pairs a tab with an entry only right after
  * VS Code wrote the record; from then on the session belongs to the tab itself,
- * however it is renamed or moved. A record written before the tabs last changed says
+ * however it is renamed or moved in its group (in another group it is a new tab). A record written before the tabs last changed says
  * nothing: two tabs of one name could have changed places since.
  */
 export class TabSessions<T extends object> {
+  /** A record written since this began to watch the tabs was read. What the first look paired can be from before their last change. */
+  settled = false;
   private sids = new Map<T, string | undefined>();
   private last: readonly { tab: T; label: string }[] | undefined;
   private changedMs = 0; // when the tabs last changed: opened, closed, moved or renamed
@@ -156,11 +158,14 @@ export class TabSessions<T extends object> {
     this.note(tabs);
     const recorded = this.record.tabs();
     if (recorded !== this.seen) {
+      const watched = this.seen !== undefined;
       this.seen = recorded;
       if (!recorded) this.sids.clear();
       else if (this.record.mtimeMs >= this.changedMs) {
-        const sids = pairTabs(tabs.map((t) => t.label), recorded);
-        this.sids = new Map(tabs.map((t, i) => [t.tab, sids[i] ?? this.sids.get(t.tab)]));
+        const entries = pairTabs(tabs.map((t) => t.label), recorded);
+        const known = this.settled ? this.sids : new Map<T, string | undefined>();
+        this.sids = new Map(tabs.map((t, i) => [t.tab, entries[i] ? entries[i]?.sid : known.get(t.tab)]));
+        this.settled ||= watched;
       }
     }
     return tabs.map((t) => this.sids.get(t.tab));

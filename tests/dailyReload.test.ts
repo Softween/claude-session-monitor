@@ -494,7 +494,7 @@ describe("DailyReloader", () => {
         const h = never();
         await vi.advanceTimersByTimeAsync(PATIENCE_MS);
         expect([h.warnings, h.reloads()]).toEqual([[], 0]);
-        await vi.advanceTimersByTimeAsync(4 * TICK_MS); // 2 h since the first check, 2 minutes with one at most, 20 s
+        await vi.advanceTimersByTimeAsync(3 * TICK_MS + COUNTDOWN_MS); // 2 h since the first check, 2 minutes with one at most, 20 s
         expect(h.warnings).toEqual(["Agent Session Monitor will reload this window in 20 s (the Claude Code tabs hold 6.1 GB of memory, limit 5 GB; 1 session still works and is cut off). [Not now]"]);
         expect(h.steps).toEqual(["cover", "reload"]);
         h.reloader.dispose();

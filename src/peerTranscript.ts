@@ -1,7 +1,7 @@
 /** Evidence of a peer message and the foreground Bash calls it interrupted. */
 import * as fs from "fs";
 import * as path from "path";
-import { PROJECTS_DIR, readBytes } from "./core";
+import { PROJECTS_DIR, readBytes, STOPPED_LINE } from "./core";
 
 export function transcriptPath(sessionId: string | undefined, projectsDir = PROJECTS_DIR): string | null {
   if (!sessionId) return null;
@@ -70,6 +70,8 @@ interface Scan {
   accepted: boolean;
   /** the model has the message */
   delivered: boolean;
+  /** the turn ended on our stop; a background subagent keeps the session's status busy after that */
+  stopped: boolean;
   open: BashCall[];
   /** when each command that keeps running was up: the time of its tool result, Infinity before one */
   background: number[];
@@ -77,7 +79,7 @@ interface Scan {
   from: number;
 }
 
-export interface TurnEvidence extends Pick<Scan, "accepted" | "delivered"> {
+export interface TurnEvidence extends Pick<Scan, "accepted" | "delivered" | "stopped"> {
   calls: BashCall[];
   /** a command that must keep running can be as young as these calls */
   background: boolean;
@@ -119,6 +121,7 @@ function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
   const background = new Map<string, number>();
   let accepted = false;
   let delivered = false;
+  let stopped = false;
   let from: number | undefined;
   const start = (size: number) => {
     if (size <= TAIL) from = -Infinity;
@@ -128,6 +131,7 @@ function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
     from ??= Date.parse(row.timestamp) || undefined;
     if (sent && queued(row, sent)) accepted = true;
     if (sent?.msgId && row.origin?.msg_id === sent.msgId) delivered = true;
+    if (sent && row.type === "system" && row.content === STOPPED_LINE && Date.parse(row.timestamp) >= sent.from) stopped = true;
     addRewrite(open, row.attachment);
     const msg = row.message;
     if (!Array.isArray(msg?.content)) continue;
@@ -138,13 +142,15 @@ function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
         if (background.has(block.tool_use_id) || row.toolUseResult?.backgroundTaskId) background.set(block.tool_use_id, at);
       }
       if (row.type !== "assistant" || block?.type !== "tool_use" || typeof block.id !== "string" || !block.id) continue;
+      // A new subagent runs its first command before it has a file. Its key is not the call's, so no result ends it.
+      if (block.name === "Agent" || block.name === "Workflow") background.set("agents of " + block.id, Infinity);
       if (block.name === "Monitor" || (block.name === "Bash" && block.input?.run_in_background)) background.set(block.id, Infinity);
       else if (block.name === "Bash" && at <= cutoff && typeof block.input?.command === "string" && block.input.command && msg.id) {
         open.set(block.id, { toolId: block.id, messageId: String(msg.id), at, commands: [block.input.command] });
       }
     }
   }
-  return { accepted, delivered, open: [...open.values()], background: [...background.values()], from: from ?? Infinity };
+  return { accepted, delivered, stopped, open: [...open.values()], background: [...background.values()], from: from ?? Infinity };
 }
 
 /** `ps` gives whole seconds, so a shell of these calls can seem that much older. */
@@ -155,10 +161,10 @@ export function earliestStart(calls: BashCall[]): number {
 /** Only calls started by the old turn qualify. Results and delivery evidence can arrive after cutoff. */
 export function turnEvidence(file: string, cutoff: number, sent?: SentMessage): TurnEvidence {
   const lines = scan(file, cutoff, sent);
-  const { accepted, delivered, open } = lines;
+  const { accepted, delivered, stopped, open } = lines;
   const newest = open.reduce<BashCall | undefined>((latest, c) => !latest || c.at >= latest.at ? c : latest, undefined)?.messageId;
   const calls = open.filter((c) => c.messageId === newest);
-  return { accepted, delivered, calls, background: calls.length > 0 && backgroundSince(lines, earliestStart(calls)) };
+  return { accepted, delivered, stopped, calls, background: calls.length > 0 && backgroundSince(lines, earliestStart(calls)) };
 }
 
 function changed(dir: string, since: number): boolean {

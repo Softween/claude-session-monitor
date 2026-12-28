@@ -74,8 +74,15 @@ function processes(output: string): ProcessRow[] {
   return rows;
 }
 
-/** What our hooks put into a command; the transcript names it only once the command ended. */
-const HOOKED = /^'?source \S*\/\.claude\/.*?(\n|\\012)|\brtk (?=\w)/g;
+/**
+ * The command without what our hooks put into it: a first line that only sources a file under ~/.claude, and `rtk`
+ * before a program. The transcript names a rewrite only once the command ended.
+ */
+function unhooked(shell: string): string {
+  const lines = shell.replace(/\\012/g, "\n").split("\n");
+  if (/^'?source /.test(lines[0]) && lines[0].includes("/.claude/") && !/[;&|]/.test(lines[0])) lines.shift();
+  return lines.join("\n").replace(/(^'?|[;&|(\n][ \t]*)rtk /g, "$1");
+}
 
 function normalized(command: string): string {
   return command.replace(/<\s*\/dev\/null|\\[0-7]{3}|[^A-Za-z0-9]/g, "");
@@ -88,7 +95,7 @@ function matches(command: string, calls: BashCall[]): boolean {
   if (start < 0 || end <= start) return false;
   // The shell can put the stdin redirect inside the quoted eval argument.
   const shell = command.slice(start + 5, end);
-  const bodies = [normalized(shell), normalized(shell.replace(HOOKED, ""))];
+  const bodies = [normalized(shell), normalized(unhooked(shell))];
   return calls.some((call) => call.commands.some((text) => normalized(text) !== "" && bodies.includes(normalized(text))));
 }
 
@@ -176,7 +183,8 @@ async function observe(turn: Turn, stop: boolean, path: string | undefined, deps
     try {
       if (!file && sent.sessionId) file = deps.locate(sent.sessionId) ?? undefined;
       if (file) {
-        const { accepted, delivered, calls } = turnEvidence(file, cutoff, message);
+        const { accepted, delivered, stopped, calls } = turnEvidence(file, cutoff, message);
+        if (stop && stopped) return { ok: true, message: "turn stopped" };
         if (!stop && delivered) return { ok: true, message: "turn interrupted; message delivered" };
         open = working && accepted && calls.length > 0;
         if (open && !delivered && status === "busy" && now < end) await stopBash(turn, calls, file, deps);

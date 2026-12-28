@@ -34,6 +34,8 @@ import { planNames } from "./works";
 export type { AgentProvider, ClosingKind, ClosingStatus, SessionView } from "./providers/types";
 
 export const HOME = os.homedir();
+/** what Claude Code writes when scripts/hook.py ends a turn on the phone's stop */
+export const STOPPED_LINE = "Operation stopped by hook: Turn stopped from Agent Fleet";
 export const MONITOR_DIR = path.join(HOME, ".claude", "session-monitor");
 export const PROJECTS_DIR = path.join(HOME, ".claude", "projects");
 export const SETTINGS_FILE = path.join(HOME, ".claude", "settings.json");
@@ -544,7 +546,7 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
     // The Fleet hook wrote idle just before Claude appended the inbound prompt and this stop.
     // Only the system confirmation closes the turn. A user can type the same words.
     if (type === "system" && obj.subtype === "informational" && ts >= info.convTs &&
-        obj.content === "Operation stopped by hook: Turn stopped from Agent Fleet") {
+        obj.content === STOPPED_LINE) {
       info.convTs = ts;
       info.convKind = "end_turn";
       info.openTurn = false;

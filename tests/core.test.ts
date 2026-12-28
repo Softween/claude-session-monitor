@@ -1280,9 +1280,14 @@ describe("resolve / collectSessions branch coverage", () => {
       expect(row({ state: "working", event: "UserPromptSubmit", ts: NOW - 90 }, [use(-75), said(-70, "<command-name>/model</command-name>")])).toMatchObject({ bucket: "working" });
     });
 
-    it("knows of a session under an open tab that its process is gone", () => {
-      expect(row(reload, [done(-70)])?.processGone).toBe(true);
-      expect(row(reopened, [done(-70)])?.processGone).toBeUndefined();
+    it("knows that what a ⏳ session waited for ended with its process, also when that started again", () => {
+      const waits = (dt: number) => ({ ...done(dt), message: { content: [{ type: "text", text: "body\n⏳ Kapatma: CI" }], stop_reason: "end_turn" } });
+      for (const hook of [reload, reopened]) {
+        expect(row(hook, [waits(-70)])).toMatchObject({ closing: { kind: "pending" }, waitLost: true });
+        expect(row(hook, [done(-70)])?.waitLost).toBeUndefined();
+      }
+      expect(row({ state: "idle", event: "Stop", ts: NOW - 69 }, [waits(-70)])?.waitLost).toBeUndefined();
+      expect(row({ ...reopened, ts: NOW - 60 }, [waits(-20)])?.waitLost).toBeUndefined(); // a turn of the new process
     });
 
     it("an auto-compact inside a turn keeps it working; one after a finished turn is your turn", () => {

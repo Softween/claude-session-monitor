@@ -125,9 +125,9 @@ describe("markFollowed", () => {
     expect(groupOf(markFollowed([row({ sub: INTERRUPTED })], null)[0])).toBe("done");
   });
 
-  it("a ⏳ row whose process is gone is interrupted, on time or late, unless the daemon brings it on", () => {
+  it("a ⏳ row whose process ended or started again is interrupted, on time or late, unless the daemon brings it on", () => {
     const gone = (over: Partial<SessionView>, state?: string) =>
-      markFollowed([row({ processGone: true, tooltip: "T\nstatus: your turn\nclosing: ⏳ CI", ...over })], new Map(state ? [["s", { state, next: null }]] : []))[0];
+      markFollowed([row({ waitLost: true, tooltip: "T\nstatus: your turn\nclosing: ⏳ CI", ...over })], new Map(state ? [["s", { state, next: null }]] : []))[0];
     for (const line of [late, pending("Kapatma: CI · bitiş ~06:15")]) {
       for (const state of [undefined, "skipped", "gave_up"]) {
         const v = gone(line, state);
@@ -137,10 +137,9 @@ describe("markFollowed", () => {
       }
       expect(gone(line, "planned")).toMatchObject({ sub: "your turn", followed: true, closing: { kind: "pending" } });
     }
-    expect(gone({ ...late, processGone: undefined }, "skipped").sub).toBe("your turn"); // it runs: its own wake-up can still come
+    expect(gone({ ...late, waitLost: undefined }, "skipped").sub).toBe("your turn"); // the same process runs: its own wake-up can still come
     expect(gone(pending("Kapatma: deploy · 🟡 Senden bekliyor: giriş", true)).sub).toBe("your turn");
-    expect(gone({ closing: { kind: "done", text: "tamam" } }).sub).toBe("your turn");
-    expect(markFollowed([row({ ...late, processGone: true })], null)[0].sub).toBe("your turn"); // the daemon's list is not known
+    expect(markFollowed([row({ ...late, waitLost: true })], null)[0].sub).toBe("your turn"); // the daemon's list is not known
   });
 
   it("never moves a row that asks you something or is finished", () => {

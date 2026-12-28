@@ -95,18 +95,18 @@ export function parseWatch(text: string | undefined, nowSec: number): Map<string
   return out;
 }
 
-/** A ⏳ row that waits for nothing any more: its process is gone. Its tooltip keeps the line. */
+/** A ⏳ row that waits for nothing any more (waitLost). Its tooltip keeps the line. */
 function interrupted(v: SessionView): SessionView {
-  const tooltip = v.tooltip.replace(`status: ${v.sub}`, `status: ${INTERRUPTED}`) + "\nits process ended before that finished; it goes on once you open its tab and send a message";
-  return { ...v, sub: INTERRUPTED, tooltip, closing: undefined, closingTiming: undefined };
+  const tooltip = v.tooltip.replace(`status: ${v.sub}`, `status: ${INTERRUPTED}`) + "\nits process ended before that finished, and that ended with it; send it a message to go on";
+  return { ...v, sub: INTERRUPTED, tooltip, closing: undefined, closingTiming: undefined, waitLost: undefined };
 }
 
-/** Marks the ⏳ and interrupted rows the continuity daemon brings on by itself; a ⏳ row without a process that it does not bring on is interrupted. */
+/** Marks the ⏳ and interrupted rows the continuity daemon brings on by itself; a ⏳ row whose wait was lost and that it does not bring on is interrupted. */
 export function markFollowed(views: SessionView[], watch: ReadonlyMap<string, WatchEntry> | null): SessionView[] {
   if (!watch) return views;
   const follows = (v: SessionView): boolean =>
     v.provider === "claude" && (!!v.closingTiming || v.sub === INTERRUPTED) && WATCHING.includes(watch.get(v.sessionId)?.state ?? "");
-  const cut = (v: SessionView): boolean => v.processGone === true && !!v.closingTiming && !v.closing?.text.includes("🟡");
+  const cut = (v: SessionView): boolean => v.waitLost === true && !v.closing?.text.includes("🟡");
   return views.map((v) => (follows(v) ? { ...v, followed: true } : cut(v) ? interrupted(v) : v));
 }
 

@@ -1024,6 +1024,7 @@ function resolve(
     stale,
     closing,
     closingTiming,
+    ...(closingTiming && restarted && hookTs + END_FLUSH_SEC >= convTs ? { waitLost: true } : {}),
     model,
     effort,
     toolRefs: tx?.toolRefs,
@@ -1327,7 +1328,7 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // The same holds while the Cockpit panel holds it (its CLI asleep or ended, the next message starts it).
       // A /clear end (reason "clear") is over: the same tab and process go on as a new session id.
       if (status && view.bucket === "ended" && status.state === "ended" && status.reason !== "clear") {
-        ended.push({ view, open: { ...resolve(sid, { ...status, state: "idle" }, tx, resolveOpts), processGone: true }, hosted });
+        ended.push({ view, open: resolve(sid, { ...status, state: "idle" }, tx, resolveOpts), hosted });
         continue;
       }
       if (alive(status?.pid) === true) opts.runs?.(view.matchLabels, sid);

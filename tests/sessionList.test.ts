@@ -49,6 +49,7 @@ function build() {
     accounts: { file: { accounts: [] } },
     terminals: { resumed: { livePids: () => new Map() } },
     dismissals,
+    record: { tabs: () => undefined },
     recent: () => [],
     workspaceOnly: () => false,
     openElsewhere: () => new Set(),

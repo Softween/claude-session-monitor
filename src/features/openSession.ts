@@ -5,8 +5,10 @@
 import * as os from "os";
 import * as vscode from "vscode";
 import { resolveClaudeBinary } from "../claudeBinary";
+import { ClickCheck, type ClickCounts, type FrontTab } from "../clickCheck";
 import { MONITOR_DIR, pidAlive } from "../core";
-import { focusTab, matchCandidates } from "../kernel/editorTabs";
+import type { EditorRecord } from "../editorRecord";
+import { claudeTabs, focusTab, isClaudePanelTab, matchCandidates, type ClaudeTab } from "../kernel/editorTabs";
 import type { Kernel } from "../kernel/features";
 import { writePrivateTextAtomic } from "../kernel/privateFiles";
 import type { SessionTerminals, TerminalTrace } from "../kernel/sessionTerminals";
@@ -14,10 +16,34 @@ import { moveHere, startedIn, whereabouts, type Whereabouts } from "../openHere"
 import { focusIfCockpit } from "../providers/cockpit";
 import { defaultCapabilities, providerLabel, sessionKey, type AgentProvider, type SessionView } from "../providers/types";
 import { runTool } from "../remote";
-import { labelsMatch, truncate } from "../view";
+import { labelsMatch, labelsMatchStrict, truncate } from "../view";
 import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids } from "../wakeTabs";
 
+/** What a click on a row shows. */
+export type Target =
+  | { kind: "cockpit" } // its row in the Cockpit panel
+  | { kind: "process" } // the tab Claude Code runs it in
+  | { kind: "tab"; tab: vscode.Tab; by: "record" | "name" } // that tab: recorded for the session, or only named like it
+  | { kind: "terminal"; terminal: vscode.Terminal }
+  | { kind: "closed" } // it runs nowhere: a tab of its own opens
+  | { kind: "elsewhere" } // it runs in another window: the user is asked whether to move it here
+  | { kind: "ask" }; // nothing here can show it: the user is asked what to do
+
+export interface LocateOptions {
+  parentPids?: typeof readParentPids; // the row check reads them once for all rows
+  notByProcess?: boolean; // Claude Code could not show the tab it runs the session in
+  trace?: TerminalTrace;
+}
+
+export interface OpenerDeps {
+  terminals: SessionTerminals;
+  record: EditorRecord;
+  held(): ReadonlyMap<string, ClaudeTab>; // the tab the list counted for each session (sessions.ts)
+}
+
 export interface SessionOpener {
+  locate(v: SessionView, opts?: LocateOptions): Promise<Target>;
+  clicks: Readonly<ClickCounts>; // since this window started
   jumpToSession(v: SessionView): Promise<void>;
   promptRunsOnOtherMac(v: SessionView): Promise<void>;
   resumeInTerminal(arg: SessionView, opts?: { show?: boolean }): void;
@@ -64,7 +90,7 @@ function openInTab(v: SessionView): Thenable<unknown> {
   return vscode.commands.executeCommand(OPEN_COMMAND, v.sessionId, undefined, undefined, undefined, undefined, { programmatic: true });
 }
 
-export function sessionOpener(kernel: Kernel, deps: { terminals: SessionTerminals }): SessionOpener {
+export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
   const { log } = kernel;
   // A closed resume terminal is no longer the session's.
   kernel.ctx.subscriptions.push(vscode.window.onDidCloseTerminal((t) => deps.terminals.resumed.forget(t)));
@@ -82,28 +108,60 @@ export function sessionOpener(kernel: Kernel, deps: { terminals: SessionTerminal
     return p;
   });
 
-  /**
-   * Show a Claude session whose `claude` process this window's Claude Code started (a
-   * child of this extension host, wakeTabs.ts ownSessions) through Claude Code, which
-   * knows the tab that hosts it: a session without an ai-title keeps its first prompt
-   * as tab label while its row shows the newest prompt, and several tabs can share a
-   * label. False when the session runs elsewhere or Claude Code could not show it.
-   */
-  async function showHostedSession(v: SessionView, dbg: Record<string, unknown>): Promise<boolean> {
+  let over = false; // this build no longer runs the window
+  kernel.ctx.subscriptions.push({ dispose: () => void (over = true) });
+  const sidOf = (tab: unknown): string | undefined => (over ? undefined : claudeTabs(deps.record).find((t) => t.tab === tab)?.sid);
+  const clicks = new ClickCheck({ sidOf, sleep, log });
+  /** The tab in front, for a click on `v`; undefined when it is no Claude Code tab. */
+  function frontTab(v: SessionView): FrontTab | undefined {
+    const tab = vscode.window.tabGroups.activeTabGroup?.activeTab;
+    if (over || !tab || !isClaudePanelTab(tab)) return undefined;
+    return { tab, sid: sidOf(tab), named: matchCandidates(v).some((c) => labelsMatch(tab.label, c)) };
+  }
+
+  /** The session's `claude` process is a child of this extension host (wakeTabs.ts ownSessions): this window's Claude Code started it. */
+  async function runsHere(v: SessionView, parentPids: typeof readParentPids): Promise<boolean> {
     if (v.provider !== "claude") return false;
     const live = readLiveSessions().filter((s) => s.sessionId === v.sessionId);
     if (live.length === 0) return false;
-    const parents = await readParentPids();
-    if (!parents || ownSessions(live, parents, process.pid).length === 0) return false;
-    try {
-      await vscode.commands.executeCommand(OPEN_COMMAND, v.sessionId, undefined, undefined, undefined, undefined, { programmatic: true });
-    } catch (e) {
-      dbg.hostedError = String(e); // fall back to the tab labels
-      return false;
+    const parents = await parentPids();
+    return !!parents && ownSessions(live, parents, process.pid).length > 0;
+  }
+
+  /**
+   * The session's tab: the one VS Code recorded for it, else the one the list counted for it, else one that carries its
+   * name and is not known to hold another session.
+   */
+  function tabOf(v: SessionView): Extract<Target, { kind: "tab" }> | undefined {
+    const known = claudeTabs(deps.record);
+    const own = known.find((t) => t.sid === v.sessionId);
+    if (own) return { kind: "tab", tab: own.tab, by: "record" };
+    const held = deps.held();
+    const mine = held.get(v.sessionId)?.tab;
+    if (mine && known.some((t) => t.tab === mine && t.sid === undefined)) return { kind: "tab", tab: mine, by: "name" };
+    const others = new Set([
+      ...known.filter((t) => t.sid !== undefined).map((t) => t.tab),
+      ...[...held].filter(([sid]) => sid !== v.sessionId).map(([, t]) => t.tab),
+    ]);
+    const free = vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter((t) => t.label && !others.has(t)));
+    for (const match of [labelsMatchStrict, labelsMatch]) {
+      const tab = free.find((t) => matchCandidates(v).some((c) => match(t.label, c)));
+      if (tab) return { kind: "tab", tab, by: "name" };
     }
-    dbg.action = `${OPEN_COMMAND} (session runs in this window)`;
-    writeTabDebug(dbg);
-    return true;
+    return undefined;
+  }
+
+  /** Where a click on `v` leads, showing nothing: the click goes there, and the row check (rowCheck.ts) asks the same for every row. */
+  async function locate(v: SessionView, opts: LocateOptions = {}): Promise<Target> {
+    if (v.host === "cockpit") return { kind: "cockpit" };
+    if (!opts.notByProcess && (await runsHere(v, opts.parentPids ?? readParentPids))) return { kind: "process" };
+    const tab = tabOf(v);
+    if (tab) return tab;
+    const terminal = await deps.terminals.find(v, [], [], opts.trace);
+    if (terminal) return { kind: "terminal", terminal };
+    if (v.provider !== "claude") return { kind: "ask" };
+    if (locateSession(v).kind !== "closed") return { kind: "elsewhere" };
+    return { kind: opensInTab(v) ? "closed" : "ask" };
   }
 
   async function jumpToSession(v: SessionView): Promise<void> {
@@ -118,7 +176,12 @@ export function sessionOpener(kernel: Kernel, deps: { terminals: SessionTerminal
       action: null,
       error: null,
     };
-    const candidates = matchCandidates(v);
+    const before = frontTab(v);
+    const shown = (action: string): void => {
+      dbg.action = action;
+      writeTabDebug(dbg);
+      if (v.provider === "claude" && before?.sid !== v.sessionId) void clicks.watch(v.sessionId, before, () => frontTab(v));
+    };
     try {
       const groups = vscode.window.tabGroups.all;
       groups.forEach((g, gi) => {
@@ -133,50 +196,48 @@ export function sessionOpener(kernel: Kernel, deps: { terminals: SessionTerminal
           })),
         });
       });
-      if (await showHostedSession(v, dbg)) return;
-
-      for (let gi = 0; gi < groups.length; gi++) {
-        const tabs = groups[gi].tabs;
-        const ti = tabs.findIndex((t) => t.label && candidates.some((c) => labelsMatch(t.label, c)));
-        if (ti >= 0) {
-          dbg.matched = { groupIndex: gi, tabIndex: ti, label: tabs[ti].label };
-          dbg.action = await focusTab(gi, ti);
-          writeTabDebug(dbg);
-          return;
+      const trace: TerminalTrace = {};
+      let target = await locate(v, { trace });
+      if (target.kind === "process") {
+        // Claude Code knows the tab that hosts a session it started, also while VS Code's record does not name it yet.
+        try {
+          await openInTab(v);
+          return shown(`${OPEN_COMMAND} (session runs in this window)`);
+        } catch (e) {
+          dbg.hostedError = String(e);
+          target = await locate(v, { trace, notByProcess: true });
         }
+      }
+      if (target.kind === "tab") {
+        const { tab, by } = target;
+        const gi = groups.findIndex((g) => g.tabs.includes(tab));
+        const ti = groups[gi]?.tabs.indexOf(tab) ?? -1;
+        dbg.matched = { groupIndex: gi, tabIndex: ti, label: tab.label, by };
+        return shown(await focusTab(gi, ti));
       }
       // A session that runs in a terminal (a remote new session, Resume in Terminal,
       // `claude` typed in a shell) has no editor tab: show its terminal instead.
-      const trace: TerminalTrace = {};
-      const term = await deps.terminals.find(v, [], [], trace);
       dbg.terminalLookup = { pid: v.pid ?? null, ...trace };
-      if (term) {
-        term.show();
-        dbg.action = `terminal: ${term.name}`;
+      if (target.kind === "terminal") {
+        target.terminal.show();
+        dbg.action = `terminal: ${target.terminal.name}`;
         writeTabDebug(dbg);
         return;
       }
-      if (await openClosedSession(v, dbg)) return;
+      if (target.kind === "closed") {
+        try {
+          await openInTab(v);
+          return shown(`${OPEN_COMMAND} (session ran nowhere)`);
+        } catch (e) {
+          dbg.closedError = String(e); // fall back to the prompt
+        }
+      }
       dbg.action = "no-match -> prompt";
     } catch (e) {
       dbg.error = String(e);
     }
     writeTabDebug(dbg);
     if (!dbg.matched) await promptNoTabMatch(v); // a matched tab that could not be shown is in tabs-debug.json
-  }
-
-  /** Open a Claude session that runs nowhere in a tab of this window; false when it runs, or cannot open in a tab here. */
-  async function openClosedSession(v: SessionView, dbg: Record<string, unknown>): Promise<boolean> {
-    if (v.provider !== "claude" || !opensInTab(v) || locateSession(v).kind !== "closed") return false;
-    try {
-      await openInTab(v);
-    } catch (e) {
-      dbg.closedError = String(e); // fall back to the prompt
-      return false;
-    }
-    dbg.action = `${OPEN_COMMAND} (session ran nowhere)`;
-    writeTabDebug(dbg);
-    return true;
   }
 
   /**
@@ -316,5 +377,5 @@ export function sessionOpener(kernel: Kernel, deps: { terminals: SessionTerminal
     );
   }
 
-  return { jumpToSession, promptRunsOnOtherMac, resumeInTerminal, openTranscript, claudeBinary };
+  return { locate, clicks: clicks.counts, jumpToSession, promptRunsOnOtherMac, resumeInTerminal, openTranscript, claudeBinary };
 }

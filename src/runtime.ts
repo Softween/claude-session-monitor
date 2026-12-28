@@ -7,9 +7,11 @@
  * each the functions of the others it needs, and says what one refresh does. The loader (extension.ts) starts it. Claude state comes from
  * core.ts, Codex metadata and usage from its official app-server and the lifecycle hooks.
  */
+import * as path from "path";
 import * as vscode from "vscode";
 import { MONITOR_DIR } from "./core";
 import { Dismissals } from "./dismissals";
+import { EditorRecord } from "./editorRecord";
 import { claudeAccounts } from "./features/accounts";
 import { autoResumeFeature } from "./features/autoResume";
 import { burnFeature } from "./features/burn";
@@ -42,7 +44,9 @@ import { settings } from "./kernel/settings";
 import { observerMode } from "./observerMode";
 import type { SessionView } from "./providers/types";
 import type { ActiveRuntime, Loader } from "./loadRuntime";
+import { checkRows } from "./rowCheck";
 import { stageGuard } from "./safeStage";
+import { readParentPids } from "./wakeTabs";
 
 export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRuntime {
   const host = hostGateway(ctx, loader);
@@ -87,7 +91,8 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
   const { sweeping, inThisWindow, rivalLabels } = sweep;
 
   // The two views and the status bar.
-  const opener = sessionOpener(kernel, { terminals });
+  const record = new EditorRecord(kernel.host.storage && path.join(kernel.host.storage, "state.vscdb"));
+  const opener = sessionOpener(kernel, { terminals, record, held: () => sessions.held() });
   const scans = transcriptScans(kernel);
   const codex = codexFeature(kernel, { workspaceOnly: () => sessionsView.workspaceOnly(), changed: () => scheduler.request() });
   const resources = resourcesFeature(kernel, () => {
@@ -102,8 +107,12 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     guardArmed: () => restartGuard.armed(),
     holds: () => remote.held(),
     openTabs: () => sessions.openTabs(),
+    checkRows: () => {
+      const processes = readParentPids();
+      return checkRows(rows(), (v) => opener.locate(v, { parentPids: () => processes }), opener.clicks);
+    },
   });
-  const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write });
+  const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, record, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write });
   const sessionsView = sessionsPanel(kernel, {
     rows, accounts, opener, refresh,
     burn: () => burn,

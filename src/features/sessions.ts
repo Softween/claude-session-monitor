@@ -4,13 +4,13 @@
  * on a session reads `rows()`, which holds this Mac's sessions as this window lists them.
  */
 import * as path from "path";
-import * as vscode from "vscode";
 import { markFollowed, parseWatch, type WatchEntry } from "../closingBuckets";
 import { continuityDir, readText } from "../continuity";
 import { DEFAULT_ENTRYPOINTS, type RecentTranscript } from "../core";
 import type { Dismissals } from "../dismissals";
+import { TabClaims, type EditorRecord } from "../editorRecord";
 import type { AccountState } from "../kernel/accountState";
-import { isClaudePanelTab } from "../kernel/editorTabs";
+import { claudeTabs, type ClaudeTab } from "../kernel/editorTabs";
 import type { Kernel } from "../kernel/features";
 import type { Cycle } from "../kernel/scheduler";
 import type { SessionTerminals } from "../kernel/sessionTerminals";
@@ -23,7 +23,6 @@ import type { StageGuard } from "../safeStage";
 import { SessionAccounts } from "../sessionAccounts";
 import { SessionCollector } from "../sessionCollector";
 import { SUMMARY_EVERY_SEC, SessionDrops, liveKeys, sessionSummary } from "../sessionLog";
-import { labelsMatchStrict } from "../view";
 import type { CodexFeature } from "./codex";
 
 export interface SessionListDeps {
@@ -32,6 +31,7 @@ export interface SessionListDeps {
   codex: Pick<CodexFeature, "snapshot" | "sessionAccounts">;
   terminals: SessionTerminals;
   dismissals: Dismissals;
+  record: EditorRecord;
   recent(): RecentTranscript[];
   workspaceOnly(): boolean;
   openElsewhere(): ReadonlySet<string>; // ended sessions another window lists as open because it has their tab
@@ -53,6 +53,7 @@ export interface SessionList {
   collect(cycle: Cycle): Promise<FoundSessions | undefined>; // undefined: the window closed meanwhile
   rows(): SessionView[];
   openTabs(): string[]; // ended sessions this window lists as open because it has their tab: the other windows read them in its health file
+  held(): ReadonlyMap<string, ClaudeTab>; // the tab each listed session has in this window, by session id
   forget(): void; // the next refresh reads every session anew
 }
 
@@ -67,22 +68,15 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
   const sessionDrops = new SessionDrops(); // one log line when 5+ live sessions are gone within 60 s
   let rows: SessionView[] = [];
   let openTabs: string[] = [];
+  let held: ReadonlyMap<string, ClaudeTab> = new Map();
   let lastSessLog = 0;
 
   /** This Mac's Claude sessions; undefined when collecting them failed. */
   async function collectClaude({ now, clock }: Cycle, wsOnly: boolean): Promise<SessionView[] | undefined> {
     const c = cfg();
     try {
-      const tabLabels = vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab).map((t) => t.label));
+      const tabs = new TabClaims(claudeTabs(deps.record));
       const tabsHere: string[] = [];
-      // shortcut: a session running in another window takes a same-named tab here; tell windows apart by parent process when that shows
-      const takeTab = (titles: string[]): boolean => {
-        for (const title of titles) {
-          const i = tabLabels.findIndex((label) => labelsMatchStrict(label, title));
-          if (i >= 0) return tabLabels.splice(i, 1).length > 0;
-        }
-        return false;
-      };
       const cockpit = await clock.wait(cockpitState.read()); // the sessions the Cockpit panel holds (providers/cockpit.ts)
       const collected = await collector.collect({
         now,
@@ -94,9 +88,9 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
         showEnded: c.get<boolean>("showEnded", false),
         closingMarkers: c.get<boolean>("closingStatusMarkers", false),
         resumePids: deps.terminals.resumed.livePids(),
-        runs: takeTab,
+        runs: (titles, sid) => void tabs.take(sid, titles),
         hasOpenTab: (labels, sid) => {
-          const open = takeTab(labels);
+          const open = tabs.take(sid, labels);
           if (open) tabsHere.push(sid);
           return open;
         },
@@ -104,6 +98,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
         hostedSessions: new Set(cockpit.sessions.map((s) => s.sessionId)),
         onError: (sid, e) => deps.stages.fail(`collect ${sid}`, e),
       }, clock);
+      held = tabs.held;
       const claudeViews = mergeCockpitSessions(collected, cockpit, { now, workspaceCwd: wsOnly ? workspaceCwd() : undefined });
       if (tabsHere.sort().join() !== openTabs.join()) {
         openTabs = tabsHere;
@@ -184,5 +179,5 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     return { ...found, shown };
   }
 
-  return { collect, rows: () => rows, openTabs: () => openTabs, forget: () => collector.forget() };
+  return { collect, rows: () => rows, openTabs: () => openTabs, held: () => held, forget: () => collector.forget() };
 }

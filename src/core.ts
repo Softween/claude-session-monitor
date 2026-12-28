@@ -1169,8 +1169,8 @@ export interface CollectOpts {
   phantomGraceSec?: number; // default 600
   pidAlive?: (pid?: number) => boolean | undefined; // injectable for tests
   resumePids?: Map<string, number>; // session id -> pid of the live terminal this window resumed it in
-  hasOpenTab?: (labels: string[], sessionId: string) => boolean; // a Claude Code tab with one of these titles is open in this window; each tab answers for one session
-  runs?: (labels: string[]) => void; // called before any hasOpenTab, for each session with a live process: its own tab answers for no other
+  hasOpenTab?: (labels: string[], sessionId: string) => boolean; // the session has a Claude Code tab in this window, by its recorded id or one of these titles; each tab answers for one session
+  runs?: (labels: string[], sessionId: string) => void; // called before any hasOpenTab, for each session with a live process: its own tab answers for no other
   openElsewhere?: ReadonlySet<string>; // ended sessions whose tab another window has (health.ts openTabs): listed as open, with `here`
   hostedSessions?: ReadonlySet<string>; // session ids the Cockpit panel holds (providers/cockpit.ts): shown whatever their entrypoint, never "ended" while held
   onError?: (sessionId: string, error: unknown) => void; // a candidate that throws is dropped and reported here; the others still show
@@ -1319,7 +1319,7 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
         ended.push({ view, open: resolve(sid, { ...status, state: "idle" }, tx, resolveOpts), hosted });
         continue;
       }
-      if (alive(status?.pid) === true) opts.runs?.(view.matchLabels);
+      if (alive(status?.pid) === true) opts.runs?.(view.matchLabels, sid);
       views.push(view);
     } catch (error) {
       opts.onError?.(sid, error); // a malformed record or transcript drops only its own session

@@ -3,6 +3,7 @@
  * showing a tab by its index (tabFocus.ts), never by stepping through the others.
  */
 import * as vscode from "vscode";
+import { pairTabs, type EditorRecord } from "../editorRecord";
 import type { SessionView } from "../providers/types";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "../tabFocus";
 import { pickUniqueLabel } from "../terminalMatch";
@@ -120,6 +121,21 @@ export function loadedClaudeTabs(subscriptions: { dispose(): unknown }[]): () =>
   update([]);
   subscriptions.push(groups.onDidChangeTabs((e) => update(e.closed)), groups.onDidChangeTabGroups(() => update([])));
   return () => seen.size;
+}
+
+/** An open Claude Code tab; `sid`: the session it holds, where VS Code's record tells (editorRecord.ts). */
+export interface ClaudeTab {
+  tab: vscode.Tab;
+  label: string;
+  sid?: string;
+}
+
+/** This window's Claude Code tabs in screen order. */
+export function claudeTabs(record: EditorRecord): ClaudeTab[] {
+  const groups = [...vscode.window.tabGroups.all].sort((a, b) => a.viewColumn - b.viewColumn);
+  const tabs = groups.flatMap((g) => g.tabs.filter(isClaudePanelTab));
+  const sids = pairTabs(tabs.map((t) => t.label), record.tabs() ?? []);
+  return tabs.map((tab, i) => ({ tab, label: tab.label, sid: sids[i] }));
 }
 
 /** A Claude Code editor tab (the anthropic.claude-code `claudeVSCodePanel` webview). */

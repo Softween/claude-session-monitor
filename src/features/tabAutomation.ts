@@ -48,6 +48,7 @@ export function tabAutomation(kernel: Kernel, deps: TabAutomationDeps) {
     masterOn: config.tabAutomation,
     featureOn: (a) => claudeEnabled() && automationOn[a](),
     totalMemory: () => os.totalmem(),
+    loadPerCore: () => os.loadavg()[0] / os.cpus().length,
     pressureLevel: probes.pressureLevel,
     pulseStage: () => readPulseStage(Date.now()),
     claudeCode: () => host.extensionInfo(CLAUDE_CODE_ID),

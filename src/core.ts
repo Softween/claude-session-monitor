@@ -432,15 +432,19 @@ function classifyConvLine(obj: any): {
 
 const END_FLUSH_SEC = 10; // a process that ends mid-turn stamps its last transcript lines up to a few seconds after its SessionEnd hook
 const NO_RESPONSE = "No response requested."; // Claude Code's own line when it reopens a session whose turn was cut
-// User lines no turn answers: the echo of a local command or a ! shell command.
 const ECHO_RE = /^\s*<(?:local-command-|command-name>|command-message>|command-args>|bash-input>|bash-stdout>|bash-stderr>)/;
+
+/** A user line no turn answers: the echo of a local command (/model, /clear) or a ! shell command. A skill's prompt follows its echo as a line of its own. */
+function isEcho(obj: any): boolean {
+  return obj.type === "user" && ECHO_RE.test(extractText(obj));
+}
 
 /** Whether the turn is still open after this line; undefined when the line says nothing about it. */
 function turnOpen(obj: any, kind: ConvKind): boolean | undefined {
   if (kind === "end_turn") return lastText(obj).trim() === NO_RESPONSE ? undefined : false;
   if (kind !== "user_text") return true;
   const text = extractText(obj);
-  if (obj.isCompactSummary === true || ECHO_RE.test(text)) return undefined;
+  if (obj.isCompactSummary === true) return undefined;
   // Esc, or a window reload while a question was open: either way the next move is the user's.
   return !text.startsWith("[Request interrupted by user");
 }
@@ -563,7 +567,7 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
     }
 
     // queueTranscriptOnly: a notification Claude Code only records when it reopens a session; no turn starts on it.
-    if ((type === "user" || type === "assistant") && obj.queueTranscriptOnly !== true) {
+    if ((type === "user" || type === "assistant") && obj.queueTranscriptOnly !== true && !isEcho(obj)) {
       // Last writer wins, EXCEPT a same-second tie must not clear an api_error limit
       // (e.g. a user line written in the same second as a 429 would hide the limit).
       if (ts > info.convTs || (ts === info.convTs && info.convKind !== "api_error")) {
@@ -1283,6 +1287,8 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
         txCache.set(txPath, tx);
       }
       const hook = hooks.get(sid);
+      // A conversation nobody wrote in yet (a new tab, one after /clear) counts as one without a transcript, from when it was opened: its process may start again.
+      const blank = tx?.convKind === "none" && tx.sizeBytes <= MAX_TAIL && (hook?.event === "SessionStart" || hook?.event === "SessionEnd");
       const hasTranscript = !!(txPath && exists(txPath));
       // A session this window started in a terminal (a remote new session waiting for
       // its first prompt) is no probe and no phantom while that terminal's process runs.
@@ -1290,7 +1296,8 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       const ownRunning = resumedPid !== undefined && alive(resumedPid) === true;
 
       // Drop phantom hook records (account-switch tab bursts that never got a transcript).
-      if (hook && !hasTranscript && !ownRunning && isPhantom(hook, now, { graceSec: opts.phantomGraceSec, alive: opts.pidAlive, exists }))
+      const opened = hook && blank && tx?.activityTs ? { ...hook, ts: tx.activityTs } : hook;
+      if (opened && (blank || !hasTranscript) && !ownRunning && isPhantom(opened, now, { graceSec: opts.phantomGraceSec, alive: opts.pidAlive, exists: () => false }))
         continue;
       // Hold back a just-started session without a transcript (see isUnsettledStart).
       if (hook && !hasTranscript && !ownRunning && isUnsettledStart(hook, now, { alive: opts.pidAlive })) continue;
@@ -1320,7 +1327,7 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // The same holds while the Cockpit panel holds it (its CLI asleep or ended, the next message starts it).
       // A /clear end (reason "clear") is over: the same tab and process go on as a new session id.
       if (status && view.bucket === "ended" && status.state === "ended" && status.reason !== "clear") {
-        ended.push({ view, open: resolve(sid, { ...status, state: "idle" }, tx, resolveOpts), hosted });
+        ended.push({ view, open: { ...resolve(sid, { ...status, state: "idle" }, tx, resolveOpts), processGone: true }, hosted });
         continue;
       }
       if (alive(status?.pid) === true) opts.runs?.(view.matchLabels, sid);

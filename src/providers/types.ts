@@ -69,6 +69,8 @@ export interface SessionView {
   closingTiming?: ClosingTiming;
   /** The continuity daemon brings this ⏳ or interrupted session on by itself (closingBuckets.ts markFollowed). */
   followed?: boolean;
+  /** Its process has ended and only its tab is open: a background command, an agent or a wake-up it waited for ended with it. */
+  processGone?: boolean;
   model?: string;
   effort?: string;
   tokens?: number;

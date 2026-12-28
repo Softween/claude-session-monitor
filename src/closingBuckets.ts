@@ -5,10 +5,11 @@
  * (OVERDUE_GRACE_SEC past its finish time, or NO_DUE_IDLE_SEC idle without one);
  * then it returns to Your turn flagged late, unless the continuity daemon follows
  * it. A session cut in the middle of a turn that the daemon follows waits there too.
+ * What a ⏳ session waits for ends with its process, so without the daemon that row is interrupted.
  */
 import type { ClosingTiming, SessionView } from "./providers/types";
 
-/** `sub` of a session whose process ended in the middle of a turn: it asked nothing, it has to go on. */
+/** `sub` of a session whose process ended in the middle of a turn or while it waited on a job: it asked nothing, it has to go on. */
 export const INTERRUPTED = "interrupted";
 
 /** `sub` of a session whose work already goes on in another tab: it needs nothing from you. */
@@ -94,12 +95,19 @@ export function parseWatch(text: string | undefined, nowSec: number): Map<string
   return out;
 }
 
-/** Marks the ⏳ and interrupted rows the continuity daemon brings on by itself. */
+/** A ⏳ row that waits for nothing any more: its process is gone. Its tooltip keeps the line. */
+function interrupted(v: SessionView): SessionView {
+  const tooltip = v.tooltip.replace(`status: ${v.sub}`, `status: ${INTERRUPTED}`) + "\nits process ended before that finished; it goes on once you open its tab and send a message";
+  return { ...v, sub: INTERRUPTED, tooltip, closing: undefined, closingTiming: undefined };
+}
+
+/** Marks the ⏳ and interrupted rows the continuity daemon brings on by itself; a ⏳ row without a process that it does not bring on is interrupted. */
 export function markFollowed(views: SessionView[], watch: ReadonlyMap<string, WatchEntry> | null): SessionView[] {
   if (!watch) return views;
   const follows = (v: SessionView): boolean =>
     v.provider === "claude" && (!!v.closingTiming || v.sub === INTERRUPTED) && WATCHING.includes(watch.get(v.sessionId)?.state ?? "");
-  return views.map((v) => (follows(v) ? { ...v, followed: true } : v));
+  const cut = (v: SessionView): boolean => v.processGone === true && !!v.closingTiming && !v.closing?.text.includes("🟡");
+  return views.map((v) => (follows(v) ? { ...v, followed: true } : cut(v) ? interrupted(v) : v));
 }
 
 /**

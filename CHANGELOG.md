@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
+- **A ⏳ session whose process ended no longer looks as if it still waited.** What it waited for ended with the process. Unless the continuity daemon brings it on, the row now reads "interrupted" in Your turn instead of an old finish time.
+- **An empty conversation is not your turn.** A tab after `/clear`, or a new one nobody wrote in, kept its old name in Your turn for hours. It now leaves the list ten minutes after it was opened or cleared.
+- **A local command no longer makes a finished session "working".** `/model`, `/clear` or a `!` command after the last answer started no turn, but the row changed to "working (stalled?)" and lost its ✅.
 - **A click opens the session of that row, also when several tabs have the same name.** The tab was found by its name, and Claude Code cuts names after 24 characters, so a session without a running process could open another one's tab. The extension now reads from VS Code's own record which session each tab holds. Where there is no such record (a remote window), the name still decides. Waking a tab for the continuity channel goes by the same record, and a tab known to hold another session is never closed.
 - **The panel checks itself.** Every 30 seconds each window looks where a click on each row would lead, and after a click whether that session came to the front. The counts are in the window's health file (`rowCheck`).
 - **Sleeping tabs are woken one at a time while the processor is overloaded.** From a load of 8 per core on, a window wakes one tab in 5 minutes instead of up to 10.

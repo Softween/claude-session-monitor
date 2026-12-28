@@ -1271,6 +1271,20 @@ describe("resolve / collectSessions branch coverage", () => {
       expect(v).toMatchObject({ bucket: "attention", sub: "your turn", closing: { kind: "done" } });
     });
 
+    it("a local command after a finished turn starts no turn and keeps the closing line", () => {
+      const stop: Partial<HookStatus> = { state: "idle", event: "Stop", ts: NOW - 79 };
+      const caveat = said(-70, "<local-command-caveat>The command below was run directly</local-command-caveat>", { isMeta: true });
+      for (const echo of ["<command-name>/model</command-name>", "<bash-input>ls</bash-input>"])
+        expect(row(stop, [done(-80), caveat, said(-70, echo)])).toMatchObject({ bucket: "attention", sub: "your turn", closing: { kind: "done" } });
+      expect(row(stop, [done(-80), said(-70, "go on")])).toMatchObject({ bucket: "working" });
+      expect(row({ state: "working", event: "UserPromptSubmit", ts: NOW - 90 }, [use(-75), said(-70, "<command-name>/model</command-name>")])).toMatchObject({ bucket: "working" });
+    });
+
+    it("knows of a session under an open tab that its process is gone", () => {
+      expect(row(reload, [done(-70)])?.processGone).toBe(true);
+      expect(row(reopened, [done(-70)])?.processGone).toBeUndefined();
+    });
+
     it("an auto-compact inside a turn keeps it working; one after a finished turn is your turn", () => {
       const compact: Partial<HookStatus> = { state: "idle", event: "SessionStart", source: "compact", ts: NOW - 10 };
       const summary = said(-12, "This session is being continued from a previous conversation", { isCompactSummary: true });
@@ -1830,6 +1844,22 @@ describe("phantom hook records", () => {
     expect(collect(start({ ts: NOW_S - 61 }), undefined)).toHaveLength(0); // no known live process
     expect(collect(start({ pid: 1, source: "clear" }), true)).toHaveLength(1); // after /clear: at once
     expect(collect(start({ pid: 1, event: "Notification" }), true)).toHaveLength(1); // past its start
+  });
+  it("treats a conversation nobody wrote in yet like a missing transcript: a cleared or new tab leaves the list after ten minutes", () => {
+    const at = (ago: number) => new Date((NOW_S - ago) * 1000).toISOString();
+    const lines = (ago: number) => [
+      { type: "custom-title", customTitle: "GLOSSGO s1" },
+      { type: "attachment", entrypoint: "claude-vscode", timestamp: at(ago) },
+      { type: "user", isMeta: true, timestamp: at(ago), message: { content: "<local-command-caveat>x</local-command-caveat>" } },
+      { type: "user", timestamp: at(ago), message: { content: "<command-name>/clear</command-name>" } },
+    ];
+    const row = (ago: number, over: Partial<HookStatus> = {}, more: object[] = []) =>
+      collect(mk({ pid: 1, source: "resume", transcript_path: writeTranscript(`blank${ago}.jsonl`, [...lines(ago), ...more]), ...over }), true, () => true);
+    expect(row(300)).toHaveLength(1);
+    expect(row(900)).toHaveLength(0); // the window was reloaded 30 s ago: still nothing in it
+    expect(row(900, { state: "ended", event: "SessionEnd" })).toHaveLength(0);
+    expect(row(900, { state: "working", event: "UserPromptSubmit" })).toHaveLength(1); // its first prompt is on the way
+    expect(row(900, {}, [{ type: "user", timestamp: at(800), message: { content: "hello" } }])).toHaveLength(1);
   });
   it("shows a fresh startup record at once when this window started its terminal (a remote new session)", () => {
     const h = mk({ source: "startup", pid: 1, transcript_path: path.join(tmp, "nope.jsonl") });

@@ -246,7 +246,7 @@ export class RemoteBridge implements vscode.Disposable {
     if (!rawUrl) return;
     const checked = checkRemoteUrl(rawUrl);
     const raw = await this.ctx.secrets.get(REMOTE_TOKEN_KEY);
-    const stored = raw === undefined && "url" in checked ? await this.commandToken(checked.origin) : parseStoredToken(raw);
+    const stored = raw === undefined && "url" in checked ? await this.commandToken(checked.origin, seq) : parseStoredToken(raw);
     if (seq !== this.restartSeq) return; // a newer restart won
     if (!stored) return;
     if ("error" in checked) {
@@ -278,10 +278,13 @@ export class RemoteBridge implements vscode.Disposable {
    * url's origin. The store belongs to the computer in front of the user and serves its Remote-SSH windows too, so
    * someone who moves to another computer has the bridge back in every window. A token that was cleared stays cleared.
    */
-  private async commandToken(origin: string): Promise<StoredRemoteToken | null> {
+  private async commandToken(origin: string, seq: number): Promise<StoredRemoteToken | null> {
     const [command, ...args] = remoteTokenCommand();
     if (!command) return null;
     const token = ((await runTool(command, args, TOKEN_COMMAND_TIMEOUT_MS)) ?? "").trim();
+    // The command may take seconds: a token entered or cleared meanwhile, in any window, or a changed url wins.
+    const since = await this.ctx.secrets.get(REMOTE_TOKEN_KEY);
+    if (seq !== this.restartSeq || since !== undefined) return parseStoredToken(since);
     if (!/^\S{32,}$/.test(token)) {
       this.fail("remote.tokenCommand printed no token; bridge stays off");
       return null;

@@ -361,6 +361,26 @@ describe("remote.tokenCommand", () => {
     expect(b.store).toHaveBeenCalledWith("csm.remote.token", JSON.stringify({ origin: "https://relay.test", token: TOKEN }));
   });
 
+  it("stores nothing when the token was cleared or replaced, or the bridge stopped, while the command ran", async () => {
+    settings.set("remote.url", "https://relay.test");
+    settings.set("remote.tokenCommand", ["/bin/sh", "-c", `sleep 0.2; echo ${TOKEN}`]);
+    const other = JSON.stringify({ origin: "https://relay.test", token: "other" });
+    for (const [meanwhile, stop, running] of [["", false, false], [other, false, true], [undefined, true, false]] as const) {
+      relay([]);
+      let stored: string | undefined;
+      const store = vi.fn(async () => undefined);
+      const ctx = { extension: { packageJSON: {} }, secrets: { get: async () => stored, store } };
+      const bridge = new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute: async () => ({ ok: true, message: "" }), devices: everyDevice, nonces: memoryNonces(), register: () => undefined });
+      const started = bridge.restart();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      stored = meanwhile;
+      if (stop) bridge.dispose();
+      await started;
+      expect([bridge.running, store.mock.calls]).toEqual([running, []]);
+      bridge.dispose();
+    }
+  });
+
   it("never runs over a stored or cleared token, and a command that prints none keeps the bridge off", async () => {
     const own = await bearer(JSON.stringify({ origin: "https://relay.test", token: "own" }), ["/bin/echo", TOKEN]);
     expect([own.auth, own.store.mock.calls]).toEqual(["Bearer own", []]);

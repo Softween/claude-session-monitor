@@ -263,6 +263,16 @@ describe("checkSigned: a device with a pinned key", () => {
     expect(await checkSigned(relayCmd(reboot), deps({ allowed: [...REMOTE_COMMAND_TYPES, "reboot"] }).d)).toEqual(refused("reboot is not allowed on this Mac"));
   });
 
+  it("lets an interrupt with text run only where send is allowed too, whatever the relay says about the text", async () => {
+    const args = { sessionId: SESSION };
+    const stop = relayCmd(envelope({ type: "interrupt", nonce: "n-stop", args }));
+    const cut = relayCmd(envelope({ type: "interrupt", nonce: "n-cut", args: { ...args, text: "now this" } }), { text: null });
+    expect((await checkSigned(stop, deps({ allowed: ["interrupt"] }).d)).ok).toBe(true);
+    expect(await checkSigned(cut, deps({ allowed: ["interrupt"] }).d)).toEqual(refused("send is not allowed on this Mac"));
+    expect(await checkSigned(cut, deps({ allowed: ["send"] }).d)).toEqual(refused("interrupt is not allowed on this Mac"));
+    expect((await checkSigned(cut, deps({ allowed: ["interrupt", "send"] }).d)).ok).toBe(true);
+  });
+
   it("takes only the arguments a command uses, by their FleetCommand names; other names and the relay's values are left out", async () => {
     const text = `{"v":1,"nonce":"n-send","deviceId":"${DEVICE}","host":"${HOST}","type":"send","args":{"__proto__":{"type":"kill"},"sessionId":"${SESSION}","text":"run the tests","extra":"x"},"ts":${TS}}`;
     const send = await checkSigned(relayCmd(text, { text: "relay text", account: "a@b.c", answers: [1] }), deps({ allowed: ["send"] }).d);

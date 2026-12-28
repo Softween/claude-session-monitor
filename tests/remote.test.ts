@@ -116,7 +116,7 @@ describe("buildSnapshot", () => {
       cwdRoots: ["/Users/x"],
       now: 5,
     });
-    expect(b).toMatchObject({ v: 1, host: "mac", sentAt: 5 });
+    expect(b).toMatchObject({ v: 1, host: "mac", sentAt: 5, features: ["send-images", "interrupt"] });
     expect(b.sessions[0]).toEqual({
       id: "s1",
       provider: "claude",
@@ -605,7 +605,7 @@ describe("buildSnapshot redaction", () => {
 
 describe("commandRefusal", () => {
   const now = 1_800_000_000_000;
-  const every = ["resume", "kill", "resumeAll", "switchAccount", "send", "newSession", "autoResume", "answer"];
+  const every = ["resume", "kill", "resumeAll", "switchAccount", "send", "newSession", "autoResume", "answer", "interrupt"];
   it("answers every command when commands are off, before the type and expiry checks", () => {
     expect(commandRefusal({ type: "kill", createdAt: now }, now, false, every)).toBe("remote commands disabled on this Mac");
     expect(commandRefusal({ type: "send" }, now, false, [])).toBe("remote commands disabled on this Mac");
@@ -614,6 +614,8 @@ describe("commandRefusal", () => {
     expect(commandRefusal({ type: "send", createdAt: now }, now, true, ["resume", "kill"])).toBe("send is not allowed on this Mac");
     expect(commandRefusal({ type: "send", createdAt: now - 121_000 }, now, true, ["kill"])).toBe("send is not allowed on this Mac");
     expect(commandRefusal({ type: "kill", createdAt: now }, now, true, [])).toBe("kill is not allowed on this Mac");
+    expect(commandRefusal({ type: "interrupt", createdAt: now }, now, true, ["interrupt"])).toBeNull();
+    expect(commandRefusal({ type: "interrupt", text: "hi", createdAt: now }, now, true, ["interrupt"])).toBe("send is not allowed on this Mac");
     expect(commandRefusal({ type: "reboot", createdAt: now }, now, true, [...every, "reboot"])).toBe("reboot is not allowed on this Mac");
     for (const type of [undefined, "", 7]) {
       expect(commandRefusal({ type, createdAt: now }, now, true, every)).toBe("a command without a type is not allowed on this Mac");

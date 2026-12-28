@@ -622,7 +622,8 @@
               "send",
               "newSession",
               "autoResume",
-              "answer"
+              "answer",
+              "interrupt"
             ]
           },
           "uniqueItems": true,
@@ -632,9 +633,10 @@
             "kill",
             "resumeAll",
             "autoResume",
-            "answer"
+            "answer",
+            "interrupt"
           ],
-          "markdownDescription": "The remote command types this Mac runs while `#claudeSessionMonitor.remote.acceptCommands#` is on: `resume`, `kill`, `resumeAll`, `switchAccount`, `send` (a message into a running Claude session), `newSession` (a new Claude session in one of the snapshot's `allowedCwds`), `autoResume` and `answer` (an answer to a waiting AskUserQuestion). A command of any other type is answered with `<type> is not allowed on this Mac` and nothing runs. The default leaves out `send`, `newSession` and `switchAccount`; add them here to allow them."
+          "markdownDescription": "While `#claudeSessionMonitor.remote.acceptCommands#` is on, this Mac runs the listed types of remote command. Choose from `resume`, `kill`, `resumeAll`, `switchAccount`, `send` (a message into a running Claude session), `newSession` (a new Claude session in one of the snapshot's `allowedCwds`), `autoResume`, `answer` (an answer to a waiting AskUserQuestion) and `interrupt` (stop a Claude turn; with a message in it, `send` is needed too). A command of any other type is answered with `<type> is not allowed on this Mac` and nothing runs. The default leaves out `send`, `newSession` and `switchAccount`. Add them here to allow them."
         },
         "claudeSessionMonitor.remote.typeFallback": {
           "type": "boolean",

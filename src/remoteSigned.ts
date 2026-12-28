@@ -17,7 +17,7 @@
 import { createHash, createPublicKey, verify } from "crypto";
 import * as path from "path";
 import { MONITOR_DIR } from "./core";
-import { REMOTE_COMMAND_TYPES } from "./remote";
+import { missingPermission } from "./remote";
 import type { FleetCommand } from "./remoteBridge";
 import type { DeviceCheck, PairedDevice } from "./remoteDevices";
 import { imageRefs } from "./remoteImages";
@@ -159,9 +159,8 @@ export async function checkSigned(cmd: FleetCommand, deps: SignedDeps): Promise<
   const s = readSigned(signed, deviceId, deps);
   if (!s.ok) return s;
   if (!deps.nonces.claim(s.nonce)) return refuse(NONCE_SEEN);
-  if (!(REMOTE_COMMAND_TYPES as readonly string[]).includes(s.type) || !deps.allowed.includes(s.type)) {
-    return refuse(`${s.type} is not allowed on this Mac`);
-  }
+  const missing = missingPermission(s.type, s.args.text, deps.allowed);
+  if (missing !== undefined) return refuse(`${missing} is not allowed on this Mac`);
   return { ok: true, cmd: { ...s.args, id: cmd.id, type: s.type, deviceId, createdAt: cmd.createdAt } };
 }
 

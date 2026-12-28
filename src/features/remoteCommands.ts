@@ -8,6 +8,7 @@ import * as vscode from "vscode";
 import { submitAnswer } from "../answers";
 import { sweepCovers } from "../autoResume";
 import { MONITOR_DIR, pidAlive } from "../core";
+import { interruptTurn } from "../interruptTurn";
 import { NO_TAB_MESSAGE } from "../kernel/editorTabs";
 import type { Kernel } from "../kernel/features";
 import type { SessionTerminals } from "../kernel/sessionTerminals";
@@ -143,18 +144,21 @@ export function remoteCommands(
         const when = cmd.enabled && sweepAt ? `; the resume sweep runs at ${new Date(sweepAt).toLocaleTimeString()}` : "";
         return { ok: true, message: `auto-resume ${cmd.enabled ? "on" : "off"} for "${truncate(v.title, 40)}"${when}` };
       }
+      case "interrupt":
       case "send": {
-        if (!cmd.sessionId || typeof cmd.text !== "string" || !cmd.text) {
+        const text = cmd.text ?? "";
+        const stop = cmd.type === "interrupt" && cmd.text == null;
+        if (!cmd.sessionId || typeof text !== "string" || (!text && !stop)) {
           return { ok: false, message: "sessionId and text are required" };
         }
         // Only a session in the local list is a target; the inbox gets its pid too,
         // so a session id prefix can never reach another session.
         const v = find();
         if (!v) return { ok: false, message: "session not found" };
-        if (v.provider !== "claude") return { ok: false, message: "send is supported for Claude sessions only" };
+        if (v.provider !== "claude") return { ok: false, message: `${cmd.type} is supported for Claude sessions only` };
         const hostedRefusal = cockpitSendRefusal(v);
         if (hostedRefusal) return { ok: false, message: hostedRefusal };
-        const text = cmd.text;
+        if (cmd.type === "interrupt") return interruptTurn(v, cmd.text, signal, deadline);
         return deliverText({
           text,
           terminal: () => typing.sendToSessionTerminal(v, text, signal),

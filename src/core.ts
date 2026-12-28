@@ -288,7 +288,7 @@ interface Bytes {
 }
 
 /** The bytes from `startOf(size)` to the end of `file`, in one read; undefined when `startOf` gives undefined. */
-function readBytes(file: string, startOf: (size: number) => number | undefined): Bytes | undefined {
+export function readBytes(file: string, startOf: (size: number) => number | undefined): Bytes | undefined {
   const fd = fs.openSync(file, "r");
   try {
     const stat = fs.fstatSync(fd);
@@ -540,6 +540,19 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
     }
 
     if (typedByUser(obj)) info.ownTs = ts;
+
+    // The Fleet hook wrote idle just before Claude appended the inbound prompt and this stop.
+    // Only the system confirmation closes the turn. A user can type the same words.
+    if (type === "system" && obj.subtype === "informational" && ts >= info.convTs &&
+        obj.content === "Operation stopped by hook: Turn stopped from Agent Fleet") {
+      info.convTs = ts;
+      info.convKind = "end_turn";
+      info.openTurn = false;
+      delete info.convType;
+      delete info.limit;
+      delete info.closing;
+      lastUse = undefined;
+    }
 
     // queueTranscriptOnly: a notification Claude Code only records when it reopens a session; no turn starts on it.
     if ((type === "user" || type === "assistant") && obj.queueTranscriptOnly !== true) {

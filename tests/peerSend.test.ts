@@ -115,6 +115,31 @@ describe("sendToSession over a real Unix socket", () => {
     expect(r.ok && msg.msg_id).toBe(r.ok ? r.msgId : "");
   });
 
+  it("keeps the initial busy status and confirms the priority message in the fake transcript", async () => {
+    const pid = process.pid;
+    const rec = { pid, sessionId: "sess-1", status: "busy", messagingSocketPath: sockPath };
+    const record = path.join(sessionsDir, pid + ".json");
+    const transcript = path.join(sessionsDir, "sess-1.jsonl");
+    fs.writeFileSync(record, JSON.stringify(rec));
+    let message: { msg_id: string; priority: string } | undefined;
+    await listen((s) => {
+      let buf = "";
+      s.on("data", (chunk) => (buf += chunk.toString()));
+      s.on("end", () => {
+        message = JSON.parse(buf.split("\n")[1]);
+        fs.writeFileSync(transcript, JSON.stringify({ origin: { msg_id: message!.msg_id } }) + "\n");
+        fs.writeFileSync(record, JSON.stringify({ ...rec, status: "idle" }));
+        s.end();
+      });
+    });
+    const r = await sendToSession({
+      pid, sessionId: "sess-1", text: "hello", priority: "now", requireBusy: true,
+      sessionsDir, projectsDir: dir, authGraceMs: 50, waitTranscriptMs: 1000,
+    });
+    expect(message?.priority).toBe("now");
+    expect(r).toMatchObject({ ok: true, status: "busy", transcript, confirmed: "in-transcript" });
+  });
+
   it("reports a refused auth frame when the receiver closes right after it", async () => {
     await listen((s) => s.once("data", () => s.end()));
     const r = await sendToSession({ pid: process.pid, text: "ping", sessionsDir, timeoutMs: 3000, authGraceMs: 200 });
@@ -147,6 +172,30 @@ describe("sendToSession over a real Unix socket", () => {
     ac.abort(); // while it looks up the inbox's key
     expect(await sending).toMatchObject({ ok: false, code: "aborted" });
     expect(connections).toEqual([]);
+  });
+
+  it.each(["idle", "shell", "waiting", undefined])("refuses a stop before connecting when status is %s", async (status) => {
+    const pid = process.pid;
+    fs.writeFileSync(path.join(sessionsDir, pid + ".json"), JSON.stringify({ pid, sessionId: "sess-1", status }));
+    const result = await sendToSession({ pid, sessionId: "sess-1", text: "stop", priority: "now", requireBusy: true, sessionsDir });
+    expect(result).toMatchObject({ ok: false, code: "idle", error: "the session is not working" });
+  });
+
+  it("never interrupts a different session whose id happens to start the same way", async () => {
+    const result = await sendToSession({ sessionId: "sess", text: "stop", priority: "now", requireBusy: true, sessionsDir });
+    expect(result).toMatchObject({ ok: false, code: "target" });
+  });
+
+  it("cancels while awaiting authentication without writing the message", async () => {
+    const ac = new AbortController();
+    const lines: string[] = [];
+    await listen((s) => s.on("data", (chunk) => {
+      lines.push(...chunk.toString().trim().split("\n"));
+      ac.abort();
+    }));
+    const result = await sendToSession({ pid: process.pid, text: "stop", sessionsDir, signal: ac.signal });
+    expect(result).toMatchObject({ ok: false, code: "aborted" });
+    expect(lines.map((line) => JSON.parse(line).type)).toEqual(["auth"]);
   });
 
   it("rejects empty text and a missing socket", async () => {

@@ -71,7 +71,7 @@ export interface FleetCommand {
   enabled?: boolean | null;
   toolUseId?: string | null;
   answers?: unknown;
-  /** a send's pictures (remoteImages.ts), gone once their paths are in `text` */
+  /** Pictures for send or interrupt (remoteImages.ts), gone once their paths are in `text` */
   images?: ImageRef[];
   createdAt?: number;
   /** the paired device that queued it (the relay's device token id); null or missing for none */
@@ -505,11 +505,11 @@ export class RemoteBridge implements vscode.Disposable {
     return signed.ok ? signed.cmd : signed.refusal;
   }
 
-  /** A send with pictures as a plain send whose text ends with their paths (remoteImages.ts), or why it must not run; any other command as it is. */
+  /** Append the pictures' paths to the signed message (remoteImages.ts) or refuse the whole command. */
   private async withImages(cmd: FleetCommand, cfg: BridgeCfg, signal: AbortSignal): Promise<FleetCommand | string> {
     const { images, ...rest } = cmd;
     if (!images) return cmd;
-    if (cmd.type !== "send" || !cmd.text) return "only a message with text can carry pictures";
+    if ((cmd.type !== "send" && cmd.type !== "interrupt") || !cmd.text?.trim()) return "only a message with text can carry pictures";
     const r = await attachImages(cmd.text, images, (id) => this.fetchImage(cfg, id, signal), this.deps.imagesDir);
     if (!r.ok) return r.reason;
     // The downloads take up to 30 s: commands may be off, or the device denied, by now.

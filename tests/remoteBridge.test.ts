@@ -327,6 +327,7 @@ function startBridge(
   flags: Record<string, unknown> = { "remote.acceptCommands": true },
   devices: DeviceCheck = everyDevice,
   imagesDir?: string,
+  nonces: { claim(id: string): boolean } = memoryNonces(),
 ): RemoteBridge {
   settings.set("remote.url", "https://relay.test");
   settings.set("remote.host", "mac");
@@ -335,7 +336,7 @@ function startBridge(
     extension: { packageJSON: { version: "0.0.0-test" } },
     secrets: { get: async () => JSON.stringify({ origin: "https://relay.test", token: "test-token" }) },
   };
-  return new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute, devices, nonces: memoryNonces(), imagesDir });
+  return new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute, devices, nonces, imagesDir });
 }
 
 describe("remote.tokenCommand", () => {
@@ -365,7 +366,7 @@ describe("remote.tokenCommand", () => {
     settings.set("remote.url", "https://relay.test");
     settings.set("remote.tokenCommand", ["/bin/sh", "-c", `sleep 0.2; echo ${TOKEN}`]);
     const other = JSON.stringify({ origin: "https://relay.test", token: "other" });
-    for (const [meanwhile, stop, running] of [["", false, false], [other, false, true], [undefined, true, false]] as const) {
+    for (const [meanwhile, stop, running] of [['{"cleared":true}', false, false], [other, false, true], [undefined, true, false]] as const) {
       relay([]);
       let stored: string | undefined;
       const store = vi.fn(async () => undefined);
@@ -381,10 +382,22 @@ describe("remote.tokenCommand", () => {
     }
   });
 
+  it("uses a token the relay did not confirm, but does not store it", async () => {
+    settings.set("remote.url", "https://relay.test");
+    settings.set("remote.tokenCommand", ["/bin/echo", TOKEN]);
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
+    const store = vi.fn(async () => undefined);
+    const ctx = { extension: { packageJSON: {} }, secrets: { get: async () => undefined, store } };
+    const bridge = new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute: async () => ({ ok: true, message: "" }), devices: everyDevice, nonces: memoryNonces(), register: () => undefined });
+    await bridge.restart();
+    expect([bridge.running, store.mock.calls]).toEqual([true, []]);
+    bridge.dispose();
+  });
+
   it("never runs over a stored or cleared token, and a command that prints none keeps the bridge off", async () => {
     const own = await bearer(JSON.stringify({ origin: "https://relay.test", token: "own" }), ["/bin/echo", TOKEN]);
     expect([own.auth, own.store.mock.calls]).toEqual(["Bearer own", []]);
-    for (const [stored, command] of [["", ["/bin/echo", TOKEN]], [undefined, ["/bin/echo", "locked"]], [undefined, ["/usr/bin/false"]], [undefined, ["echo", TOKEN]], [undefined, `/bin/echo ${TOKEN}`], [undefined, undefined]] as const) {
+    for (const [stored, command] of [['{"cleared":true}', ["/bin/echo", TOKEN]], [undefined, ["/bin/echo", "locked"]], [undefined, ["/usr/bin/false"]], [undefined, ["echo", TOKEN]], [undefined, `/bin/echo ${TOKEN}`], [undefined, undefined]] as const) {
       const b = await bearer(stored, command);
       expect([b.running, b.store.mock.calls]).toEqual([false, []]);
     }
@@ -486,6 +499,21 @@ describe("RemoteBridge command loop", () => {
     expect(executed[0].text).toBe(`bak [Pictures from the phone, open with Read: ${path.join(dir, `${right.slice(0, 32)}.png`)}]`);
     expect(saved).toEqual([`${right.slice(0, 32)}.png`]);
     expect(r.calls[0].url).toContain("&features=send-images");
+  });
+
+  it("answers every command of a poll when the nonces cannot be recorded, and runs none", async () => {
+    const r = relay(["f1", "f2"].map((id) => signed({ id, type: "kill", sessionId: "s1", createdAt: Date.now() })));
+    const execute = vi.fn(async () => ({ ok: true, message: "ran" }));
+    const bridge = startBridge(execute, undefined, undefined, undefined, {
+      claim: () => {
+        throw new Error("ENOSPC: no space left on device, open '/Users/someone/.claude/x'");
+      },
+    });
+    await bridge.restart();
+    await vi.waitFor(() => expect(r.results).toHaveLength(2));
+    bridge.dispose();
+    expect(r.results.map((x) => x.body)).toEqual(Array(2).fill({ ok: false, message: "the command could not be checked on this Mac" }));
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("a user allowlist replaces the default one", async () => {

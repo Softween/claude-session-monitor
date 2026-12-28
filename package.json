@@ -591,6 +591,7 @@
             "type": "string"
           },
           "scope": "application",
+          "ignoreSync": true,
           "default": [],
           "markdownDescription": "Program (absolute path) and arguments that print the remote bridge token, for example a password manager's command line. Runs without a shell, only when this VS Code never stored a token (a new computer, or one you moved to); the token then goes into Secret Storage, bound to the origin of `#claudeSessionMonitor.remote.url#`. User settings only."
         },

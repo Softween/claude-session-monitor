@@ -151,7 +151,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     sweep: (queue, cut) => sweep.resume(queue, "autoResume", cut),
     swept: loader.kept.sweptReset,
   });
-  const automation = tabAutomation(kernel, { rows, observer, autoResumeWanted: autoResume.wanted });
+  const automation = tabAutomation(kernel, { rows, record, observer, autoResumeWanted: autoResume.wanted });
   const remote = remoteFeature(kernel, {
     rows, terminals, register, refresh, disposed, sweeping, rivalLabels, typeIntoFocused, autoResume,
     accounts: claude.accountSwitch.remoteAccounts,

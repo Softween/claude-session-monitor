@@ -5,6 +5,7 @@
  */
 import * as os from "os";
 import * as vscode from "vscode";
+import type { EditorRecord } from "../editorRecord";
 import { AutomationGate, CLAUDE_CODE_ID, readPulseStage, type Automation } from "../automationGate";
 import type { FeatureRegistry, Kernel } from "../kernel/features";
 import type { Commands } from "../kernel/router";
@@ -18,6 +19,7 @@ import { wakeFeature } from "./wake";
 
 export interface TabAutomationDeps {
   rows(): SessionView[]; // this Mac's sessions
+  record: EditorRecord;
   observer: Pick<ObserverMode, "actionAllowed">;
   autoResumeWanted(): boolean;
 }
@@ -63,7 +65,7 @@ export function tabAutomation(kernel: Kernel, deps: TabAutomationDeps) {
     titleOf: (sid) => deps.rows().find((v) => v.provider === "claude" && v.sessionId === sid)?.title,
     yieldTo: () => continuity.pending(),
   });
-  const continuity = continuityFeature(kernel, { probes, machineIdleMs: machine.idleMs, gate, othersBusy: wake.busy });
+  const continuity = continuityFeature(kernel, { probes, machineIdleMs: machine.idleMs, gate, record: deps.record, othersBusy: wake.busy });
 
   const commands: Commands = {
     "claudeSessionMonitor.wakeDeadTabsNow": async () => {

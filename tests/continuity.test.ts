@@ -10,6 +10,7 @@ import {
   gateOf,
   heartbeat,
   pickTab,
+  tabsFor,
   readText,
   restoreAfter,
   servable,
@@ -174,6 +175,14 @@ describe("tab to show", () => {
     const tabs = [tab("g0", "t0", "Fix the build", true), tab("g0", "t1", "Fix the build"), tab("g1", "t2", "Fix the build")];
     expect(pickTab(tabs, "Fix the build", 1)).toEqual({ kind: "reveal", ref: tabs[1], ambiguous: true });
     expect(pickTab(tabs, "Fix the build", 2)).toEqual({ kind: "reveal", ref: tabs[2], ambiguous: true });
+  });
+
+  it("goes to the tab recorded for the session, and to none that is known to hold another", () => {
+    const known = (id: string, label: string, sid?: string) => ({ ...tab("g0", id, label), sid });
+    const tabs = [known("t0", "Fix the build", "other"), known("t1", "Fix the build", "mine"), known("t2", "Fix the build")];
+    expect(tabsFor(tabs, "mine", "Fix the build").map((t) => t.tab)).toEqual(["t1"]);
+    expect(pickTab(tabsFor([known("t1", "Renamed since", "mine")], "mine", "Fix the build"), "Fix the build", 1)).toMatchObject({ kind: "reveal", ambiguous: false });
+    expect(tabsFor(tabs, "third", "Fix the build").map((t) => t.tab)).toEqual(["t2"]);
   });
 
   it("already the active tab of its group: active", () => {

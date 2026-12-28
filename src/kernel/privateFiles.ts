@@ -11,7 +11,7 @@ export function ensurePrivateDir(dir: string): void {
   }
 }
 
-export function writePrivateTextAtomic(file: string, text: string): void {
+export function writePrivateTextAtomic(file: string, text: string | Uint8Array): void {
   const dir = path.dirname(file);
   ensurePrivateDir(dir);
   const tmp = path.join(

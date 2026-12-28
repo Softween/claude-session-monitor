@@ -19,6 +19,7 @@ import { MONITOR_DIR } from "./core";
 import { REMOTE_COMMAND_TYPES } from "./remote";
 import type { FleetCommand } from "./remoteBridge";
 import type { DeviceCheck, PairedDevice } from "./remoteDevices";
+import { imageRefs } from "./remoteImages";
 import { SeenIds, nodeSeenFs } from "./seenIds";
 
 /** How far the signed time may be from this Mac's clock, either way. */
@@ -109,6 +110,11 @@ function argsOf(raw: unknown): Partial<FleetCommand> | undefined {
     args.enabled = enabled;
   }
   if (Object.hasOwn(raw, "answers")) args.answers = raw.answers;
+  if (Object.hasOwn(raw, "images")) {
+    const images = imageRefs(raw.images);
+    if (!images) return undefined;
+    args.images = images;
+  }
   return args;
 }
 

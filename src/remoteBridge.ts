@@ -18,6 +18,7 @@ import type { Commands } from "./kernel/router";
 import type { PeerSendResult } from "./peerSend";
 import type { SessionView } from "./providers/types";
 import {
+  BRIDGE_FEATURES,
   SYSCTL,
   MAX_COMMANDS_PER_POLL,
   allowedCommandTypes,
@@ -29,6 +30,7 @@ import {
   nextBackoff,
   pressureLabel,
   readCappedBody,
+  readCappedBytes,
   MachineSampler,
   shouldPush,
   snapshotHash,
@@ -38,6 +40,7 @@ import {
 import { cwdRoots } from "./remoteCwds";
 import { createDeviceGate, pairedDevices, type DeviceCheck, type PairedLookup } from "./remoteDevices";
 import { RemoteForwarder, TIMED_OUT, canStart, type ForwardDeps } from "./remoteForward";
+import { IMAGE_MAX_BYTES, attachImages, type ImageRef } from "./remoteImages";
 import { sanitizeRemoteLine } from "./remoteInput";
 import { checkSigned, nodeNonces } from "./remoteSigned";
 import type { SeenIds } from "./seenIds";
@@ -46,6 +49,7 @@ export const REMOTE_TOKEN_KEY = "csm.remote.token";
 const POLL_WAIT_SEC = 25;
 const POLL_TIMEOUT_MS = (POLL_WAIT_SEC + 10) * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
+const IMAGE_TIMEOUT_MS = 30_000;
 const MIN_POLL_CYCLE_MS = 20_000; // an early empty answer never turns the long-poll into a busy loop
 const PRESSURE_SAMPLE_MS = 30_000;
 const FLUSH_WAIT_MS = 5_000; // how long a finished newSession waits for the snapshot that lists it
@@ -60,6 +64,8 @@ export interface FleetCommand {
   enabled?: boolean | null;
   toolUseId?: string | null;
   answers?: unknown;
+  /** a send's pictures (remoteImages.ts), gone once their paths are in `text` */
+  images?: ImageRef[];
   createdAt?: number;
   /** the paired device that queued it (the relay's device token id); null or missing for none */
   deviceId?: string | null;
@@ -158,6 +164,8 @@ export interface RemoteBridgeDeps {
   devices?: DeviceCheck;
   /** the nonces of the signed commands taken so far (remoteSigned.ts); registerRemoteBridge uses ~/.claude/session-monitor/remote/nonces unless given */
   nonces?: Pick<SeenIds, "claim">;
+  /** where a send's pictures are saved (remoteImages.ts); ~/.claude/state/fleet-inbox unless given */
+  imagesDir?: string;
 }
 
 interface BridgeCfg { url: string; host: string; token: string }
@@ -378,7 +386,7 @@ export class RemoteBridge implements vscode.Disposable {
         const data = (await this.request(
           cfg,
           "GET",
-          `/fleet/commands?host=${encodeURIComponent(cfg.host)}&wait=${POLL_WAIT_SEC}`,
+          `/fleet/commands?host=${encodeURIComponent(cfg.host)}&wait=${POLL_WAIT_SEC}&features=${BRIDGE_FEATURES.join(",")}`,
           undefined,
           POLL_TIMEOUT_MS,
           signal,
@@ -406,7 +414,8 @@ export class RemoteBridge implements vscode.Disposable {
     if (!cmd || typeof cmd.id !== "string" || !cmd.id) return;
     // The kill switch, the allowlist, the 2 min expiry, the device check and the signature answer before any action runs;
     // a command that runs gets 60 s, then its result says "timed out" and the loop moves on.
-    const checked = await this.checked(cmd, cfg, signal);
+    const signed = await this.checked(cmd, cfg, signal);
+    const checked = typeof signed === "string" ? signed : await this.withImages(signed, cfg, signal);
     let out: CommandOutcome;
     if (typeof checked === "string") {
       out = { ok: false, message: checked };
@@ -456,6 +465,24 @@ export class RemoteBridge implements vscode.Disposable {
     return signed.ok ? signed.cmd : signed.refusal;
   }
 
+  /** A send with pictures as a plain send whose text ends with their paths (remoteImages.ts), or why it must not run; any other command as it is. */
+  private async withImages(cmd: FleetCommand, cfg: BridgeCfg, signal: AbortSignal): Promise<FleetCommand | string> {
+    const { images, ...rest } = cmd;
+    if (!images) return cmd;
+    if (cmd.type !== "send" || !cmd.text) return "only a message with text can carry pictures";
+    const r = await attachImages(cmd.text, images, (id) => this.fetchImage(cfg, id, signal), this.deps.imagesDir);
+    return r.ok ? { ...rest, text: r.text } : r.reason;
+  }
+
+  /** One uploaded picture (GET /fleet/uploads/<id>), at most 5 MB; undefined when the relay no longer has it. */
+  private fetchImage(cfg: BridgeCfg, id: string, signal: AbortSignal): Promise<Buffer | undefined> {
+    return this.exchange(cfg, "GET", `/fleet/uploads/${encodeURIComponent(id)}`, undefined, IMAGE_TIMEOUT_MS, signal, async (res) => {
+      if (res.status === 404) return undefined;
+      if (!res.ok) throw new HttpError(res.status, "");
+      return readCappedBytes(res, IMAGE_MAX_BYTES);
+    });
+  }
+
   /**
    * Why `cmd` must not run in this window, or null to run it: commands are off,
    * its type is not allowed or it is older than 2 min (remote.ts commandRefusal),
@@ -492,14 +519,31 @@ export class RemoteBridge implements vscode.Disposable {
    * One JSON request with a timeout; resolves the envelope's `data`, throws on HTTP
    * or envelope errors, on any redirect and on a body over 256 KB.
    */
-  private async request(
+  private request(cfg: BridgeCfg, method: "GET" | "POST", pathAndQuery: string, body: unknown, timeoutMs: number, outer?: AbortSignal): Promise<unknown> {
+    return this.exchange(cfg, method, pathAndQuery, body, timeoutMs, outer, async (res) => {
+      const text = await readCappedBody(res);
+      if (!res.ok) throw new HttpError(res.status, text);
+      let json: { success?: boolean; data?: unknown; error?: { message?: string } };
+      try {
+        json = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error("response is not JSON");
+      }
+      if (json.success === false) throw new Error(json.error?.message ?? "request failed");
+      return json.data;
+    });
+  }
+
+  /** One request with the bridge's token and a timeout, redirects refused; what `read` makes of the response. */
+  private async exchange<T>(
     cfg: BridgeCfg,
     method: "GET" | "POST",
     pathAndQuery: string,
     body: unknown,
     timeoutMs: number,
-    outer?: AbortSignal,
-  ): Promise<unknown> {
+    outer: AbortSignal | undefined,
+    read: (res: Response) => Promise<T>,
+  ): Promise<T> {
     const ac = new AbortController();
     const onAbort = () => ac.abort();
     outer?.addEventListener("abort", onAbort, { once: true });
@@ -516,22 +560,12 @@ export class RemoteBridge implements vscode.Disposable {
         signal: ac.signal,
         redirect: "error",
       });
-      let text: string;
       try {
-        text = await readCappedBody(res);
+        return await read(res);
       } catch (e) {
         ac.abort(); // drop the rest of an oversized body
         throw e;
       }
-      if (!res.ok) throw new HttpError(res.status, text);
-      let json: { success?: boolean; data?: unknown; error?: { message?: string } };
-      try {
-        json = text ? JSON.parse(text) : {};
-      } catch {
-        throw new Error("response is not JSON");
-      }
-      if (json.success === false) throw new Error(json.error?.message ?? "request failed");
-      return json.data;
     } finally {
       clearTimeout(timer);
       outer?.removeEventListener("abort", onAbort);

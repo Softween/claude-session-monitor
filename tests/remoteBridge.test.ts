@@ -1,4 +1,4 @@
-import { createPrivateKey, randomUUID, sign } from "crypto";
+import { createHash, createPrivateKey, randomUUID, sign } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -26,6 +26,7 @@ import { DEFAULT_ALLOWED_COMMANDS, REMOTE_COMMAND_TYPES } from "../src/remote";
 import { RemoteBridge, TYPED_REASON, deliverText, remoteAllowedCommands, remoteFlag, type CommandOutcome, type FleetCommand, type PathAttempt } from "../src/remoteBridge";
 import { DeviceGate, nodeDeviceFs, type DeviceCheck } from "../src/remoteDevices";
 import { RemoteForwarder } from "../src/remoteForward";
+import { PICTURE_CHANGED } from "../src/remoteImages";
 import { CONFIRM_KEY, NONCE_SEEN, NOT_VERIFIED, OTHER_HOST, TOO_OLD, UNSIGNED } from "../src/remoteSigned";
 
 afterEach(() => {
@@ -270,13 +271,15 @@ function response(body: unknown, contentLength?: string) {
 }
 
 /** A fake relay: the first poll hands out `commands`, later polls hang until the bridge stops; GET /fleet/tokens lists `tokens`. */
-function relay(commands: unknown[], contentLength?: string, tokens: unknown[] = []) {
+function relay(commands: unknown[], contentLength?: string, tokens: unknown[] = [], pictures: Record<string, Buffer> = {}) {
   const calls: FetchCall[] = [];
   const results: Array<{ id: string; body: CommandOutcome }> = [];
   let polls = 0;
   const fetchMock = vi.fn(async (url: string, init: FetchCall["init"]) => {
     calls.push({ url, init });
     if (init.method === "GET") {
+      const picture = pictures[/\/fleet\/uploads\/(.+)$/.exec(url)?.[1] ?? ""];
+      if (picture) return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => new Uint8Array(picture).buffer };
       if (url.endsWith("/fleet/tokens")) return response({ success: true, data: { tokens } });
       if (++polls === 1) return response({ success: true, data: { commands } }, contentLength);
       return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted"))));
@@ -296,7 +299,7 @@ const phoneKey = createPrivateKey({
   format: "der",
   type: "pkcs8",
 });
-const ARG_NAMES = ["sessionId", "text", "account", "cwd", "enabled", "toolUseId", "answers"];
+const ARG_NAMES = ["sessionId", "text", "account", "cwd", "enabled", "toolUseId", "answers", "images"];
 
 /**
  * `cmd` as the phone sends it through the relay: its type and arguments signed for host "mac" with a fresh nonce
@@ -323,6 +326,7 @@ function startBridge(
   execute: (cmd: FleetCommand, signal: AbortSignal) => Promise<CommandOutcome>,
   flags: Record<string, unknown> = { "remote.acceptCommands": true },
   devices: DeviceCheck = everyDevice,
+  imagesDir?: string,
 ): RemoteBridge {
   settings.set("remote.url", "https://relay.test");
   settings.set("remote.host", "mac");
@@ -331,7 +335,7 @@ function startBridge(
     extension: { packageJSON: { version: "0.0.0-test" } },
     secrets: { get: async () => JSON.stringify({ origin: "https://relay.test", token: "test-token" }) },
   };
-  return new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute, devices, nonces: memoryNonces() });
+  return new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute, devices, nonces: memoryNonces(), imagesDir });
 }
 
 describe("RemoteBridge command loop", () => {
@@ -403,6 +407,32 @@ describe("RemoteBridge command loop", () => {
     for (const type of ["send", "newSession", "switchAccount", "reboot"]) {
       expect(answer(type)).toEqual({ ok: false, message: `${type} is not allowed on this Mac` });
     }
+  });
+
+  it("fetches a send's pictures before it runs and hands on text with their paths; one that fails its hash stops the send", async () => {
+    const png = Buffer.from("89504e470d0a1a0a0000", "hex");
+    const id = "3f0b6c2e-8a41-4d7e-9c55-0f1e2d3c4b5a";
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csm-pictures-"));
+    const send = (sha256: string) => signed({ id: sha256.slice(0, 4), type: "send", sessionId: "s1", text: "bak", images: [{ id, sha256 }], createdAt: Date.now() });
+    const right = createHash("sha256").update(png).digest("hex");
+    const r = relay([send(right), send("0".repeat(64))], undefined, [], { [id]: png });
+    const executed: FleetCommand[] = [];
+    const bridge = startBridge(async (cmd) => {
+      executed.push(cmd);
+      return { ok: true, message: "ran" };
+    }, { "remote.acceptCommands": true, "remote.allowedCommands": ["send"] }, everyDevice, dir);
+    await bridge.restart();
+    await vi.waitFor(() => expect(r.results).toHaveLength(2));
+    bridge.dispose();
+    const saved = fs.readdirSync(dir);
+    fs.rmSync(dir, { recursive: true });
+
+    expect(r.results.map((x) => x.body)).toEqual([{ ok: true, message: "ran" }, { ok: false, message: PICTURE_CHANGED }]);
+    expect(executed).toHaveLength(1);
+    expect(executed[0].images).toBeUndefined();
+    expect(executed[0].text).toBe(`bak [Pictures from the phone, open with Read: ${path.join(dir, `${id}.png`)}]`);
+    expect(saved).toEqual([`${id}.png`]);
+    expect(r.calls[0].url).toContain("&features=send-images");
   });
 
   it("a user allowlist replaces the default one", async () => {

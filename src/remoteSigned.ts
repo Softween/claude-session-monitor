@@ -1,7 +1,8 @@
 /**
  * remoteSigned.ts - the paired device's signature on a remote command. The
  * phone app signs every command with an Ed25519 key that stays on the phone:
- * `signed` is one JSON text with `v: 1`, a nonce, the device id, the target
+ * `signed` is one JSON text with `v: 1` (`v: 2` for a send with pictures, which a
+ * bridge that would leave them out refuses), a nonce, the device id, the target
  * host, the command type, its arguments (named as FleetCommand names them) and
  * the time in ms; `sig` is the signature of that text's UTF-8 bytes, in base64.
  * The relay carries both unchanged. A command runs only when `signed` verifies
@@ -19,6 +20,7 @@ import { MONITOR_DIR } from "./core";
 import { REMOTE_COMMAND_TYPES } from "./remote";
 import type { FleetCommand } from "./remoteBridge";
 import type { DeviceCheck, PairedDevice } from "./remoteDevices";
+import { imageRefs } from "./remoteImages";
 import { SeenIds, nodeSeenFs } from "./seenIds";
 
 /** How far the signed time may be from this Mac's clock, either way. */
@@ -109,10 +111,15 @@ function argsOf(raw: unknown): Partial<FleetCommand> | undefined {
     args.enabled = enabled;
   }
   if (Object.hasOwn(raw, "answers")) args.answers = raw.answers;
+  if (Object.hasOwn(raw, "images")) {
+    const images = imageRefs(raw.images);
+    if (!images) return undefined;
+    args.images = images;
+  }
   return args;
 }
 
-/** The signed text, verified already, checked in the protocol's order: version 1, the relay's device, this host, the time window. */
+/** The signed text, verified already, checked in the protocol's order: the version, the relay's device, this host, the time window. */
 function readSigned(signed: string, deviceId: string, deps: Pick<SignedDeps, "host" | "now">): Signed {
   let v: unknown;
   try {
@@ -120,11 +127,12 @@ function readSigned(signed: string, deviceId: string, deps: Pick<SignedDeps, "ho
   } catch {
     return refuse(NOT_READABLE);
   }
-  if (!isRecord(v) || v.v !== 1) return refuse(NOT_READABLE);
+  if (!isRecord(v) || (v.v !== 1 && v.v !== 2)) return refuse(NOT_READABLE);
   const { nonce, deviceId: signedBy, host, type, ts } = v;
   const args = argsOf(v.args);
   if (typeof nonce !== "string" || !nonce || typeof signedBy !== "string" || typeof host !== "string" || typeof type !== "string") return refuse(NOT_READABLE);
   if (typeof ts !== "number" || !Number.isFinite(ts) || !args) return refuse(NOT_READABLE);
+  if ((v.v === 2) !== (args.images !== undefined)) return refuse(NOT_READABLE);
   if (signedBy !== deviceId) return refuse(OTHER_DEVICE);
   if (host !== deps.host) return refuse(OTHER_HOST);
   const age = deps.now() - ts;

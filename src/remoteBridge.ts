@@ -10,6 +10,7 @@
  */
 import { execFile } from "child_process";
 import * as os from "os";
+import * as path from "path";
 import * as vscode from "vscode";
 import { liveMarkers } from "./answers";
 import { GitInfo } from "./gitInfo";
@@ -18,26 +19,31 @@ import type { Commands } from "./kernel/router";
 import type { PeerSendResult } from "./peerSend";
 import type { SessionView } from "./providers/types";
 import {
+  BRIDGE_FEATURES,
   SYSCTL,
   MAX_COMMANDS_PER_POLL,
   allowedCommandTypes,
   buildSnapshot,
   checkRemoteUrl,
+  runTool,
   commandRefusal,
   originMatches,
   parseStoredToken,
   nextBackoff,
   pressureLabel,
   readCappedBody,
+  readCappedBytes,
   MachineSampler,
   shouldPush,
   snapshotHash,
   type FleetAutoResume,
   type SnapshotAccountInput,
+  type StoredRemoteToken,
 } from "./remote";
 import { cwdRoots } from "./remoteCwds";
 import { createDeviceGate, pairedDevices, type DeviceCheck, type PairedLookup } from "./remoteDevices";
 import { RemoteForwarder, TIMED_OUT, canStart, type ForwardDeps } from "./remoteForward";
+import { IMAGE_MAX_BYTES, attachImages, type ImageRef } from "./remoteImages";
 import { sanitizeRemoteLine } from "./remoteInput";
 import { checkSigned, nodeNonces } from "./remoteSigned";
 import type { SeenIds } from "./seenIds";
@@ -46,6 +52,11 @@ export const REMOTE_TOKEN_KEY = "csm.remote.token";
 const POLL_WAIT_SEC = 25;
 const POLL_TIMEOUT_MS = (POLL_WAIT_SEC + 10) * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
+const IMAGE_TIMEOUT_MS = 30_000;
+const TOKEN_COMMAND_TIMEOUT_MS = 15_000;
+const NOT_CHECKED = "the command could not be checked on this Mac";
+/** What a cleared token leaves in the store: not deleted and not empty (VS Code may read that as never set), so remote.tokenCommand does not fill it again. */
+const CLEARED = JSON.stringify({ cleared: true });
 const MIN_POLL_CYCLE_MS = 20_000; // an early empty answer never turns the long-poll into a busy loop
 const PRESSURE_SAMPLE_MS = 30_000;
 const FLUSH_WAIT_MS = 5_000; // how long a finished newSession waits for the snapshot that lists it
@@ -60,6 +71,8 @@ export interface FleetCommand {
   enabled?: boolean | null;
   toolUseId?: string | null;
   answers?: unknown;
+  /** a send's pictures (remoteImages.ts), gone once their paths are in `text` */
+  images?: ImageRef[];
   createdAt?: number;
   /** the paired device that queued it (the relay's device token id); null or missing for none */
   deviceId?: string | null;
@@ -158,6 +171,8 @@ export interface RemoteBridgeDeps {
   devices?: DeviceCheck;
   /** the nonces of the signed commands taken so far (remoteSigned.ts); registerRemoteBridge uses ~/.claude/session-monitor/remote/nonces unless given */
   nonces?: Pick<SeenIds, "claim">;
+  /** where a send's pictures are saved (remoteImages.ts); ~/.claude/state/fleet-inbox unless given */
+  imagesDir?: string;
 }
 
 interface BridgeCfg { url: string; host: string; token: string }
@@ -231,10 +246,12 @@ export class RemoteBridge implements vscode.Disposable {
     this.halt();
     const rawUrl = remoteSetting("remote.url");
     const host = machineHost(this.deps.pinnedHost?.(), vscode.env.remoteName, remoteSetting("remote.host"), os.hostname());
-    const stored = parseStoredToken(await this.ctx.secrets.get(REMOTE_TOKEN_KEY));
-    if (seq !== this.restartSeq) return; // a newer restart won
-    if (!rawUrl || !stored) return;
+    if (!rawUrl) return;
     const checked = checkRemoteUrl(rawUrl);
+    const raw = await this.ctx.secrets.get(REMOTE_TOKEN_KEY);
+    const stored = raw === undefined && "url" in checked ? await this.commandToken(checked.url, checked.origin, seq) : parseStoredToken(raw);
+    if (seq !== this.restartSeq) return; // a newer restart won
+    if (!stored) return;
     if ("error" in checked) {
       this.fail(checked.error);
       return;
@@ -257,6 +274,31 @@ export class RemoteBridge implements vscode.Disposable {
     this.deps.log(`remote: bridge on (${url}, host ${host})`);
     void this.deps.devices.migrate(this.pairedLookup(this.cfg, this.stop.signal));
     void this.pollLoop(this.cfg, this.stop.signal);
+  }
+
+  /**
+   * This VS Code's Secret Storage never had a token: the one the user's `remote.tokenCommand` prints, stored for the
+   * url's origin. The store belongs to the computer in front of the user and serves its Remote-SSH windows too, so
+   * someone who moves to another computer has the bridge back in every window. A token that was cleared stays cleared.
+   */
+  private async commandToken(url: string, origin: string, seq: number): Promise<StoredRemoteToken | null> {
+    const [command, ...args] = remoteTokenCommand();
+    if (!command) return null;
+    const token = ((await runTool(command, args, TOKEN_COMMAND_TIMEOUT_MS)) ?? "").trim();
+    // Stored only once the relay took it; without an answer (offline) this start uses it and the next one asks again.
+    const taken = /^\S{32,}$/.test(token) && (await this.request({ url, host: "", token }, "GET", "/fleet/tokens", undefined, REQUEST_TIMEOUT_MS).then(() => true, () => false));
+    // All this may take seconds: a token entered or cleared meanwhile, in any window, or a changed url wins.
+    const since = await this.ctx.secrets.get(REMOTE_TOKEN_KEY);
+    if (seq !== this.restartSeq || since !== undefined) return parseStoredToken(since);
+    if (!/^\S{32,}$/.test(token)) {
+      this.fail("remote.tokenCommand printed no token; bridge stays off");
+      return null;
+    }
+    if (taken) {
+      await this.ctx.secrets.store(REMOTE_TOKEN_KEY, JSON.stringify({ origin, token }));
+      this.deps.log("remote: bridge token stored from remote.tokenCommand");
+    }
+    return { origin, token };
   }
 
   /** Called from the extension's poll cycle once the rows are resolved. */
@@ -378,7 +420,7 @@ export class RemoteBridge implements vscode.Disposable {
         const data = (await this.request(
           cfg,
           "GET",
-          `/fleet/commands?host=${encodeURIComponent(cfg.host)}&wait=${POLL_WAIT_SEC}`,
+          `/fleet/commands?host=${encodeURIComponent(cfg.host)}&wait=${POLL_WAIT_SEC}&features=${BRIDGE_FEATURES.join(",")}`,
           undefined,
           POLL_TIMEOUT_MS,
           signal,
@@ -406,7 +448,14 @@ export class RemoteBridge implements vscode.Disposable {
     if (!cmd || typeof cmd.id !== "string" || !cmd.id) return;
     // The kill switch, the allowlist, the 2 min expiry, the device check and the signature answer before any action runs;
     // a command that runs gets 60 s, then its result says "timed out" and the loop moves on.
-    const checked = await this.checked(cmd, cfg, signal);
+    let checked: FleetCommand | string;
+    try {
+      checked = await this.checked(cmd, cfg, signal);
+      if (typeof checked !== "string") checked = await this.withImages(checked, cfg, signal);
+    } catch (e) {
+      this.fail(`command ${cmd.id.slice(0, 8)} not checked: ${String(e)}`); // e.g. a full disk: the nonce cannot be recorded
+      checked = NOT_CHECKED; // the error text holds a path
+    }
     let out: CommandOutcome;
     if (typeof checked === "string") {
       out = { ok: false, message: checked };
@@ -456,6 +505,26 @@ export class RemoteBridge implements vscode.Disposable {
     return signed.ok ? signed.cmd : signed.refusal;
   }
 
+  /** A send with pictures as a plain send whose text ends with their paths (remoteImages.ts), or why it must not run; any other command as it is. */
+  private async withImages(cmd: FleetCommand, cfg: BridgeCfg, signal: AbortSignal): Promise<FleetCommand | string> {
+    const { images, ...rest } = cmd;
+    if (!images) return cmd;
+    if (cmd.type !== "send" || !cmd.text) return "only a message with text can carry pictures";
+    const r = await attachImages(cmd.text, images, (id) => this.fetchImage(cfg, id, signal), this.deps.imagesDir);
+    if (!r.ok) return r.reason;
+    // The downloads take up to 30 s: commands may be off, or the device denied, by now.
+    return (await this.refusal(rest, cfg, signal, false)) ?? { ...rest, text: r.text };
+  }
+
+  /** One uploaded picture (GET /fleet/uploads/<id>), at most 5 MB; undefined when the relay no longer has it. */
+  private fetchImage(cfg: BridgeCfg, id: string, signal: AbortSignal): Promise<Buffer | undefined> {
+    return this.exchange(cfg, "GET", `/fleet/uploads/${encodeURIComponent(id)}`, undefined, IMAGE_TIMEOUT_MS, signal, async (res) => {
+      if (res.status === 404) return undefined;
+      if (!res.ok) throw new HttpError(res.status, "");
+      return readCappedBytes(res, IMAGE_MAX_BYTES);
+    });
+  }
+
   /**
    * Why `cmd` must not run in this window, or null to run it: commands are off,
    * its type is not allowed or it is older than 2 min (remote.ts commandRefusal),
@@ -492,14 +561,31 @@ export class RemoteBridge implements vscode.Disposable {
    * One JSON request with a timeout; resolves the envelope's `data`, throws on HTTP
    * or envelope errors, on any redirect and on a body over 256 KB.
    */
-  private async request(
+  private request(cfg: BridgeCfg, method: "GET" | "POST", pathAndQuery: string, body: unknown, timeoutMs: number, outer?: AbortSignal): Promise<unknown> {
+    return this.exchange(cfg, method, pathAndQuery, body, timeoutMs, outer, async (res) => {
+      const text = await readCappedBody(res);
+      if (!res.ok) throw new HttpError(res.status, text);
+      let json: { success?: boolean; data?: unknown; error?: { message?: string } };
+      try {
+        json = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error("response is not JSON");
+      }
+      if (json.success === false) throw new Error(json.error?.message ?? "request failed");
+      return json.data;
+    });
+  }
+
+  /** One request with the bridge's token and a timeout, redirects refused; what `read` makes of the response. */
+  private async exchange<T>(
     cfg: BridgeCfg,
     method: "GET" | "POST",
     pathAndQuery: string,
     body: unknown,
     timeoutMs: number,
-    outer?: AbortSignal,
-  ): Promise<unknown> {
+    outer: AbortSignal | undefined,
+    read: (res: Response) => Promise<T>,
+  ): Promise<T> {
     const ac = new AbortController();
     const onAbort = () => ac.abort();
     outer?.addEventListener("abort", onAbort, { once: true });
@@ -516,22 +602,12 @@ export class RemoteBridge implements vscode.Disposable {
         signal: ac.signal,
         redirect: "error",
       });
-      let text: string;
       try {
-        text = await readCappedBody(res);
+        return await read(res);
       } catch (e) {
         ac.abort(); // drop the rest of an oversized body
         throw e;
       }
-      if (!res.ok) throw new HttpError(res.status, text);
-      let json: { success?: boolean; data?: unknown; error?: { message?: string } };
-      try {
-        json = text ? JSON.parse(text) : {};
-      } catch {
-        throw new Error("response is not JSON");
-      }
-      if (json.success === false) throw new Error(json.error?.message ?? "request failed");
-      return json.data;
     } finally {
       clearTimeout(timer);
       outer?.removeEventListener("abort", onAbort);
@@ -555,6 +631,12 @@ export function remoteCwdRoots(): string[] {
 export function remoteSetting(key: "remote.url" | "remote.host"): string {
   const v = vscode.workspace.getConfiguration("claudeSessionMonitor").inspect<string>(key)?.globalValue;
   return typeof v === "string" ? v.trim() : "";
+}
+
+/** `remote.tokenCommand` as program (absolute path) and arguments, user (global) value only like remote.url; [] when unset or anything else. */
+export function remoteTokenCommand(): string[] {
+  const v = vscode.workspace.getConfiguration("claudeSessionMonitor").inspect<unknown>("remote.tokenCommand")?.globalValue;
+  return Array.isArray(v) && v.every((a) => typeof a === "string") && path.isAbsolute(v[0] ?? "") ? v : [];
 }
 
 /** A boolean remote setting, user (global) value only like remote.url; unset means off. */
@@ -593,7 +675,7 @@ export function registerRemoteBridge(ctx: vscode.ExtensionContext, deps: RemoteB
         await ctx.secrets.store(REMOTE_TOKEN_KEY, JSON.stringify({ origin: checked.origin, token: v.trim() }));
         vscode.window.showInformationMessage(`Agent Sessions: remote bridge token saved for ${checked.origin}.`);
       } else {
-        await ctx.secrets.delete(REMOTE_TOKEN_KEY);
+        await ctx.secrets.store(REMOTE_TOKEN_KEY, CLEARED);
         vscode.window.showInformationMessage("Agent Sessions: remote bridge token cleared.");
       }
     },

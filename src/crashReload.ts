@@ -3,8 +3,8 @@
  * Code tabs dies (claudeSessionMonitor.crashReload, on by default).
  *
  * VS Code gives every Claude Code tab the same webview origin, so the Claude
- * Code tabs of all its windows, remote ones included, run in one renderer
- * process, and each keeps its page while hidden. With enough tabs that process
+ * Code tabs of a window, and often of several windows, remote ones included,
+ * run in one renderer process, and each keeps its page while hidden. With enough tabs that process
  * fills the 256 MB V8 reserves for compiled code and aborts (v8-oom
  * CALL_AND_RETRY_LAST, v8-oom-code-cage-free-size 0B, over 1 GB of the 4 GB
  * heap cage still free: three crash reports 2026-12-23, 51-93 pages in one
@@ -14,13 +14,20 @@
  * keep running in the extension host; a window reload recreates the tabs, and
  * Claude Code continues an interrupted step (claudeCode.continueAfterReload).
  *
- * So the monitor polls VS Code's Crashpad folders. A new report of a renderer
- * of this VS Code build (not a DumpWithoutCrashing report, not a child process
+ * So the monitor polls VS Code's Crashpad folders and macOS's own crash reports:
+ * once VS Code's crash handler process is gone, no dump is written any more
+ * (2026-12-28, tabs grey until a reload by hand). A new report of a renderer
+ * of this VS Code (not a DumpWithoutCrashing report, not a child process
  * such as postgres) while this window has a Claude Code tab gives a 20 s
  * notification with a "Not now" button (asks again 10 minutes later), then the
  * reload, once no tab automation runs (at most a minute's wait). Within 10
  * minutes of an automatic reload by any window it asks instead, so a tab that
  * crashes as it loads cannot make the window reload in a loop.
+ *
+ * shortcut: a window whose tabs run in another, healthy process reloads too. The
+ * report names the window that started the process (--vscode-window-config), but
+ * nothing tells an extension that id of its own window (measured 2026-12-27);
+ * filter by it once VS Code exposes it.
  *
  * The renderer runs on the computer that shows the window. In a remote window
  * this extension runs on the other one, so there it reads the reports through
@@ -34,6 +41,7 @@ export const POLL_MS = 10_000;
 export const COUNTDOWN_MS = 20_000; // from the notification to the reload
 export const SNOOZE_MS = 10 * 60_000; // "Not now"
 export const LOOP_GUARD_MS = 10 * 60_000; // after an automatic reload, the next crash asks first
+export const SAME_CRASH_MS = 60_000; // the dump and the macOS report of one crash come seconds apart
 export const BUSY_WAIT_MS = 60_000; // longest wait for a tab automation to finish
 export const BUSY_STEP_MS = 5_000;
 export const NOT_NOW = "Not now";
@@ -44,6 +52,7 @@ export const LAST_RELOAD_KEY = "crashReload.lastAutoReload"; // globalState: sha
 const MDMP = 0x504d444d; // "MDMP", little-endian
 const STREAM_EXCEPTION = 6;
 const STREAM_CRASHPAD_INFO = 0x43500001;
+const SYSTEM_REPORT = /^[^.].* Helper \(Renderer\)-.*\.ips$/;
 const EXC_SIMULATED = 0x43507378; // crashpad kMachExceptionSimulated: DumpWithoutCrashing, the process lives on
 const decoder = new TextDecoder();
 
@@ -107,15 +116,32 @@ export function isRendererCrash(d: DumpInfo | undefined, version: string): boole
   return d !== undefined && d.ptype === "renderer" && d.version === version && !d.simulated;
 }
 
+/** The parent of the process a macOS crash report (a JSON header line, then the JSON report) is about; undefined when it is cut short. */
+export function reportParent(buf: Uint8Array): number | undefined {
+  const report = decoder.decode(buf);
+  try {
+    const { parentPid } = JSON.parse(report.slice(report.indexOf("\n") + 1)) as { parentPid?: unknown };
+    return typeof parentPid === "number" ? parentPid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The Crashpad folders of this VS Code, next to its User folder (globalStorage is User/globalStorage/<extension>). */
 export function crashpadDirs(globalStorage: string): string[] {
   const root = path.resolve(globalStorage, "..", "..", "..", "Crashpad");
   return [path.join(root, "completed"), path.join(root, "pending")];
 }
 
+/** The folder of macOS's crash reports in the home folder that holds this VS Code's user data. */
+export function systemReportDir(userData: string): string {
+  return path.resolve(userData, "..", "..", "Logs", "DiagnosticReports");
+}
+
 /** Where the crash reports are read: on this computer, or through VS Code on the one that shows a remote window. */
 export interface ReportDisk {
-  dirs(): Promise<readonly string[]>; // the Crashpad folders; [] when there are none to read
+  dirs(): Promise<readonly string[]>; // the folders with crash reports; [] when there are none to read
+  mainPids(): Promise<readonly number[]>; // the main process of this VS Code (its code.lock)
   list(dir: string): Promise<string[]>; // [] when the folder is missing
   read(file: string): Promise<Uint8Array>;
 }
@@ -143,6 +169,11 @@ export async function shownFolders(fs: Pick<LocalFs, "readDirectory">, appName: 
   return found;
 }
 
+/** The process id in a code.lock; NaN, which matches none, without one. */
+function lockPid(buf: Uint8Array): number {
+  return Number.parseInt(decoder.decode(buf), 10);
+}
+
 /**
  * The disk of the computer that shows a remote window. A folder is listed
  * again only once it changed: it holds thousands of reports, and the poll
@@ -151,8 +182,10 @@ export async function shownFolders(fs: Pick<LocalFs, "readDirectory">, appName: 
 export function shownOnDisk(fs: LocalFs, appName: string): ReportDisk {
   const listed = new Map<string, { mtime: number; names: string[] }>();
   const names = async (dir: string): Promise<string[]> => (await fs.readDirectory(dir)).map(([name]) => name);
+  const roots = (): Promise<string[]> => shownFolders(fs, appName, "Crashpad");
   return {
-    dirs: async () => (await shownFolders(fs, appName, "Crashpad")).flatMap((root) => [`${root}/completed`, `${root}/pending`]),
+    dirs: async () => (await roots()).flatMap((root) => [`${root}/completed`, `${root}/pending`, systemReportDir(path.dirname(root))]),
+    mainPids: async () => Promise.all((await roots()).map(async (root) => lockPid(await fs.readFile(`${path.dirname(root)}/code.lock`).then((b) => b, () => new Uint8Array())))),
     async list(dir) {
       try {
         const { mtime } = await fs.stat(dir);
@@ -192,6 +225,7 @@ export interface CrashReloaderDeps extends CrashReloadDeps, ReportDisk {
 export class CrashReloader {
   private readonly seen = new Set<string>();
   private dirs: readonly string[] = [];
+  private lastCrash = -Infinity; // epoch ms
   private pending: string | undefined; // the crash report a reload is owed for
   private snoozedUntil = 0;
   private running = false;
@@ -235,10 +269,15 @@ export class CrashReloader {
     for (const dir of this.dirs) {
       for (const name of await this.deps.list(dir)) {
         const file = path.join(dir, name);
-        if (this.seen.has(file) || !name.endsWith(".dmp")) continue;
+        const system = SYSTEM_REPORT.test(name);
+        if (this.seen.has(file) || !(system || name.endsWith(".dmp"))) continue;
         this.seen.add(file);
-        const info = readDump(await this.deps.read(file).catch(() => new Uint8Array()));
-        if (!isRendererCrash(info, this.deps.version)) continue;
+        const report = await this.deps.read(file).catch(() => new Uint8Array());
+        const info = system ? undefined : readDump(report);
+        const parent = system ? reportParent(report) : undefined;
+        const ours = system ? parent !== undefined && (await this.deps.mainPids()).includes(parent) : isRendererCrash(info, this.deps.version);
+        if (!ours || this.deps.now() - this.lastCrash < SAME_CRASH_MS) continue;
+        this.lastCrash = this.deps.now();
         this.deps.log(`crash reload: renderer crash report ${name}${info?.oom ? ` (V8 out of memory at ${info.oom})` : ""}`);
         found = name;
       }
@@ -294,8 +333,10 @@ function reportDisk(ctx: vscode.ExtensionContext): ReportDisk {
     const { fs: disk } = vscode.workspace;
     return shownOnDisk({ stat: (p) => disk.stat(at(p)), readDirectory: (p) => disk.readDirectory(at(p)), readFile: (p) => disk.readFile(at(p)) }, vscode.env.appName);
   }
+  const userData = path.resolve(ctx.globalStorageUri.fsPath, "..", "..", "..");
   return {
-    dirs: async () => crashpadDirs(ctx.globalStorageUri.fsPath),
+    dirs: async () => [...crashpadDirs(ctx.globalStorageUri.fsPath), systemReportDir(userData)],
+    mainPids: async () => [lockPid(await fs.readFile(path.join(userData, "code.lock")).catch(() => new Uint8Array()))],
     list: (dir) => fs.readdir(dir).catch((): string[] => []),
     read: (file) => fs.readFile(file),
   };

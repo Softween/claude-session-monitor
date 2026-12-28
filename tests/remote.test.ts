@@ -325,7 +325,7 @@ describe("snapshotHash", () => {
     const a = buildSnapshot({ ...base, now: 1 });
     const b = buildSnapshot({ ...base, now: 999_999 });
     expect(snapshotHash(a)).toBe(snapshotHash(b));
-    const reordered = JSON.parse(JSON.stringify({ machine: a.machine, accounts: a.accounts, sessions: a.sessions, host: a.host, v: 1, sentAt: 7 }));
+    const reordered = JSON.parse(JSON.stringify({ features: a.features, machine: a.machine, accounts: a.accounts, sessions: a.sessions, host: a.host, v: 1, sentAt: 7 }));
     expect(snapshotHash(reordered)).toBe(snapshotHash(a));
   });
   it("stays stable under small machine jitter and changes on a real change", () => {

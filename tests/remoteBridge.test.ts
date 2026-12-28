@@ -1,4 +1,4 @@
-import { createPrivateKey, randomUUID, sign } from "crypto";
+import { createHash, createPrivateKey, randomUUID, sign } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -26,6 +26,7 @@ import { DEFAULT_ALLOWED_COMMANDS, REMOTE_COMMAND_TYPES } from "../src/remote";
 import { RemoteBridge, TYPED_REASON, deliverText, remoteAllowedCommands, remoteFlag, type CommandOutcome, type FleetCommand, type PathAttempt } from "../src/remoteBridge";
 import { DeviceGate, nodeDeviceFs, type DeviceCheck } from "../src/remoteDevices";
 import { RemoteForwarder } from "../src/remoteForward";
+import { PICTURE_CHANGED } from "../src/remoteImages";
 import { CONFIRM_KEY, NONCE_SEEN, NOT_VERIFIED, OTHER_HOST, TOO_OLD, UNSIGNED } from "../src/remoteSigned";
 
 afterEach(() => {
@@ -270,13 +271,15 @@ function response(body: unknown, contentLength?: string) {
 }
 
 /** A fake relay: the first poll hands out `commands`, later polls hang until the bridge stops; GET /fleet/tokens lists `tokens`. */
-function relay(commands: unknown[], contentLength?: string, tokens: unknown[] = []) {
+function relay(commands: unknown[], contentLength?: string, tokens: unknown[] = [], pictures: Record<string, Buffer> = {}) {
   const calls: FetchCall[] = [];
   const results: Array<{ id: string; body: CommandOutcome }> = [];
   let polls = 0;
   const fetchMock = vi.fn(async (url: string, init: FetchCall["init"]) => {
     calls.push({ url, init });
     if (init.method === "GET") {
+      const picture = pictures[/\/fleet\/uploads\/(.+)$/.exec(url)?.[1] ?? ""];
+      if (picture) return { ok: true, status: 200, headers: { get: () => null }, body: new Blob([new Uint8Array(picture)]).stream() };
       if (url.endsWith("/fleet/tokens")) return response({ success: true, data: { tokens } });
       if (++polls === 1) return response({ success: true, data: { commands } }, contentLength);
       return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted"))));
@@ -296,7 +299,7 @@ const phoneKey = createPrivateKey({
   format: "der",
   type: "pkcs8",
 });
-const ARG_NAMES = ["sessionId", "text", "account", "cwd", "enabled", "toolUseId", "answers"];
+const ARG_NAMES = ["sessionId", "text", "account", "cwd", "enabled", "toolUseId", "answers", "images"];
 
 /**
  * `cmd` as the phone sends it through the relay: its type and arguments signed for host "mac" with a fresh nonce
@@ -305,7 +308,7 @@ const ARG_NAMES = ["sessionId", "text", "account", "cwd", "enabled", "toolUseId"
 function signed<T extends { type: string; deviceId?: string | null }>(cmd: T, over: Record<string, unknown> = {}): T & { signed: string; sig: string } {
   const withDevice: T = "deviceId" in cmd ? cmd : { ...cmd, deviceId: "phone" };
   const args = Object.fromEntries(Object.entries(cmd).filter(([name]) => ARG_NAMES.includes(name)));
-  const text = JSON.stringify({ v: 1, nonce: randomUUID(), deviceId: withDevice.deviceId, host: "mac", type: cmd.type, args, ts: Date.now(), ...over });
+  const text = JSON.stringify({ v: 1, nonce: randomUUID(), deviceId: withDevice.deviceId, host: "mac", type: cmd.type, args, ts: Date.now(), ...("images" in args ? { v: 2 } : {}), ...over });
   return { ...withDevice, signed: text, sig: sign(null, Buffer.from(text, "utf8"), phoneKey).toString("base64") };
 }
 
@@ -323,6 +326,8 @@ function startBridge(
   execute: (cmd: FleetCommand, signal: AbortSignal) => Promise<CommandOutcome>,
   flags: Record<string, unknown> = { "remote.acceptCommands": true },
   devices: DeviceCheck = everyDevice,
+  imagesDir?: string,
+  nonces: { claim(id: string): boolean } = memoryNonces(),
 ): RemoteBridge {
   settings.set("remote.url", "https://relay.test");
   settings.set("remote.host", "mac");
@@ -331,8 +336,73 @@ function startBridge(
     extension: { packageJSON: { version: "0.0.0-test" } },
     secrets: { get: async () => JSON.stringify({ origin: "https://relay.test", token: "test-token" }) },
   };
-  return new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute, devices, nonces: memoryNonces() });
+  return new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute, devices, nonces, imagesDir });
 }
+
+describe("remote.tokenCommand", () => {
+  const TOKEN = "t".repeat(43);
+  /** A bridge on the fake relay whose Secret Storage holds `stored`; the bearer of its first request, or undefined when it stays off. */
+  async function bearer(stored: string | undefined, command: unknown) {
+    settings.set("remote.url", "https://relay.test");
+    settings.set("remote.tokenCommand", command);
+    const r = relay([]);
+    const store = vi.fn(async () => undefined);
+    const ctx = { extension: { packageJSON: {} }, secrets: { get: async () => stored, store } };
+    const bridge = new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute: async () => ({ ok: true, message: "" }), devices: everyDevice, nonces: memoryNonces(), register: () => undefined });
+    await bridge.restart();
+    const { running } = bridge;
+    bridge.dispose();
+    const headers = (r.calls[0]?.init as unknown as { headers?: Record<string, string> } | undefined)?.headers;
+    return { running, auth: headers?.Authorization, store };
+  }
+
+  it("fills a store that never had a token, bound to the url's origin", async () => {
+    const b = await bearer(undefined, ["/bin/echo", TOKEN]);
+    expect([b.running, b.auth]).toEqual([true, `Bearer ${TOKEN}`]);
+    expect(b.store).toHaveBeenCalledWith("csm.remote.token", JSON.stringify({ origin: "https://relay.test", token: TOKEN }));
+  });
+
+  it("stores nothing when the token was cleared or replaced, or the bridge stopped, while the command ran", async () => {
+    settings.set("remote.url", "https://relay.test");
+    settings.set("remote.tokenCommand", ["/bin/sh", "-c", `sleep 0.2; echo ${TOKEN}`]);
+    const other = JSON.stringify({ origin: "https://relay.test", token: "other" });
+    for (const [meanwhile, stop, running] of [['{"cleared":true}', false, false], [other, false, true], [undefined, true, false]] as const) {
+      relay([]);
+      let stored: string | undefined;
+      const store = vi.fn(async () => undefined);
+      const ctx = { extension: { packageJSON: {} }, secrets: { get: async () => stored, store } };
+      const bridge = new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute: async () => ({ ok: true, message: "" }), devices: everyDevice, nonces: memoryNonces(), register: () => undefined });
+      const started = bridge.restart();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      stored = meanwhile;
+      if (stop) bridge.dispose();
+      await started;
+      expect([bridge.running, store.mock.calls]).toEqual([running, []]);
+      bridge.dispose();
+    }
+  });
+
+  it("uses a token the relay did not confirm, but does not store it", async () => {
+    settings.set("remote.url", "https://relay.test");
+    settings.set("remote.tokenCommand", ["/bin/echo", TOKEN]);
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
+    const store = vi.fn(async () => undefined);
+    const ctx = { extension: { packageJSON: {} }, secrets: { get: async () => undefined, store } };
+    const bridge = new RemoteBridge(ctx as never, { log: () => undefined, accounts: () => ({ accounts: [], bestId: null }), execute: async () => ({ ok: true, message: "" }), devices: everyDevice, nonces: memoryNonces(), register: () => undefined });
+    await bridge.restart();
+    expect([bridge.running, store.mock.calls]).toEqual([true, []]);
+    bridge.dispose();
+  });
+
+  it("never runs over a stored or cleared token, and a command that prints none keeps the bridge off", async () => {
+    const own = await bearer(JSON.stringify({ origin: "https://relay.test", token: "own" }), ["/bin/echo", TOKEN]);
+    expect([own.auth, own.store.mock.calls]).toEqual(["Bearer own", []]);
+    for (const [stored, command] of [['{"cleared":true}', ["/bin/echo", TOKEN]], [undefined, ["/bin/echo", "locked"]], [undefined, ["/usr/bin/false"]], [undefined, ["echo", TOKEN]], [undefined, `/bin/echo ${TOKEN}`], [undefined, undefined]] as const) {
+      const b = await bearer(stored, command);
+      expect([b.running, b.store.mock.calls]).toEqual([false, []]);
+    }
+  });
+});
 
 describe("RemoteBridge command loop", () => {
   it("runs at most 20 commands per poll, expires old or undated ones unrun, and refuses redirects", async () => {
@@ -403,6 +473,47 @@ describe("RemoteBridge command loop", () => {
     for (const type of ["send", "newSession", "switchAccount", "reboot"]) {
       expect(answer(type)).toEqual({ ok: false, message: `${type} is not allowed on this Mac` });
     }
+  });
+
+  it("fetches a send's pictures before it runs and hands on text with their paths; one that fails its hash stops the send", async () => {
+    const png = Buffer.from("89504e470d0a1a0a0000", "hex");
+    const id = "3f0b6c2e-8a41-4d7e-9c55-0f1e2d3c4b5a";
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csm-pictures-"));
+    const send = (sha256: string) => signed({ id: sha256.slice(0, 4), type: "send", sessionId: "s1", text: "bak", images: [{ id, sha256 }], createdAt: Date.now() });
+    const right = createHash("sha256").update(png).digest("hex");
+    const r = relay([send(right), send("0".repeat(64))], undefined, [], { [id]: png });
+    const executed: FleetCommand[] = [];
+    const bridge = startBridge(async (cmd) => {
+      executed.push(cmd);
+      return { ok: true, message: "ran" };
+    }, { "remote.acceptCommands": true, "remote.allowedCommands": ["send"] }, everyDevice, dir);
+    await bridge.restart();
+    await vi.waitFor(() => expect(r.results).toHaveLength(2));
+    bridge.dispose();
+    const saved = fs.readdirSync(dir);
+    fs.rmSync(dir, { recursive: true });
+
+    expect(r.results.map((x) => x.body)).toEqual([{ ok: true, message: "ran" }, { ok: false, message: PICTURE_CHANGED }]);
+    expect(executed).toHaveLength(1);
+    expect(executed[0].images).toBeUndefined();
+    expect(executed[0].text).toBe(`bak [Pictures from the phone, open with Read: ${path.join(dir, `${right.slice(0, 32)}.png`)}]`);
+    expect(saved).toEqual([`${right.slice(0, 32)}.png`]);
+    expect(r.calls[0].url).toContain("&features=send-images");
+  });
+
+  it("answers every command of a poll when the nonces cannot be recorded, and runs none", async () => {
+    const r = relay(["f1", "f2"].map((id) => signed({ id, type: "kill", sessionId: "s1", createdAt: Date.now() })));
+    const execute = vi.fn(async () => ({ ok: true, message: "ran" }));
+    const bridge = startBridge(execute, undefined, undefined, undefined, {
+      claim: () => {
+        throw new Error("ENOSPC: no space left on device, open '/Users/someone/.claude/x'");
+      },
+    });
+    await bridge.restart();
+    await vi.waitFor(() => expect(r.results).toHaveLength(2));
+    bridge.dispose();
+    expect(r.results.map((x) => x.body)).toEqual(Array(2).fill({ ok: false, message: "the command could not be checked on this Mac" }));
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("a user allowlist replaces the default one", async () => {

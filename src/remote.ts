@@ -117,7 +117,12 @@ export interface IngestBody {
   machine: FleetMachine;
   /** folders a remote `newSession` may start Claude in (remoteCwds.ts), newest first */
   allowedCwds?: string[];
+  /** BRIDGE_FEATURES */
+  features: readonly string[];
 }
+
+/** What this bridge does beyond the first contract, sent with every snapshot and poll: `send-images`, a `send` with pictures (remoteImages.ts). */
+export const BRIDGE_FEATURES: readonly string[] = ["send-images"];
 
 /** Account input: the panel's AccountView shape plus which one rotation would pick. */
 export interface SnapshotAccountInput {
@@ -307,6 +312,7 @@ export function buildSnapshot(input: SnapshotInput): IngestBody {
     ...(input.allowedCwds
       ? { allowedCwds: input.allowedCwds.filter((p) => withinRoots(p, roots)).slice(0, ALLOWED_CWDS_MAX) }
       : {}),
+    features: BRIDGE_FEATURES,
   };
 }
 
@@ -483,16 +489,32 @@ export function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>, ms: num
   return Promise.race([run(ac.signal), late]).finally(() => clearTimeout(timer));
 }
 
-/** A relay response's body text, refused above `max` bytes by its content-length header or by its size. */
-export async function readCappedBody(
-  res: { headers: { get(name: string): string | null }; text(): Promise<string> },
-  max = MAX_RESPONSE_BYTES,
-): Promise<string> {
+interface CappedResponse { headers: { get(name: string): string | null } }
+
+function refuseDeclared(res: CappedResponse, max: number): void {
   const declared = Number(res.headers.get("content-length"));
   if (declared > max) throw new Error(`relay response too large (${declared} bytes)`);
+}
+
+/** A relay response's body text, refused above `max` bytes by its content-length header or by its size. */
+export async function readCappedBody(res: CappedResponse & { text(): Promise<string> }, max = MAX_RESPONSE_BYTES): Promise<string> {
+  refuseDeclared(res, max);
   const text = await res.text();
   if (Buffer.byteLength(text, "utf8") > max) throw new Error("relay response too large");
   return text;
+}
+
+/** readCappedBody for a binary body, read chunk by chunk: no more than `max` bytes are ever held. */
+export async function readCappedBytes(res: CappedResponse & { body: AsyncIterable<Uint8Array> | null }, max: number): Promise<Buffer> {
+  refuseDeclared(res, max);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    size += chunk.length;
+    if (size > max) throw new Error("relay response too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 /** `sysctl kern.memorystatus_vm_pressure_level` value -> label (macOS: 1 normal, 2 warn, 4 critical). */

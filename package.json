@@ -2,7 +2,7 @@
   "name": "claude-code-session-monitor",
   "displayName": "Agent Session Monitor: Claude + Codex",
   "description": "Monitor Claude Code and Codex sessions together: live state, attention, limits, provider-aware actions, CPU/RAM, and honest usage data.",
-  "version": "2.63.5",
+  "version": "2.64.1",
   "publisher": "softween",
   "license": "MIT",
   "icon": "icon.png",
@@ -29,6 +29,7 @@
         "claudeSessionMonitor.trackAllAccounts",
         "claudeSessionMonitor.remote.url",
         "claudeSessionMonitor.remote.host",
+        "claudeSessionMonitor.remote.tokenCommand",
         "claudeSessionMonitor.remote.typeFallback",
         "claudeSessionMonitor.dev.enableFeatures"
       ]
@@ -583,6 +584,16 @@
           "scope": "application",
           "default": "",
           "markdownDescription": "Name this machine reports to the remote bridge. Empty uses the OS host name."
+        },
+        "claudeSessionMonitor.remote.tokenCommand": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "scope": "application",
+          "ignoreSync": true,
+          "default": [],
+          "markdownDescription": "Program (absolute path) and arguments that print the remote bridge token, for example a password manager's command line. Runs without a shell, only when this VS Code never stored a token (a new computer, or one you moved to); the token then goes into Secret Storage, bound to the origin of `#claudeSessionMonitor.remote.url#`. User settings only."
         },
         "claudeSessionMonitor.remote.allowedCwds": {
           "type": "array",

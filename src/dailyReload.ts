@@ -19,8 +19,10 @@
  * Checked every minute; when due, a notification gives 20 s and a "Not now"
  * button (an hour's snooze), and the window reloads only if the moment is still
  * calm after them.
- * A window may never be calm: from 8.5 GB the window that goes first says so once
- * per start, with a button that reloads as soon as none of its sessions works.
+ * A window may never be calm (one waited 12 h until its tabs crashed, 2026-12-28).
+ * So the window that goes first may reload with one session at work once it has
+ * been over the limit for 2 hours, and from 6.5 GB it says so once per start, with
+ * a button that reloads at once.
  */
 import * as vscode from "vscode";
 import { withTimeout } from "./remote";
@@ -34,25 +36,23 @@ export const NOT_NOW = "Not now";
 export const RELOAD_COMMAND = "workbench.action.reloadWindow";
 const HOUR_MS = 3_600_000;
 const FIRST_VALUE_MS = 5 * 60_000; // up this long, the memory a reload left behind is logged once
+export const PATIENCE_MS = 2 * HOUR_MS; // over the limit this long without a calm moment, one working session may be cut off: a crash cuts off all of them
 const TURN_MS = 30 * 60_000; // how long a window with more tabs goes first: it may never be calm (one was due for 5 h before the crash of 2026-12-25)
 const MEMORY_READ_MS = 15_000; // longest wait for the memory: the hours rule goes on without it, and a later answer counts at the next check
 const COVER_WAIT_MS = 60_000; // longest wait for the text tab: each step took up to 16 s in a hidden remote window
-// 7 GB is 73 % of the 9.6 GB at which the process that draws the tabs died (2026-12-25).
-const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 7, turkish: false };
-const NOTICE_GB = 8.5; // 89 % of it: the user is told, in case no calm moment comes
+// 5 GB is 60 % of the smallest size at which the process that draws the tabs died: 8.3 GB on 2026-12-28 (9.6 GB on 2026-12-25).
+const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 5, turkish: false };
+const NOTICE_GB = 6.5; // 78 % of it: the user is told, in case no calm moment comes
 
-/** The notice near the crash size, its button, and the answer while sessions work. */
+/** The notice near the crash size and its button. */
 const TEXTS = {
   en: {
-    notice: (gb: string): string => `The Claude Code tabs hold ${gb} GB of memory. Around 9.6 GB they can all turn grey. Reloading the window frees the memory; the sessions continue when you return to their tabs.`,
+    notice: (gb: string): string => `The Claude Code tabs hold ${gb} GB of memory. Around 8.3 GB they can all turn grey. Reloading the window frees the memory but cuts off sessions that work; they continue when you return to their tabs.`,
     button: "Reload window",
-    // One line of a notification without a button shows about 55 characters.
-    waiting: (n: number): string => `Still working: ${n}. The window reloads once done.`,
   },
   tr: {
-    notice: (gb: string): string => `Claude sekmeleri ${gb.replace(".", ",")} GB bellek tutuyor. 9,6 GB civarında hepsi griye dönebilir. Pencereyi yenilersen bellek boşalır, oturumlar sekmelerine dönünce sürer.`,
+    notice: (gb: string): string => `Claude sekmeleri ${gb.replace(".", ",")} GB bellek tutuyor. 8,3 GB civarında hepsi griye dönebilir. Pencereyi yenilersen bellek boşalır; çalışan oturumlar yarıda kesilir, sekmelerine dönünce sürer.`,
     button: "Pencereyi yenile",
-    waiting: (n: number): string => `${n} oturum çalışıyor, bitince pencere yenilenecek.`,
   },
 } as const;
 
@@ -76,7 +76,8 @@ export interface DecisionInput {
   snoozedUntil: number; // epoch ms; 0: not snoozed
   nowMs: number;
   working: number; // this window's sessions mid-turn
-  quietMs: number; // how long `working` has been 0
+  mayCut?: number; // working sessions that do not hold the reload: 0 before PATIENCE_MS over the memory limit
+  quietMs: number; // how long `working` has been at most that
   busy: boolean; // the monitor runs a tab automation
   idleMs: number | undefined; // since the last keyboard or mouse input; undefined: unreadable
   idleMinMs: number; // dailyReloadIdleMinutes
@@ -125,13 +126,14 @@ export function decide(i: DecisionInput): Decision {
   if (gate) return gate;
   const why = dueReason(i);
   if (i.busy) return { action: "busy", detail: `due (${why}), waiting (tab automation running)` };
-  if (i.working > 0) return { action: "busy", detail: `due (${why}), waiting (${i.working} working)` };
-  if (i.quietMs < QUIET_MS) return { action: "busy", detail: `due (${why}), waiting (no session working for ${Math.floor(i.quietMs / 1000)} s of ${QUIET_MS / 1000})` };
+  if (i.working > (i.mayCut ?? 0)) return { action: "busy", detail: `due (${why}), waiting (${i.working} working)` };
+  if (i.quietMs < QUIET_MS) return { action: "busy", detail: `due (${why}), waiting (${i.mayCut ? `at most ${i.mayCut}` : "no"} session working for ${Math.floor(i.quietMs / 1000)} s of ${QUIET_MS / 1000})` };
   if (i.idleMs === undefined) return { action: "idle-unknown", detail: `due (${why}), waiting (keyboard and mouse idle time unreadable)` };
   if (i.idleMs < i.idleMinMs) return { action: "user-active", detail: `due (${why}), waiting (input ${minutes(i.idleMs)} min ago, needs ${minutes(i.idleMinMs)} min)` };
   const detail = `${why}, idle ${minutes(i.idleMs)} min, ${i.working} working`;
-  if (i.uptimeMs >= i.afterMs || !i.memory) return { action: "reload", detail };
-  return { action: "reload", detail, notice: `the Claude Code tabs hold ${i.memory.gb?.toFixed(1)} GB of memory, limit ${i.memory.limitGb} GB` };
+  if (!i.memory || (i.uptimeMs >= i.afterMs && i.working === 0)) return { action: "reload", detail };
+  const cut = i.working > 0 ? `; ${i.working} session still works and is cut off` : "";
+  return { action: "reload", detail, notice: `the Claude Code tabs hold ${i.memory.gb?.toFixed(1)} GB of memory, limit ${i.memory.limitGb} GB${cut}` };
 }
 
 /** A running Claude process as ~/.claude/sessions/<pid>.json records it. */
@@ -194,12 +196,12 @@ export class DailyReloader {
   private firstValueLogged = false;
   private lastRead: { m: TabMemory; at: number } | undefined; // the newest answer about the memory
   private waitingSince: number | undefined; // when a window with more tabs first held this one back
-  private quietSince: number | undefined; // when `working` was last seen go to 0
+  private overSince: number | undefined; // when this window, first in turn, was first seen over the memory limit
+  private quietSince: number | undefined; // when `working` was last seen fall to what may be cut off
   private snoozedUntil = 0;
   private nearGb: number | undefined; // the memory, while it is close to the crash size and this window goes first
   private noticeShown = false; // once per window start: a reload starts a new extension host
   private asked = false; // the notice's button was pressed and the window has not reloaded yet
-  private waitingTold = false;
   private running = false; // a check or a countdown is in progress
   private disposed = false;
   private interval: ReturnType<typeof setInterval> | undefined;
@@ -251,8 +253,11 @@ export class DailyReloader {
       this.firstValueLogged = true;
       this.deps.log(`daily reload: Claude Code tabs at ${m.gb.toFixed(1)} GB ${minutes(up)} min after the start`);
     }
-    if (memoryGate({ memory: { ...m, limitGb: Math.max(NOTICE_GB, limitGb) }, uptimeMs: up }).state === "due") this.nearGb = m.gb;
-    if (m.gb !== undefined) { // an unreadable minute keeps the turn
+    // Without the 30 minutes' turn below: a window that only waited may not hold the memory itself.
+    const over = (gb: number): boolean => memoryGate({ memory: { ...m, limitGb: gb }, uptimeMs: up }).state === "due";
+    if (over(Math.max(NOTICE_GB, limitGb))) this.nearGb = m.gb;
+    if (m.gb !== undefined) { // an unreadable minute keeps the turn and the wait
+      this.overSince = over(limitGb) ? this.overSince ?? this.deps.now() : undefined;
       const heldBack = !m.first && m.gb >= limitGb && up >= MEMORY_GAP_MS;
       this.waitingSince = heldBack ? this.waitingSince ?? this.deps.now() : undefined;
     }
@@ -273,10 +278,11 @@ export class DailyReloader {
     }
     const [working, idleMs] = await Promise.all([this.deps.working(), this.deps.idleMs()]);
     const now = this.deps.now();
-    if (working > 0) this.quietSince = undefined;
+    const mayCut = memory && this.overSince !== undefined && now - this.overSince >= PATIENCE_MS ? 1 : 0;
+    if (working > mayCut) this.quietSince = undefined;
     else this.quietSince ??= now;
     const quietMs = this.quietSince === undefined ? 0 : now - this.quietSince;
-    return this.note(decide({ ...time, nowMs: now, working, quietMs, busy: this.deps.busy(), idleMs, idleMinMs: s.idleMinutes * 60_000 }));
+    return this.note(decide({ ...time, nowMs: now, working, mayCut, quietMs, busy: this.deps.busy(), idleMs, idleMinMs: s.idleMinutes * 60_000 }));
   }
 
   /** Logs `d` when its action or memory state differs from the last one; the reload logs its own lines. */
@@ -325,17 +331,12 @@ export class DailyReloader {
     );
   }
 
-  /** The reload the user asked for: neither quiet minutes nor an idle keyboard, but never while a session works. */
+  /** The reload the user asked for: at once, whatever works or types; only a tab automation is not cut off. */
   private async reloadAsked(): Promise<void> {
-    const working = await this.deps.working();
-    if (working > 0 && !this.waitingTold) {
-      this.waitingTold = true;
-      this.deps.log(`daily reload: reload asked for, waiting (${working} working)`);
-      void Promise.resolve(this.deps.warn(this.texts().waiting(working))).catch(() => undefined);
-    }
-    if (working > 0 || this.deps.busy() || this.disposed) return;
+    if (this.deps.busy() || this.disposed) return;
     await this.cover();
-    if ((await this.deps.working()) > 0 || this.deps.busy() || this.disposed) return this.deps.uncover(); // the next check tries again
+    const working = await this.deps.working();
+    if (this.deps.busy() || this.disposed) return this.deps.uncover(); // the next check tries again
     this.asked = false;
     await this.reload(`asked for, ${working} working`);
   }

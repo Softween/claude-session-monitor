@@ -5,6 +5,8 @@ import type { Loader } from "../loadRuntime";
 
 export function hostGateway(ctx: vscode.ExtensionContext, loader: Loader) {
   const storage = storageDir(ctx.storageUri?.fsPath);
+  let section: vscode.WorkspaceConfiguration | undefined; // kept until a setting changes: a refresh asks for it about a hundred times
+  ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration(() => void (section = undefined))); // before every other listener, so they read the new values
   return {
     storage,
     win: windowKey(storage, process.pid),
@@ -13,7 +15,7 @@ export function hostGateway(ctx: vscode.ExtensionContext, loader: Loader) {
     notify: (text: string) => void vscode.window.showInformationMessage(text),
     workspaceCwd: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
     trusted: () => vscode.workspace.isTrusted,
-    configuration: () => vscode.workspace.getConfiguration("claudeSessionMonitor"),
+    configuration: () => (section ??= vscode.workspace.getConfiguration("claudeSessionMonitor")),
     extensionInfo: (id: string) => {
       const ext = vscode.extensions.getExtension(id);
       return ext ? { version: String((ext.packageJSON as { version?: unknown } | undefined)?.version ?? ""), active: ext.isActive } : undefined;

@@ -69,7 +69,7 @@ export function createScheduler(kernel: Kernel, deps: SchedulerDeps): Scheduler 
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   ctx.subscriptions.push(
     { dispose: () => void (disposed = true) },
-    // The first listener of the window: a provider that was switched off is dealt with before any feature hears of it.
+    // Before the features' own listeners: a provider that was switched off is dealt with before any feature hears of it.
     vscode.workspace.onDidChangeConfiguration((e) => {
       const changed = (setting: string): boolean => e.affectsConfiguration(setting);
       if (changed("claudeSessionMonitor.pollIntervalMs")) startPolling();

@@ -115,6 +115,8 @@ function queued(row: any, sent: SentMessage): boolean {
 }
 
 const TAIL = 1024 * 1024;
+/** The tools that can start a subagent, or wake one whose file was last written long ago. */
+const AGENT_TOOLS = ["Agent", "Workflow", "Skill", "SendMessage"];
 
 function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
   const open = new Map<string, BashCall>();
@@ -143,7 +145,7 @@ function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
       }
       if (row.type !== "assistant" || block?.type !== "tool_use" || typeof block.id !== "string" || !block.id) continue;
       // A new subagent runs its first command before it has a file. Its key is not the call's, so no result ends it.
-      if (block.name === "Agent" || block.name === "Workflow") background.set("agents of " + block.id, Infinity);
+      if (AGENT_TOOLS.includes(block.name)) background.set("agents of " + block.id, Infinity);
       if (block.name === "Monitor" || (block.name === "Bash" && block.input?.run_in_background)) background.set(block.id, Infinity);
       else if (block.name === "Bash" && at <= cutoff && typeof block.input?.command === "string" && block.input.command && msg.id) {
         open.set(block.id, { toolId: block.id, messageId: String(msg.id), at, commands: [block.input.command] });

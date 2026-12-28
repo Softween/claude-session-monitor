@@ -67,6 +67,7 @@ export interface ResetsFeatureDeps {
 }
 
 export interface ResetsFeature extends SwitchableFeature<{ now: number }> {
+  busy(): boolean; // a reset is being used
   /** The usage poll's request: it asks for the resets too only with claude-switch and the Claude Code CLI installed. */
   usageRequest(token: string): { url: string; headers: Record<string, string> };
   /** Keep the resets that came with an account's usage reading (ts in epoch s), in memory and on disk. */
@@ -195,6 +196,7 @@ export function resetsFeature(kernel: Kernel, deps: ResetsFeatureDeps): ResetsFe
   return {
     name: "resets",
     enabled,
+    busy: () => claiming,
     start() {
       if (enabled()) load();
     },

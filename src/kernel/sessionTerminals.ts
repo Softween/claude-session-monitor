@@ -6,7 +6,7 @@ import { execFile } from "child_process";
 import * as vscode from "vscode";
 import type { SessionView } from "../providers/types";
 import { PS, runTool } from "../remote";
-import { ResumeRegistry, isClaudeCliCommand, isClaudeSessionCommand } from "../resumeRegistry";
+import { ResumeRegistry, isClaudeCliCommand, isClaudeSessionCommand, type ResumeEntry } from "../resumeRegistry";
 import { parseParentPid, pickSessionTerminal, type TerminalCandidate } from "../terminalMatch";
 
 /** Parent chain of `pid` (nearest first), at most 8 levels, stopping at launchd. */
@@ -32,7 +32,11 @@ export interface TerminalTrace {
 
 /** The terminals of one activation. */
 export class SessionTerminals {
-  readonly resumed = new ResumeRegistry<vscode.Terminal>(); // the ones resumeInTerminal opened, by session id (resumeRegistry.ts)
+  readonly resumed: ResumeRegistry<vscode.Terminal>; // the ones resumeInTerminal opened, by session id (resumeRegistry.ts)
+
+  constructor(resumed?: Map<string, ResumeEntry<vscode.Terminal>>) {
+    this.resumed = new ResumeRegistry(resumed);
+  }
 
   /**
    * The terminal in this window that hosts the session: the one whose shell pid is

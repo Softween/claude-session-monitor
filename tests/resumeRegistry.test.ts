@@ -21,6 +21,13 @@ describe("ResumeRegistry", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
+  it("goes on with the terminals of the registry before it", () => {
+    const kept = new Map();
+    const t = terminal(101);
+    new ResumeRegistry<FakeTerminal>(kept).register("s1", t);
+    expect(new ResumeRegistry<FakeTerminal>(kept).liveTerminalFor("s1")).toBe(t);
+  });
+
   it("drops a terminal once its process has exited", () => {
     const registry = new ResumeRegistry<FakeTerminal>();
     const t = terminal(102);

@@ -12,6 +12,7 @@ node_modules/**
 graphify-out/**
 dist/verify.cjs
 dist/burn.cjs
+dist/stage.cjs
 **/*.ts
 **/*.map
 tsconfig.json

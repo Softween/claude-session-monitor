@@ -23,6 +23,7 @@ export interface RemoteFeatureDeps extends RemoteCommandDeps, RemoteTypingDeps {
 
 export interface RemoteFeature extends SwitchableFeature<{ shared: SessionView[] }> {
   held(): string[] | undefined; // the sessions this window holds, while the bridge runs
+  busy(): boolean; // a command is being checked, run or answered
 }
 
 export function remoteFeature(kernel: Kernel, deps: RemoteFeatureDeps): RemoteFeature {
@@ -55,5 +56,6 @@ export function remoteFeature(kernel: Kernel, deps: RemoteFeatureDeps): RemoteFe
     },
     refresh: ({ shared }) => bridge?.onRows(shared),
     held: () => bridge?.held(),
+    busy: () => bridge?.busy() === true,
   };
 }

@@ -359,6 +359,11 @@ export class ContinuityServer<G, T> {
     return this.running || (this.queue.length > 0 && this.on());
   }
 
+  /** A request is being served: a tab may be shown or closed for it right now. */
+  busy(): boolean {
+    return this.running;
+  }
+
   dispose(): void {
     this.disposed = true;
   }

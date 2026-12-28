@@ -57,8 +57,8 @@ class TabInputCustom {
 
 const ExtensionMode = { Production: 1, Development: 2, Test: 3 };
 
-/** workspace.getConfiguration: no user or workspace values, so every key reads its package.json default. */
-function configuration(pkg, missing) {
+/** workspace.getConfiguration: `user` holds the user's values by full key; every other key reads its package.json default. */
+function configuration(pkg, missing, user) {
   const sections = [].concat(pkg.contributes?.configuration ?? []);
   const props = Object.assign({}, ...sections.map((s) => s.properties ?? {}));
   const hasDefault = (key) => Object.hasOwn(props, key) && Object.hasOwn(props[key], "default");
@@ -66,9 +66,9 @@ function configuration(pkg, missing) {
     const full = (key) => (section ? `${section}.${key}` : key);
     return track(
       {
-        get: (key, fallback) => (hasDefault(full(key)) ? props[full(key)].default : fallback),
+        get: (key, fallback) => user[full(key)] ?? (hasDefault(full(key)) ? props[full(key)].default : fallback),
         has: (key) => Object.hasOwn(props, full(key)),
-        inspect: (key) => (Object.hasOwn(props, full(key)) ? { key: full(key), defaultValue: props[full(key)].default } : undefined),
+        inspect: (key) => (Object.hasOwn(props, full(key)) ? { key: full(key), defaultValue: props[full(key)].default, globalValue: user[full(key)] } : undefined),
       },
       "WorkspaceConfiguration",
       missing,
@@ -156,7 +156,7 @@ export function fakeVscode({ pkg, rec, missing, workspaceDir }) {
       window: window(rec, missing),
       workspace: track(
         {
-          getConfiguration: configuration(pkg, missing),
+          getConfiguration: configuration(pkg, missing, rec.userSettings),
           onDidChangeConfiguration: onEvent,
           onDidGrantWorkspaceTrust: onEvent,
           workspaceFolders: [{ uri: fileUri(workspaceDir), name: path.basename(workspaceDir), index: 0 }],

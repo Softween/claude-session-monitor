@@ -12,17 +12,18 @@ export interface ResumeTerminal {
   readonly exitStatus: unknown; // undefined while the terminal's process runs
 }
 
-interface Entry<T> {
+export interface ResumeEntry<T> {
   terminal: T;
   pid?: number; // cached once processId resolves
 }
 
 export class ResumeRegistry<T extends ResumeTerminal> {
-  private readonly bySession = new Map<string, Entry<T>>();
+  /** `bySession`: the terminals of an earlier registry to go on with. */
+  constructor(private readonly bySession = new Map<string, ResumeEntry<T>>()) {}
 
   /** Remember `terminal` as the session's; its pid is cached once VS Code reports it. */
   register(sessionId: string, terminal: T): void {
-    const entry: Entry<T> = { terminal };
+    const entry: ResumeEntry<T> = { terminal };
     this.bySession.set(sessionId, entry);
     Promise.resolve(terminal.processId).then(
       (pid) => {

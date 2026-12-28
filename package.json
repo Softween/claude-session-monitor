@@ -31,7 +31,8 @@
         "claudeSessionMonitor.remote.host",
         "claudeSessionMonitor.remote.tokenCommand",
         "claudeSessionMonitor.remote.typeFallback",
-        "claudeSessionMonitor.dev.enableFeatures"
+        "claudeSessionMonitor.dev.enableFeatures",
+        "claudeSessionMonitor.dev.runtimeDir"
       ]
     }
   },
@@ -644,6 +645,12 @@
           "default": false,
           "markdownDescription": "Let a remote `send` or `resume` switch to a session's Claude Code tab and type into it (macOS keystrokes) when the session has no VS Code terminal here. Only when this VS Code window is focused (VS Code is never brought to the front), the tab is the window's one tab matching the session title (Claude Code's truncated labels included, never one another session's title matches too) and VS Code is still the frontmost app at the keystroke; otherwise `send` goes to the session's inbox. Off (the default) never types. It types in chunks of at most 200 characters and stops, without pressing Return, as soon as the Claude Code prompt input loses the focus."
         },
+        "claudeSessionMonitor.dev.runtimeDir": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "markdownDescription": "For work on this extension only: the absolute path of a folder that `npm run stage` fills. A window that is open takes the build staged there over while nothing is under way, without a restart, and goes back to the build before when the new one does not get through its first refresh. Whatever is staged there runs with the rights of this extension, so the folder must belong to you and be writable by nobody else. Empty: off."
+        },
         "claudeSessionMonitor.dev.enableFeatures": {
           "type": "array",
           "items": {
@@ -697,6 +704,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "smoke": "node scripts/smoke-dist.mjs",
+    "stage": "npm run build && npm run smoke && esbuild src/stageCli.ts --bundle --platform=node --format=cjs --outfile=dist/stage.cjs && node dist/stage.cjs",
     "watch": "node scripts/build.mjs --watch",
     "verify": "esbuild src/verify.ts --bundle --platform=node --format=cjs --outfile=dist/verify.cjs && node dist/verify.cjs",
     "burn": "esbuild src/burnCli.ts --bundle --platform=node --format=cjs --outfile=dist/burn.cjs && node dist/burn.cjs",

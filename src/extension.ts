@@ -2,25 +2,70 @@
  * extension.ts - the loader: what VS Code starts (dist/extension.js). It holds the registrations that have
  * to stay as they are while the window is open: the two webview views and the restart guard. Everything
  * else is the runtime (runtime.ts, dist/runtime.js), which gets VS Code's API from here instead of asking
- * for it, so that another build of it can take over in a running window (docs/hot-reload-spike.md).
+ * for it, so that another build of it can take over in a running window (docs/hot-reload-spike.md): the one
+ * staged in the folder claudeSessionMonitor.dev.runtimeDir names, none by default.
  */
-import * as path from "path";
 import * as vscode from "vscode";
-import { loadRuntime, type ViewId } from "./loadRuntime";
-import { activateRestartGuard } from "./restartGuard";
+import { embeddedBuild, loadRuntime, type Build, type Loader, type ViewId } from "./loadRuntime";
+import { sharedGuard } from "./restartGuard";
+import { RuntimeScope } from "./runtimeScope";
+import { RuntimeSwitch, type Started } from "./runtimeSwitch";
+import { markBad, stagedRuntimes } from "./stagedRuntime";
+import { ViewHost } from "./viewHost";
 
 const VIEWS: readonly ViewId[] = ["claudeSessionMonitor.view", "claudeSessionMonitor.limits"];
+const CHECK_MS = 5_000;
+
+/** The user's own value only: the setting names code to run, and a workspace must not choose it. */
+function runtimeDir(): string {
+  const dir = vscode.workspace.getConfiguration("claudeSessionMonitor").inspect<unknown>("dev.runtimeDir")?.globalValue;
+  return typeof dir === "string" ? dir.trim() : "";
+}
 
 export function activate(ctx: vscode.ExtensionContext): void {
-  const runtime = loadRuntime(path.join(__dirname, "runtime.js"), vscode); // first: a build that does not load leaves nothing registered
-  const drawnBy = new Map<ViewId, vscode.WebviewViewProvider>();
-  for (const id of VIEWS) {
-    ctx.subscriptions.push(vscode.window.registerWebviewViewProvider(id, { resolveWebviewView: (...shown) => drawnBy.get(id)?.resolveWebviewView(...shown) }));
-  }
-  runtime.activate(ctx, {
-    registerView: (id, provider) => void drawnBy.set(id, provider),
-    restartGuard: (deps) => activateRestartGuard(ctx, deps),
-  });
+  const embedded = embeddedBuild((ctx.extension?.packageJSON as { version?: string } | undefined)?.version ?? "0.0.0");
+  const views = new ViewHost();
+  const restartGuard = sharedGuard(ctx);
+  const resumeTerminals: Loader["resumeTerminals"] = new Map();
+
+  const start = (build: Build): Started => {
+    const scope = new RuntimeScope(vscode, ctx, build.version);
+    try {
+      const active = loadRuntime(build, scope.api).activate(scope.ctx, {
+        registerView: (id, provider) => views.drawWith(id, provider, scope),
+        restartGuard,
+        resumeTerminals,
+      });
+      views.redraw();
+      return { ...active, stop: () => scope.end() };
+    } catch (e) {
+      try {
+        scope.end();
+      } catch (unclosed) {
+        throw new AggregateError([e, unclosed], `${String(e)}; ${String(unclosed)}`);
+      }
+      throw e;
+    }
+  };
+
+  const staged = stagedRuntimes(embedded.installedMs);
+  const runtimes = new RuntimeSwitch(
+    {
+      start,
+      wanted() {
+        const dir = runtimeDir();
+        return dir ? staged(dir) : embedded;
+      },
+      reject: (build, why) => {
+        if (build !== embedded) markBad(build, why);
+      },
+      lost: (why) => void vscode.window.showErrorMessage(`Agent Sessions stopped in this window; your sessions keep running. It starts again with the window. ${why}`),
+    },
+    embedded, // first: a build that does not load leaves nothing registered
+  );
+  const timer = setInterval(() => void runtimes.check(), CHECK_MS);
+  ctx.subscriptions.push(runtimes, { dispose: () => clearInterval(timer) });
+  for (const id of VIEWS) ctx.subscriptions.push(vscode.window.registerWebviewViewProvider(id, views.provider(id)));
 }
 
 export function deactivate(): void {}

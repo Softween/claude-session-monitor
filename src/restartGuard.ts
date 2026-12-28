@@ -26,6 +26,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import type { Commands } from "./kernel/router";
+import type { Loader } from "./loadRuntime";
 import { GuardSession, QUICK_END_MS, QUICK_ENDS_MAX } from "./restartGuardSession";
 
 export const GUARD_VIEW_TYPE = "claudeSessionMonitor.restartGuard";
@@ -338,4 +339,21 @@ export function activateRestartGuard(ctx: vscode.ExtensionContext, deps: GuardDe
   );
   apply(true);
   return { armed: () => enabled() && (provider.live || style.running) };
+}
+
+/** The one guard of the window, for one runtime after the other: the first call starts it, a later one gives it that runtime's functions and its command back. */
+export function sharedGuard(ctx: vscode.ExtensionContext): Loader["restartGuard"] {
+  let guard: RestartGuardState | undefined;
+  let deps: GuardDeps;
+  let commands: Commands = {};
+  return (current) => {
+    deps = current;
+    if (guard) current.register(commands);
+    return (guard ??= activateRestartGuard(ctx, {
+      log: (msg) => deps.log(msg),
+      register: (own) => deps.register((commands = own)),
+      focusGroup: (group) => deps.focusGroup(group),
+      idleMs: () => deps.idleMs(),
+    }));
+  };
 }

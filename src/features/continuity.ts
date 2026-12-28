@@ -20,6 +20,7 @@ export interface ContinuityFeatureDeps {
 
 export interface ContinuityFeature extends SwitchableFeature<unknown> {
   pending(): boolean; // a request waits or runs
+  busy(): boolean; // one runs
 }
 
 export function continuityFeature(kernel: Kernel, deps: ContinuityFeatureDeps): ContinuityFeature {
@@ -67,5 +68,6 @@ export function continuityFeature(kernel: Kernel, deps: ContinuityFeatureDeps): 
     refresh: () => server?.observe(),
     dispose: () => server?.dispose(),
     pending: () => server?.pending() === true,
+    busy: () => server?.busy() === true,
   };
 }

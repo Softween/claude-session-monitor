@@ -20,7 +20,7 @@ All notable changes to this project are documented here. The format follows
 - **The age of a row is the time since somebody wrote in it.** A window reload or an account switch only restarts the processes, but set every row to "just now", moved it to the top and brought hidden rows back.
 - **Sleeping tabs are woken sooner after a memory shortage.** The wait between two tries grew to 10 minutes, although the shortage was long over; it now ends at 2 minutes.
 - **Stopping a turn from the phone also spares a subagent that a skill or a message has just started.** After such a call only a command whose whole text matches is ended.
-- **Usage Limits: rows that looked wrong are clear now.** With two Codex logins each row names its own, instead of "Codex" twice. A Business plan reads "Biz", not "Busin". The time until an exhausted account is back is no longer cut off. A limit without a value shows "–" and its tooltip says why; a session limit is left out while the weekly one is full.
+- **Usage Limits: rows that looked wrong are clear now.** With two Codex logins each row names its own, instead of "Codex" twice. A Business plan reads "Biz", not "Busin". An exhausted account reads "full" with the time until it is back, which a long name no longer cuts off. A limit without a value shows "–" and its tooltip says why; a session limit is left out while the weekly one is full.
 - **Project names from Turkish tab names are spelled right.** "ARAÇLARI" became "araçlari" in the project filter; it is "araçları" now.
 
 ## 2.66.0

@@ -155,7 +155,7 @@ describe("Usage Limits webview", () => {
     expect(html).not.toContain("data-switch=");
     expect(html.indexOf("bilal@glossgo</span>")).toBeLessThan(html.indexOf("bilal@softween</span>"));
     expect(html.indexOf("bilal@softween</span>")).toBeLessThan(html.indexOf(">Codex</span>"));
-    expect(html).toContain("exhausted · 1h");
+    expect(html).toContain("full · 1h");
     expect(html).toContain('<span class="hg hot"><span class="gl">Session</span><span class="gs">S</span> 100%<i class="hgb"><b style="width:100%"></b></i></span><span class="hg"><span class="gl">Weekly</span><span class="gs">W</span> 60%');
     expect(html).toContain('<span class="lhc">Session</span><span class="lhc">Weekly</span>'); // one column header for the table
     expect(html).toContain('<span class="gnil" title="no Session limit reported for this account">–</span><span class="hg">'); // Codex has no Session: its Weekly stays in the Weekly column
@@ -227,7 +227,7 @@ describe("Usage Limits webview", () => {
     expect(row(h, "ana@example.com")).toContain('<span class="adot" title="active login"></span><span class="chst"><span class="chip" title="active">active</span>');
     expect(row(h, "ana@example.com")).not.toContain("Use this account");
     expect(row(h, "ana@example.com")).not.toContain("Switching…");
-    expect(row(h, "ben@example.com")).toContain("exhausted · 1h");
+    expect(row(h, "ben@example.com")).toContain("full · 1h");
     expect(row(h, "ben@example.com")).not.toContain('class="adot"');
 
     // A reloaded webview learns the running switch from the host, then shows the CLI's error text.
@@ -344,7 +344,7 @@ describe("Usage Limits webview", () => {
     expect(html).toContain('title="Team">Team</span>');
     expect(html).toContain('<span class="gnil" title="Session is not usable until the weekly limit resets">–</span>');
     expect(html).toContain('<span class="gnil" title="no Session limit reported for this account">–</span>');
-    expect(html).toMatch(/<span class="chip" title="exhausted · (1h|59m)[^"]*">exhausted · /);
+    expect(html).toMatch(/<span class="chip" title="exhausted · (1h|59m)[^"]*">full · /);
   });
 
   it("closes the account table with an 'all' row: summed price, ready count and the pool's share per column", () => {

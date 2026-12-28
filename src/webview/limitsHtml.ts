@@ -331,8 +331,8 @@ function chipHtml(h){
   }
   if(h.chip==='excluded') return '<span class="chip">excluded</span>';
   if(h.chip==='exhausted'){
-    const t = 'exhausted'+(h.resetMs?' · '+fmtLeft(h.resetMs).replace('resets now','now'):'');
-    return '<span class="chip" title="'+t+'">'+t+'</span>';
+    const left = h.resetMs?' · '+fmtLeft(h.resetMs).replace('resets now','now'):'';
+    return '<span class="chip" title="exhausted'+left+'">full'+left+'</span>'; // short: beside a long name "exhausted" pushed the time out
   }
   if(h.chip==='login') return '<span class="chip login">login needed</span>';
   if(h.chip==='blocked') return '<span class="chip login" title="claude-switch: its usage API refuses this organization">'+esc(h.blocked)+' blocked</span>';

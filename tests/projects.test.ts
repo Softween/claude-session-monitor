@@ -54,6 +54,8 @@ describe("projectOf", () => {
     expect(projectOf(rules, { cwd: "/r/REPOS", title: "WEBSHOP s5 - E10.13 readers", refs })).toBe("webshop");
     expect(projectOf(rules, { cwd: "/r/external/askdalam", title: "GETFUND s2 - launch" })).toBe("getfund");
     expect(projectOf(rules, { title: "MAKİNE s1 - queue" })).toBe("makine");
+    expect(projectOf(rules, { title: "CLAUDE ARAÇLARI s1 - panel" })).toBe("claude araçları"); // "I" of a Turkish word is "ı"
+    expect(projectOf(rules, { title: "INSTAGRAM s1 - reel" })).toBe("instagram");
     expect(projectOf([], { title: "WEBSHOP s5 - readers" })).toBeUndefined();
   });
 });

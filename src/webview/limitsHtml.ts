@@ -133,7 +133,8 @@ export function limitsHtml(): string {
   .ptag.plo { color: var(--vscode-descriptionForeground); background: color-mix(in srgb, var(--vscode-foreground) 10%, transparent); }
   .ptag.pnone { color: var(--vscode-descriptionForeground); font-weight:400; overflow:hidden; }
   .chdr .cgauges, .lhg { margin-left:auto; flex:none; display:flex; gap:6px; font-size:11px; white-space:nowrap; }
-  .hg, .gnil, .lhc { width:76px; flex:none; display:flex; align-items:center; justify-content:flex-end; gap:4px; }
+  .hg, .gnil, .lhc { width:70px; flex:none; display:flex; align-items:center; justify-content:flex-end; gap:4px; }
+  .gnil { color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground)); }
   .hg .gl, .hg .gs { display:none; }
   .hg.zero { color: var(--vscode-descriptionForeground); }
   .hg.warn { color: var(--vscode-charts-yellow, #cca700); }
@@ -329,7 +330,10 @@ function chipHtml(h){
     return '<span class="chip'+(h.loginNeeded?' login':'')+'" title="'+t+'">'+t+'</span>'; // the title: a narrow row cuts the text
   }
   if(h.chip==='excluded') return '<span class="chip">excluded</span>';
-  if(h.chip==='exhausted') return '<span class="chip">exhausted'+(h.resetMs?' · '+fmtLeft(h.resetMs).replace('resets now','now'):'')+'</span>';
+  if(h.chip==='exhausted'){
+    const t = 'exhausted'+(h.resetMs?' · '+fmtLeft(h.resetMs).replace('resets now','now'):'');
+    return '<span class="chip" title="'+t+'">'+t+'</span>';
+  }
   if(h.chip==='login') return '<span class="chip login">login needed</span>';
   if(h.chip==='blocked') return '<span class="chip login" title="claude-switch: its usage API refuses this organization">'+esc(h.blocked)+' blocked</span>';
   return '<span class="chip">ready</span>';
@@ -343,9 +347,10 @@ function skipBox(card, email){
     + '<input type="checkbox" data-skip="'+esc(email)+'" aria-label="Skip '+esc(email)+' in claude-switch" data-testid="csm-account-skip"'+(on?' checked':'')+'></label>';
 }
 // Plan price tag: "$200" with the full plan in its title; tiers colour by price so the costly logins stand out.
+const PLAN_SHORT = {Business:'Biz', Enterprise:'Ent'}; // the column holds five letters
 function planTag(card){
   const m = /\$\s*(\d+)/.exec(card.plan||'');
-  if(!m) return '<span class="ptag pnone" title="'+esc(card.plan||'plan unknown')+'">'+(card.plan?esc(card.plan.slice(0,5)):'–')+'</span>';
+  if(!m) return '<span class="ptag pnone" title="'+esc(card.plan||'plan unknown')+'">'+(card.plan?esc(PLAN_SHORT[card.plan.split(' ')[0]]||card.plan.slice(0,5)):'–')+'</span>';
   const n = Number(m[1]);
   return '<span class="ptag '+(n>=200?'phi':n>=100?'pmid':'plo')+'" title="'+esc(card.plan)+' / month" data-testid="csm-account-plan">$'+n+'</span>';
 }
@@ -356,15 +361,16 @@ function gaugeCols(cards){
   for(const c of cards) for(const g of ((c.hdr && c.hdr.gauges) || [])) if(!/^(Session|Weekly)$/i.test(g.label) && sc.indexOf(g.label)<0) sc.push(g.label);
   return ['Session','Weekly'].concat(sc);
 }
-function gaugeCell(g, old){
-  if(!g) return '<span class="gnil"></span>';
+function gaugeCell(g, old, label, weeklyFull){
+  if(!g) return '<span class="gnil" title="'+(weeklyFull && label==='Session' ? 'Session is not usable until the weekly limit resets' : 'no '+esc(label)+' reading')+'">–</span>';
   const p = Math.max(0, Math.min(100, Number(g.pct)||0));
   return '<span class="hg'+(g.hot?' hot':p>=70?' warn':'')+(p<=0?' zero':'')+'"><span class="gl">'+esc(g.label)+'</span><span class="gs">'+esc(g.short)+'</span> '+(old?'~':'')+fmtPct(g.pct)+'%'
     + '<i class="hgb"><b style="width:'+p+'%"></b></i></span>';
 }
 function gaugeCells(h, old){
   const gs = h.gauges || [];
-  return gcols.map(l=>gaugeCell(gs.find(g=>g.label.toLowerCase()===l.toLowerCase()), old)).join('');
+  const full = gs.some(g=>g.label==='Weekly' && g.pct>=100); // headerGauges leaves the session out then
+  return gcols.map(l=>gaugeCell(gs.find(g=>g.label.toLowerCase()===l.toLowerCase()), old, l, full)).join('');
 }
 // Column header above the account rows (same widths as the row cells).
 function tableHead(){

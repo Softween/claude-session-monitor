@@ -158,7 +158,7 @@ describe("Usage Limits webview", () => {
     expect(html).toContain("exhausted · 1h");
     expect(html).toContain('<span class="hg hot"><span class="gl">Session</span><span class="gs">S</span> 100%<i class="hgb"><b style="width:100%"></b></i></span><span class="hg"><span class="gl">Weekly</span><span class="gs">W</span> 60%');
     expect(html).toContain('<span class="lhc">Session</span><span class="lhc">Weekly</span>'); // one column header for the table
-    expect(html).toContain('<span class="gnil"></span><span class="hg">'); // Codex has no Session: its Weekly stays in the Weekly column
+    expect(html).toContain('<span class="gnil" title="no Session reading">–</span><span class="hg">'); // Codex has no Session: its Weekly stays in the Weekly column
     expect(html).toContain('aria-expanded="true"'); // the active card
     expect((html.match(/data-toggle=/g) ?? [])).toHaveLength(3);
     expect((html.match(/class="bar"/g) ?? []).length).toBe(2); // only the active card body
@@ -323,6 +323,28 @@ describe("Usage Limits webview", () => {
     expect(html).toContain('<span class="ptag plo" title="$25 Team Standard / month" data-testid="csm-account-plan">$25</span>');
     expect(html.indexOf("$200</span>")).toBeLessThan(html.indexOf("$125</span>"));
     expect(html.lastIndexOf("$125</span>")).toBeLessThan(html.indexOf("$25</span>"));
+  });
+
+  it("a plan without a price fits its column, an empty cell says why, and a cut exhausted chip keeps its time in the title", () => {
+    const h = mount();
+    const now = Date.now();
+    const mk = (id: string, provider: string, plan: string, g: ReturnType<typeof gauge>[]) => ({
+      id, provider, label: id, plan, active: false, official: true, ts: now / 1000, note: null, gauges: g,
+      hdr: { name: id, ...headerChip({ active: false, loginNeeded: false, gauges: g }), gauges: headerGauges(g) } as CardHeader,
+    });
+    const spent = [gauge("session", "Session (5h)", 99), { ...gauge("weekly", "Weekly (7d)", 100), resetMs: now + 3_600_000 }];
+    const providers = [
+      mk("a", "claude", "Team", spent), mk("b", "claude", "Team", [gauge("weekly", "Weekly (7d)", 68)]),
+      mk("c", "codex", "Business Premium", [gauge("weekly", "Weekly (7d)", 12)]), mk("d", "claude", "Enterprise", [gauge("session", "Session (5h)", 1)]),
+    ];
+    h.send({ type: "update", ts: now / 1000, official: true, accounts: [], eta: null, tokens: null, models: [], switchHtml: "", switchBadges: {}, panelFresh: true, ui: { expandedAccounts: {} }, useEmails: [], providers });
+    const html = h.root.innerHTML;
+    expect(html).toContain('title="Business Premium">Biz</span>');
+    expect(html).toContain('title="Enterprise">Ent</span>');
+    expect(html).toContain('title="Team">Team</span>');
+    expect(html).toContain('<span class="gnil" title="Session is not usable until the weekly limit resets">–</span>');
+    expect(html).toContain('<span class="gnil" title="no Session reading">–</span>');
+    expect(html).toMatch(/<span class="chip" title="exhausted · (1h|59m)[^"]*">exhausted · /);
   });
 
   it("closes the account table with an 'all' row: summed price, ready count and the pool's share per column", () => {

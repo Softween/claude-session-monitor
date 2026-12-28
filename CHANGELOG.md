@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
 - **The age of a row is the time since somebody wrote in it.** A window reload or an account switch only restarts the processes, but set every row to "just now", moved it to the top and brought hidden rows back.
 - **Sleeping tabs are woken sooner after a memory shortage.** The wait between two tries grew to 10 minutes, although the shortage was long over; it now ends at 2 minutes.
 - **Stopping a turn from the phone also spares a subagent that a skill or a message has just started.** After such a call only a command whose whole text matches is ended.
+- **Usage Limits: rows that looked wrong are clear now.** With two Codex logins each row names its own, instead of "Codex" twice. A Business plan reads "Biz", not "Busin". The time until an exhausted account is back is no longer cut off. A limit without a value shows "–" and its tooltip says why; a session limit is left out while the weekly one is full.
+- **Project names from Turkish tab names are spelled right.** "ARAÇLARI" became "araçlari" in the project filter; it is "araçları" now.
 
 ## 2.66.0
 - **The calm reload acts earlier and no longer waits forever.** In a window where some session always works it never found a calm moment, and the Claude Code tabs turned grey at 8.3 GB, below the 8.5 GB of the notice. `dailyReloadMemoryGB` is now 5 by default (was 7) and the notice comes from 6.5 GB. After 2 hours over the limit the window reloads with one session still working, whose command is cut off; keyboard and mouse must be idle all the same. The notice's button now reloads at once and says that working sessions are cut off.

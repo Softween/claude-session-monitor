@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountBadges, displayNames, excludedEmails, excludedOf, servesLine, headerChip, loginState, headerGauges, installedPanel, mergePanelAccounts, orderCards, panelAge, panelFresh, poolSummary, quotaEngineLine, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, switchInstalled, useTargets, worstGauge, type SwitchPanel } from "../src/switchPanel";
+import { accountBadges, codexNames, displayNames, excludedEmails, excludedOf, servesLine, headerChip, loginState, headerGauges, installedPanel, mergePanelAccounts, orderCards, panelAge, panelFresh, poolSummary, quotaEngineLine, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, switchInstalled, useTargets, worstGauge, type SwitchPanel } from "../src/switchPanel";
 
 import { planPrice } from "../src/view";
 
@@ -160,6 +160,11 @@ describe("card helpers", () => {
     const card = (gs: ReturnType<typeof g>[]) => ({ provider: "claude", plan: "$125 Team Premium", hdr: { name: "x", ...headerChip({ active: false, loginNeeded: false, gauges: gs }), gauges: headerGauges(gs) } });
     const pool = poolSummary([card([g("Session (5h)", 14), g("Weekly (7d)", 100)]), card([g("Session (5h)", 0), g("Weekly (7d)", 99)]), card([g("Session (5h)", 100), g("Weekly (7d)", 50)])], planPrice);
     expect(pool?.gauges.find((x) => x.label === "Session")?.pct).toBe(50); // (0 + 100) / 2, the 14% of the weekly-full login left out
+  });
+  it("Codex rows: one is just Codex, several name their login", () => {
+    expect(codexNames(["Codex"])).toEqual(["Codex"]);
+    expect(codexNames(["Codex · ana@x.com", "Codex · ben@y.com"])).toEqual(["Codex ana", "Codex ben"]);
+    expect(codexNames(["Codex", "Codex · ~/.codex-2"])).toEqual(["Codex", "Codex ~/.codex-2"]); // the main login's email is unknown
   });
   it("header gauges handle Codex session and weekly", () => {
     expect(headerGauges([g("Weekly (7d)", 12), g("Session (5h)", 3)]).map((x) => x.label)).toEqual(["Session", "Weekly"]);

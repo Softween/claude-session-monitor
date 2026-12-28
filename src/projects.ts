@@ -51,9 +51,9 @@ export function tabOwner(title: string | undefined): string {
   return TAB_NAME.exec(title ?? "")?.[0] ?? "";
 }
 
-/** The project in a tab name, lowercased like the rules' names ("İ" as "i", without the dot toLowerCase would add). */
+/** The project in a tab name, lowercased like the rules' names; a word with a Turkish letter the Turkish way ("ARAÇLARI" -> "araçları", "MAKİNE" -> "makine"). */
 function tabProject(title: string | undefined): string | undefined {
-  return TAB_NAME.exec(title ?? "")?.[1].replace(/İ/g, "i").toLowerCase();
+  return TAB_NAME.exec(title ?? "")?.[1].replace(/\S+/g, (w) => (/[ÇĞİÖŞÜ]/.test(w) ? w.toLocaleLowerCase("tr") : w.toLowerCase()));
 }
 
 function firstMatch(rules: readonly ProjectRule[], text: string | undefined): string | undefined {

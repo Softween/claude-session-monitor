@@ -193,6 +193,12 @@ export function displayNames(emails: string[]): string[] {
   });
 }
 
+/** Header names of the Codex rows from their labels: "Codex", or "Codex ben" when the label names a login. */
+export function codexNames(labels: string[]): string[] {
+  const names = displayNames(labels.map((l) => l.replace(/^Codex · /, "")));
+  return labels.map((l, i) => (l === "Codex" ? l : `Codex ${names[i]}`));
+}
+
 /** The single most-used gauge (null when none has a percentage). */
 export function worstGauge(gauges: HGauge[]): { label: string; pct: number } | undefined {
   let w: HGauge | undefined;

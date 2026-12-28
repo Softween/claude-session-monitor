@@ -7,7 +7,7 @@ import type { Feature, Kernel } from "../kernel/features";
 import { buildLimitsPayload, decorateCards, isLimitsTab, type LimitsPayload } from "../limitsPayload";
 import type { SessionView } from "../providers/types";
 import type { StageGuard } from "../safeStage";
-import { allBadges, displayNames, excludedOf, headerChip, headerGauges, loginState, orderCards, panelFresh, poolSummary, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, servesLine, switchInstalled, useTargets, type CardHeader } from "../switchPanel";
+import { allBadges, codexNames, displayNames, excludedOf, headerChip, headerGauges, loginState, orderCards, panelFresh, poolSummary, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, servesLine, switchInstalled, useTargets, type CardHeader } from "../switchPanel";
 import { planPrice } from "../view";
 import { ViewPoster } from "../viewPost";
 import { limitsHtml } from "../webview/limitsHtml";
@@ -125,14 +125,16 @@ export function limitsPanel(kernel: Kernel, deps: LimitsPanelDeps): LimitsPanel 
       if (fresh) {
         providers = orderCards(providers, panel, (p) => planPrice(p.plan));
         const claudeNames = displayNames(providers.filter((p) => p.provider === "claude").map((p) => p.email ?? p.label));
+        const codexRows = codexNames(providers.filter((p) => p.provider === "codex").map((p) => p.label));
         let ci = 0;
+        let xi = 0;
         const badges = allBadges(panel);
         providers = providers.map((p) => {
           const email = p.email ?? p.label;
           const b = p.provider === "claude" ? badges[email] ?? {} : {};
           const hdr: CardHeader = {
             ...(b.rank !== undefined ? { rank: b.rank } : {}),
-            name: p.provider === "claude" ? claudeNames[ci++] : "Codex",
+            name: p.provider === "claude" ? claudeNames[ci++] : codexRows[xi++],
             ...headerChip({ active: p.provider === "claude" && p.active, ...(p.provider === "claude" ? loginState(panel, email, !!p.loginNeeded) : { loginNeeded: !!p.loginNeeded }), excluded: p.provider === "claude" ? excludedOf(panel, email) : undefined, gauges: p.official ? p.gauges : [] }),
             ...(p.provider === "claude" && servesLine(panel, email, "mythos") ? { mythos: true } : {}),
             gauges: headerGauges(p.official ? p.gauges : []),

@@ -11,6 +11,7 @@ import {
   LOOP_GUARD_MS,
   NOT_NOW,
   RELOAD_NOW,
+  SAME_CRASH_MS,
   SNOOZE_MS,
   crashpadDirs,
   isRendererCrash,
@@ -22,6 +23,11 @@ import {
 
 const VERSION = "1.148.0";
 const SIMULATED = 0x43507378;
+const MAIN_PID = 22659;
+const IPS = "Code Helper (Renderer)-2026-12-28-160224.ips";
+
+/** A macOS crash report: a JSON header line, then the JSON report. */
+const systemReport = (parentPid: number): Uint8Array => Buffer.from(`{"bug_type":"309"}\n${JSON.stringify({ pid: 87974, parentPid }, null, 2)}`);
 
 /** A minidump laid out as Crashpad writes it: an exception stream and a Crashpad info stream with the annotations. */
 function minidump(opts: { simple?: Record<string, string>; objects?: Record<string, string>; code?: number }): Uint8Array {
@@ -123,7 +129,8 @@ function harness(disk?: ReportDisk) {
     log: (m) => h.logs.push(m),
     busy: () => ++h.busyChecks <= h.busyFor,
     claudeTabs: () => h.tabs,
-    dirs: async () => ["/cp/completed", "/cp/pending"],
+    dirs: async () => ["/cp/completed", "/cp/pending", "/reports"],
+    mainPids: async () => [MAIN_PID],
     version: VERSION,
     enabled: () => h.enabled,
     now: () => h.clock,
@@ -149,7 +156,7 @@ describe("CrashReloader", () => {
     h.files.set("/cp/completed/old.dmp", RENDERER_OOM);
     await reloader.start();
     await reloader.tick();
-    expect(h.logs[0]).toContain("crash reload: watching /cp/completed, /cp/pending (1 reports already there)");
+    expect(h.logs[0]).toContain("crash reload: watching /cp/completed, /cp/pending, /reports (1 reports already there)");
     expect([h.warned, h.reloads]).toEqual([[], 0]);
   });
 
@@ -167,6 +174,40 @@ describe("CrashReloader", () => {
     expect(h.logs.at(-1)).toBe("crash reload: reloading window (new.dmp, 3 Claude Code tabs)");
     await reloader.tick(); // the crash is mended: no second reload
     expect(h.reloads).toBe(1);
+  });
+
+  it("reloads for a macOS report when VS Code wrote no dump", async () => {
+    const { h, reloader } = harness();
+    await reloader.start();
+    h.files.set(`/reports/${IPS}`, systemReport(MAIN_PID));
+    await reloader.tick();
+    expect([h.warned, h.reloads]).toEqual([[NOT_NOW], 1]);
+  });
+
+  it("leaves macOS reports of another VS Code, of another process and cut short ones", async () => {
+    const { h, reloader } = harness();
+    await reloader.start();
+    h.files.set(`/reports/${IPS}`, systemReport(MAIN_PID + 1));
+    h.files.set("/reports/Code Helper (Plugin)-2026-12-28-160224.ips", systemReport(MAIN_PID));
+    h.files.set("/reports/Code Helper (Renderer)-2026-12-28-160225.ips", systemReport(MAIN_PID).slice(0, 40));
+    await reloader.tick();
+    expect([h.warned, h.reloads]).toEqual([[], 0]);
+  });
+
+  it("takes the dump and the macOS report of one crash as one, and a later crash as new", async () => {
+    const { h, reloader } = harness();
+    h.marked = h.clock - 60_000; // asks, so nothing but the count of questions changes
+    await reloader.start();
+    h.files.set("/cp/completed/new.dmp", RENDERER_OOM);
+    await reloader.tick();
+    h.clock += 8_000;
+    h.files.set(`/reports/${IPS}`, systemReport(MAIN_PID));
+    await reloader.tick();
+    expect(h.warned).toEqual([RELOAD_NOW]);
+    h.clock += SAME_CRASH_MS;
+    h.files.set("/reports/Code Helper (Renderer)-2026-12-28-160400.ips", systemReport(MAIN_PID));
+    await reloader.tick();
+    expect(h.warned).toEqual([RELOAD_NOW, RELOAD_NOW]);
   });
 
   it("leaves the window for reports of anything but a renderer of this VS Code", async () => {
@@ -264,16 +305,27 @@ function shownOn(files: Map<string, Uint8Array>, closed: string[] = []) {
 }
 
 const CRASHPAD = "/Users/me/Library/Application Support/Code/Crashpad";
+const REPORTS = "/Users/me/Library/Logs/DiagnosticReports";
 
 describe("a remote window (shownOnDisk)", () => {
   it("reloads for a crash report on the computer that shows it", async () => {
     const files = new Map([[`${CRASHPAD}/completed/old.dmp`, RENDERER_OOM], [`${CRASHPAD}/pending/.keep`, new Uint8Array()]]);
     const { h, reloader } = harness(shownOnDisk(shownOn(files).fs, "Visual Studio Code"));
     await reloader.start();
-    expect(h.logs[0]).toBe(`crash reload: watching ${CRASHPAD}/completed, ${CRASHPAD}/pending (2 reports already there)`);
+    expect(h.logs[0]).toBe(`crash reload: watching ${CRASHPAD}/completed, ${CRASHPAD}/pending, ${REPORTS} (2 reports already there)`);
     await reloader.tick();
     expect(h.reloads).toBe(0);
     files.set(`${CRASHPAD}/completed/new.dmp`, RENDERER_OOM);
+    await reloader.tick();
+    expect([h.warned, h.reloads]).toEqual([[NOT_NOW], 1]);
+  });
+
+  it("reloads for a macOS report of the VS Code that shows it", async () => {
+    const lock = `${CRASHPAD.replace("Crashpad", "code.lock")}`;
+    const files = new Map([[`${CRASHPAD}/completed/.keep`, new Uint8Array()], [`${REPORTS}/other.ips`, new Uint8Array()], [lock, Buffer.from(String(MAIN_PID))]]);
+    const { h, reloader } = harness(shownOnDisk(shownOn(files).fs, "Visual Studio Code"));
+    await reloader.start();
+    files.set(`${REPORTS}/${IPS}`, systemReport(MAIN_PID));
     await reloader.tick();
     expect([h.warned, h.reloads]).toEqual([[NOT_NOW], 1]);
   });
@@ -282,14 +334,14 @@ describe("a remote window (shownOnDisk)", () => {
     const of = (user: string, app: string): string => `/Users/${user}/Library/Application Support/${app}/Crashpad`;
     const files = new Map([of("other", "Code"), of("me", "Code"), of("me", "Code - Insiders"), "/Users/Shared"].map((d) => [`${d}/completed/a.dmp`, RENDERER_OOM]));
     const { fs } = shownOn(files, ["/Users/other/"]);
-    expect(await shownOnDisk(fs, "Visual Studio Code").dirs()).toEqual([`${CRASHPAD}/completed`, `${CRASHPAD}/pending`]);
-    expect(await shownOnDisk(fs, "Visual Studio Code - Insiders").dirs()).toEqual([`${of("me", "Code - Insiders")}/completed`, `${of("me", "Code - Insiders")}/pending`]);
+    expect(await shownOnDisk(fs, "Visual Studio Code").dirs()).toEqual([`${CRASHPAD}/completed`, `${CRASHPAD}/pending`, REPORTS]);
+    expect(await shownOnDisk(fs, "Visual Studio Code - Insiders").dirs()).toEqual([`${of("me", "Code - Insiders")}/completed`, `${of("me", "Code - Insiders")}/pending`, REPORTS]);
   });
 
   it("never looks in /Users/Shared, where every account may write", async () => {
     const files = new Map(["Shared", "me"].map((user) => [`/Users/${user}/Library/Application Support/Code/Crashpad/completed/a.dmp`, RENDERER_OOM]));
     const { fs, calls } = shownOn(files);
-    expect(await shownOnDisk(fs, "Visual Studio Code").dirs()).toEqual([`${CRASHPAD}/completed`, `${CRASHPAD}/pending`]);
+    expect(await shownOnDisk(fs, "Visual Studio Code").dirs()).toEqual([`${CRASHPAD}/completed`, `${CRASHPAD}/pending`, REPORTS]);
     expect(calls.filter((c) => c.includes("Shared"))).toEqual([]);
   });
 

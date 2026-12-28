@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.64.1
+- **Grey Claude Code tabs come back also when VS Code wrote no crash report.** The automatic reload watched only VS Code's own crash dumps. When its crash handler process is gone, no dump is written for any crash, and the tabs stayed grey until a reload by hand. It now reads macOS's crash reports as well, takes only a renderer of this VS Code, and counts the two reports of one crash once.
+
 ## 2.64.0
 - **A message from the phone can carry pictures.** A remote `send` may name up to 4 uploaded JPEG or PNG files. The bridge fetches them, checks each against the hash the phone signed, saves them privately and ends the message with their paths, which Claude opens. If one is missing or changed, nothing is delivered and the phone gets the reason.
 - **The remote bridge comes back when you move to another computer.** VS Code keeps the bridge token on the computer in front of you, for its Remote-SSH windows too, so after a move no window had it and the bridge stayed off without a word. The new setting `remote.tokenCommand` names a program that prints the token, for example your password manager's; it runs only where no token was ever stored.

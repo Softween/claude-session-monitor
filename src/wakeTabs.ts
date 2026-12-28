@@ -525,6 +525,11 @@ export function readLiveSessions(dir = SESSIONS_DIR, alive: (pid: number) => boo
     }));
 }
 
+/** The ids of those sessions; undefined where Claude Code keeps no such records, so nothing is known. */
+export function runningSessions(dir = SESSIONS_DIR): Set<string> | undefined {
+  return fs.existsSync(dir) ? new Set(readLiveSessions(dir).map((s) => s.sessionId)) : undefined;
+}
+
 /** Parent pid of every process from one `ps` snapshot (the resource sampler's format); undefined when ps failed. */
 export async function readParentPids(run: typeof runTool = runTool): Promise<Map<number, number> | undefined> {
   const out = await run(PS, ["-axo", "pid=,ppid=,pcpu=,rss="], 4000);

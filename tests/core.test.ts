@@ -1174,6 +1174,16 @@ describe("resolve / collectSessions branch coverage", () => {
       expect(row(line("end_turn"), { openElsewhere: new Set(["kl"]) })).toMatchObject({ sub: "your turn", here: null });
     });
 
+    it("is closed too when it ran without the hooks, by Claude Code's own record of its processes", () => {
+      const p = writeTranscript("nh.jsonl", [line("tool_use")]);
+      const bare = (opts: object) => collect([], { extraTranscripts: [{ sessionId: "nh", path: p, mtimeMs: (NOW - 80) * 1000 }], ...opts }).find((x) => x.sessionId === "nh");
+      expect(bare({ running: () => new Set(["other"]) })).toBeUndefined();
+      expect(bare({ running: () => new Set(["other"]), hasOpenTab: () => true })).toMatchObject({ sub: "interrupted" });
+      expect(bare({ running: () => new Set(["nh"]) })).toMatchObject({ bucket: "working" });
+      expect(bare({ running: () => undefined })).toMatchObject({ bucket: "working" }); // no such records: as before
+      expect(bare({ running: () => new Set(), resumePids: new Map([["nh", 4242]]), pidAlive: () => true })).toMatchObject({ bucket: "working" });
+    });
+
     it("runs on in the terminal this window resumed it in", () => {
       const pidAlive = (pid?: number) => pid === 4242;
       expect(row(line("tool_use"), { pidAlive, resumePids: new Map([["kl", 4242]]) })).toMatchObject({ bucket: "working" });

@@ -24,6 +24,7 @@ import type { StageGuard } from "../safeStage";
 import { SessionAccounts } from "../sessionAccounts";
 import { SessionCollector } from "../sessionCollector";
 import { SUMMARY_EVERY_SEC, SessionDrops, liveKeys, sessionSummary } from "../sessionLog";
+import { runningSessions } from "../wakeTabs";
 import type { CodexFeature } from "./codex";
 
 export interface SessionListDeps {
@@ -88,6 +89,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
         workspaceCwd: wsOnly ? workspaceCwd() : undefined,
         showEnded: c.get<boolean>("showEnded", false),
         closingMarkers: c.get<boolean>("closingStatusMarkers", false),
+        running: runningSessions,
         resumePids: deps.terminals.resumed.livePids(),
         runs: (titles, sid) => void tabs.take(sid, titles),
         hasOpenTab: (labels, sid) => {

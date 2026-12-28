@@ -1168,6 +1168,7 @@ export interface CollectOpts {
   moved?: ReadonlyMap<string, Move>; // ResolveOpts.moved
   phantomGraceSec?: number; // default 600
   pidAlive?: (pid?: number) => boolean | undefined; // injectable for tests
+  running?: () => ReadonlySet<string> | undefined; // the sessions with a running process, by Claude Code's own records (wakeTabs.ts runningSessions); asked once, for sessions without a hook record; undefined: not known
   resumePids?: Map<string, number>; // session id -> pid of the live terminal this window resumed it in
   hasOpenTab?: (labels: string[], sessionId: string) => boolean; // the session has a Claude Code tab in this window, by its recorded id or one of these titles; each tab answers for one session
   runs?: (labels: string[], sessionId: string) => void; // called before any hasOpenTab, for each session with a live process: its own tab answers for no other
@@ -1269,6 +1270,8 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
   };
 
   const alive = opts.pidAlive ?? pidAlive;
+  let live: { ids?: ReadonlySet<string> } | undefined;
+  const hasNoProcess = (sid: string): boolean => (live ??= { ids: opts.running?.() }).ids?.has(sid) === false;
   const views: SessionView[] = [];
   const ended: { view: SessionView; open: SessionView; hosted: boolean }[] = []; // as closed and as under an open tab
   for (const [sid, txPath] of candidates) {
@@ -1301,12 +1304,13 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // A session this window resumed in a terminal runs there even when its hook
       // record has no pid and still says "ended" (no hook event since the resume).
       // A process that was killed wrote no SessionEnd: its record still says "working" or "idle".
-      const killed = hook && hook.state !== "ended" && !ownRunning && alive(hook.pid) === false;
+      // One that ran without the hooks (other settings, hooks not installed) has no record at all.
+      const killed = !ownRunning && (hook ? hook.state !== "ended" && alive(hook.pid) === false : hasNoProcess(sid));
       const status =
         hook && hook.pid === undefined && resumedPid
           ? { ...hook, pid: resumedPid, state: hook.state === "ended" ? "idle" : hook.state }
           : killed
-            ? { ...hook, pid: undefined, state: "ended", event: "SessionEnd", ts: Math.max(hook.ts, (tx?.convTs ?? 0) + 1) }
+            ? { ...hook, session_id: sid, pid: undefined, state: "ended", event: "SessionEnd", ts: Math.max(hook?.ts ?? 0, (tx?.convTs ?? 0) + 1) }
             : hook;
       const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers, moved: opts.moved };
       const view = resolve(sid, status, tx, resolveOpts);

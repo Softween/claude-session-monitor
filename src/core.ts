@@ -80,6 +80,7 @@ export interface TxInfo {
   convType?: "user" | "assistant";
   ownTs?: number; // epoch seconds of the newest real reply or prompt the user typed: work done here, not in a new tab
   userTs?: number; // ...of the newest prompt the user typed
+  recordedTs?: number; // ...of the newest message Claude Code only recorded (queueTranscriptOnly)
   limit?: LimitInfo; // set only when convKind === "api_error" AND status 429
   activityTs: number; // newest ts across all lines (incl. hook/meta attachments)
   mtimeMs: number;
@@ -430,6 +431,7 @@ function classifyConvLine(obj: any): {
   return { kind: "user_text", ctype: "user" };
 }
 
+const PROMPT_HOOK_SEC = 5; // the prompt hook writes its record 0.1 to 0.7 s after the line of that prompt (measured 2026-12-29)
 const END_FLUSH_SEC = 10; // a process that ends mid-turn stamps its last transcript lines up to a few seconds after its SessionEnd hook
 const NO_RESPONSE = "No response requested."; // Claude Code's own line when it reopens a session whose turn was cut
 const ECHO_RE = /^\s*<(?:local-command-|command-name>|command-message>|command-args>|bash-input>|bash-stdout>|bash-stderr>)/;
@@ -566,7 +568,8 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
       lastUse = undefined;
     }
 
-    // queueTranscriptOnly: a notification Claude Code only records when it reopens a session; no turn starts on it.
+    // queueTranscriptOnly: a message Claude Code only records (it reopened the session, or a usage limit stopped it); no turn starts on it.
+    if (obj.queueTranscriptOnly === true) info.recordedTs = ts;
     if ((type === "user" || type === "assistant") && obj.queueTranscriptOnly !== true && !isEcho(obj)) {
       // Last writer wins, EXCEPT a same-second tie must not clear an api_error limit
       // (e.g. a user line written in the same second as a 429 would hide the limit).
@@ -890,6 +893,10 @@ function resolve(
   // A session start or end while a turn is open: the process went away mid-turn (a window reload, a crash).
   const cut = tx?.openTurn === true && !tx.askPending && (hook?.event === "SessionStart" || hook?.event === "SessionEnd");
 
+  // The prompt hook also runs for a message that is only recorded: the session stays as it was before.
+  const recordedTs = tx?.recordedTs ?? 0;
+  const noTurn = hook?.event === "UserPromptSubmit" && recordedTs >= convTs && Math.abs(hookTs - recordedTs) <= PROMPT_HOOK_SEC;
+
   const applyWorking = () => {
     bucket = "working";
     stale = now - lastActivity > (tx?.toolRunning ? TOOL_STALE_SECONDS : STALE_SECONDS);
@@ -898,7 +905,7 @@ function resolve(
 
   // 1) "limited" wins only when the api-error is at least as new as the newest
   //    hook event (a resumed session writes a newer hook event and stays out).
-  if (tx?.limit && convTs >= hookTs) {
+  if (tx?.limit && (convTs >= hookTs || noTurn)) {
     bucket = "limited";
     sub = tx.limit.label;
     resetText = tx.limit.resetText;
@@ -906,7 +913,7 @@ function resolve(
   }
 
   // 2) hook is the newest signal -> trust its state.
-  if (bucket === "unknown" && hook && hookTs + (hook.event === "SessionEnd" ? END_FLUSH_SEC : 0) >= convTs) {
+  if (bucket === "unknown" && hook && !noTurn && hookTs + (hook.event === "SessionEnd" ? END_FLUSH_SEC : 0) >= convTs) {
     switch (hook.state) {
       case "working":
         applyWorking();

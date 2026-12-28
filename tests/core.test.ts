@@ -1280,6 +1280,17 @@ describe("resolve / collectSessions branch coverage", () => {
       expect(row({ state: "working", event: "UserPromptSubmit", ts: NOW - 90 }, [use(-75), said(-70, "<command-name>/model</command-name>")])).toMatchObject({ bucket: "working" });
     });
 
+    it("a notification Claude Code only records starts no turn, although the prompt hook ran for it", () => {
+      const limit = { type: "assistant", entrypoint: "claude-vscode", isApiErrorMessage: true, apiErrorStatus: 429, timestamp: iso(NOW - 300), message: { model: "<synthetic>", content: [{ type: "text", text: "You've hit your 5-hour limit · resets 5:20am (Europe/Istanbul)" }], stop_reason: "stop_sequence" } };
+      const note = (over: object = { queueTranscriptOnly: true }) => said(-200, "<task-notification>x</task-notification>", over);
+      const prompt = (ts: number): Partial<HookStatus> => ({ state: "working", event: "UserPromptSubmit", ts });
+      expect(row(prompt(NOW - 199.9), [limit, note()])).toMatchObject({ bucket: "limited" });
+      expect(row(prompt(NOW - 199.9), [done(-300), note()])).toMatchObject({ bucket: "attention", sub: "your turn", closing: { kind: "done" } });
+      expect(row(prompt(NOW - 199.9), [limit, note({})])).toMatchObject({ bucket: "working" }); // a turn started on it
+      expect(row(prompt(NOW - 60), [limit, note()])).toMatchObject({ bucket: "working" }); // a later prompt
+      expect(row(prompt(NOW - 199.9), [limit, note(), use(-190)])).toMatchObject({ bucket: "working" });
+    });
+
     it("knows that what a ⏳ session waited for ended with its process, also when that started again", () => {
       const waits = (dt: number) => ({ ...done(dt), message: { content: [{ type: "text", text: "body\n⏳ Kapatma: CI" }], stop_reason: "end_turn" } });
       for (const hook of [reload, reopened]) {

@@ -266,7 +266,7 @@ function response(body: unknown, contentLength?: string) {
     ok: true,
     status: 200,
     headers: { get: (n: string) => (n.toLowerCase() === "content-length" ? (contentLength ?? String(text.length)) : null) },
-    text: async () => text,
+    body: new Blob([text]).stream(),
   };
 }
 

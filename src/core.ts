@@ -28,7 +28,7 @@ import {
   type SessionHookStatus,
   type SessionView,
 } from "./providers/types";
-import { INTERRUPTED, MOVED, pendingTiming, timingNote } from "./closingBuckets";
+import { INTERRUPTED, MOVED, WATCH_FRESH_SEC, pendingTiming, timingNote } from "./closingBuckets";
 import { planNames } from "./works";
 
 export type { AgentProvider, ClosingKind, ClosingStatus, SessionView } from "./providers/types";
@@ -971,6 +971,8 @@ function resolve(
 
   const closing = opts.closingMarkers && bucket === "attention" && sub === "your turn" ? tx?.closing : undefined;
   const closingTiming = closing?.kind === "pending" ? pendingTiming(closing.text, convTs, now) : undefined;
+  // Only once the continuity daemon had time to take it over: a window reload ends the process of every ⏳ session at once.
+  const waitLost = !!closingTiming && restarted && hookTs + END_FLUSH_SEC >= convTs && now - hookTs > WATCH_FRESH_SEC;
   const ageStr = lastActivity ? humanizeAge(now - lastActivity) : "";
   const parts: string[] = [];
   if (resetText) parts.push(`reset ${formatReset(resetText, now)}`);
@@ -1024,7 +1026,7 @@ function resolve(
     stale,
     closing,
     closingTiming,
-    ...(closingTiming && restarted && hookTs + END_FLUSH_SEC >= convTs ? { waitLost: true } : {}),
+    ...(waitLost ? { waitLost } : {}),
     model,
     effort,
     toolRefs: tx?.toolRefs,

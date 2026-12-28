@@ -1283,11 +1283,15 @@ describe("resolve / collectSessions branch coverage", () => {
     it("knows that what a ⏳ session waited for ended with its process, also when that started again", () => {
       const waits = (dt: number) => ({ ...done(dt), message: { content: [{ type: "text", text: "body\n⏳ Kapatma: CI" }], stop_reason: "end_turn" } });
       for (const hook of [reload, reopened]) {
-        expect(row(hook, [waits(-70)])).toMatchObject({ closing: { kind: "pending" }, waitLost: true });
-        expect(row(hook, [done(-70)])?.waitLost).toBeUndefined();
+        const before = { ...hook, ts: NOW - 121 };
+        expect(row(before, [waits(-300)])).toMatchObject({ closing: { kind: "pending" }, waitLost: true });
+        expect(row(before, [done(-300)])?.waitLost).toBeUndefined();
+        const now = row(hook, [waits(-300)]);
+        expect(now?.closing?.kind).toBe("pending");
+        expect(now?.waitLost).toBeUndefined(); // the daemon has not looked at it yet
       }
       expect(row({ state: "idle", event: "Stop", ts: NOW - 69 }, [waits(-70)])?.waitLost).toBeUndefined();
-      expect(row({ ...reopened, ts: NOW - 60 }, [waits(-20)])?.waitLost).toBeUndefined(); // a turn of the new process
+      expect(row({ ...reopened, ts: NOW - 200 }, [waits(-150)])?.waitLost).toBeUndefined(); // a turn of the new process
     });
 
     it("an auto-compact inside a turn keeps it working; one after a finished turn is your turn", () => {

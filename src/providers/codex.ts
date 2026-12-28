@@ -424,7 +424,8 @@ export function mapCodexThreads(
   const byId = new Map<string, CodexThread>();
   for (const thread of threads) byId.set(thread.id, thread);
   for (const [id, hook] of hooks) {
-    if (!byId.has(id)) byId.set(id, synthesizeThread(hook));
+    // A record without a file is a conversation Codex does not keep (a short run of an app): nothing to open or resume.
+    if (!byId.has(id) && hook.transcript_path) byId.set(id, synthesizeThread(hook));
   }
 
   const views: SessionView[] = [];

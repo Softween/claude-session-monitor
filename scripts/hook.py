@@ -7,8 +7,8 @@ Invoked by lifecycle hooks and writes a small provider-scoped status file:
   - Codex:  ~/.codex/session-monitor/<session_id>.json
 
 Contract (CRITICAL):
-  - MUST be fast and side-effect free with respect to the session.
-  - MUST write nothing to stdout (would be parsed as a hook decision).
+  - MUST be fast. Write nothing to stdout and leave the session alone except
+    for one Claude UserPromptSubmit decision to stop an Agent Fleet turn.
   - MUST always exit 0 (a non-zero exit on Stop/UserPromptSubmit can block the
     turn). Every code path is wrapped so failure can never propagate.
 
@@ -126,6 +126,16 @@ def detect_provider(data):
     return "claude"
 
 
+def fleet_stop(prompt):
+    """Only the exact inbox envelope from agent-fleet, with optional other attributes."""
+    attr = r' (?!from-name=)[a-zA-Z_:][\w:.-]*="[^"<>\r\n]*"'
+    pattern = (
+        r'<cross-session-message(?:' + attr + r')* from-name="agent-fleet"(?:' + attr +
+        r')*>\n\[fleet-stop\]\n</cross-session-message>'
+    )
+    return isinstance(prompt, str) and re.fullmatch(pattern, prompt) is not None
+
+
 def main() -> None:
     raw = ""
     try:
@@ -140,6 +150,10 @@ def main() -> None:
 
     event = sys.argv[1] if len(sys.argv) > 1 else data.get("hook_event_name") or "?"
     provider = detect_provider(data)
+    stop = provider == "claude" and event == "UserPromptSubmit" and fleet_stop(data.get("prompt"))
+    if stop:
+        # No Stop hook follows. Even a failed status write must leave this decision intact.
+        print(json.dumps({"continue": False, "stopReason": "Turn stopped from Agent Fleet"}), flush=True)
     session_id = data.get("session_id") or "unknown"
     if session_id == "unknown":
         # Without a session id we cannot key the status file usefully.
@@ -192,7 +206,9 @@ def main() -> None:
             record["message"] = "permission: " + tool[:100]
     elif event == "UserPromptSubmit":
         prompt = data.get("prompt")
-        if provider == "claude" and isinstance(prompt, str):
+        if stop:
+            record["state"] = "idle"
+        elif provider == "claude" and isinstance(prompt, str):
             record["prompt"] = prompt[:200]
     elif event == "SessionStart":
         record["source"] = data.get("source")

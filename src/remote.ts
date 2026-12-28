@@ -121,8 +121,8 @@ export interface IngestBody {
   features: readonly string[];
 }
 
-/** What this bridge does beyond the first contract, sent with every snapshot and poll: `send-images`, a `send` with pictures (remoteImages.ts). */
-export const BRIDGE_FEATURES: readonly string[] = ["send-images"];
+/** Capabilities advertised with every snapshot and poll. */
+export const BRIDGE_FEATURES: readonly string[] = ["send-images", "interrupt"];
 
 /** Account input: the panel's AccountView shape plus which one rotation would pick. */
 export interface SnapshotAccountInput {
@@ -441,10 +441,10 @@ export class MachineSampler {
 }
 
 /** Every command type the bridge runs (the remote command dispatcher in runtime.ts). */
-export const REMOTE_COMMAND_TYPES = ["resume", "kill", "resumeAll", "switchAccount", "send", "newSession", "autoResume", "answer"] as const;
+export const REMOTE_COMMAND_TYPES = ["resume", "kill", "resumeAll", "switchAccount", "send", "newSession", "autoResume", "answer", "interrupt"] as const;
 
 /** `remote.allowedCommands` while the user has not set it: every type but send, newSession and switchAccount. */
-export const DEFAULT_ALLOWED_COMMANDS: readonly string[] = ["resume", "kill", "resumeAll", "autoResume", "answer"];
+export const DEFAULT_ALLOWED_COMMANDS: readonly string[] = ["resume", "kill", "resumeAll", "autoResume", "answer", "interrupt"];
 
 /** The types a user's `remote.allowedCommands` value allows: the default list when it is unset or not an array of strings. */
 export function allowedCommandTypes(value: unknown): readonly string[] {
@@ -452,22 +452,29 @@ export function allowedCommandTypes(value: unknown): readonly string[] {
 }
 
 /**
+ * The type this command needs that the bridge does not run or `allowed` (`remote.allowedCommands`) leaves out, or undefined.
+ * An `interrupt` with text puts that text into the session, so it needs `send` too.
+ */
+export function missingPermission(type: string, text: unknown, allowed: readonly string[]): string | undefined {
+  const needed = type === "interrupt" && text != null ? [type, "send"] : [type];
+  return needed.find((t) => !(REMOTE_COMMAND_TYPES as readonly string[]).includes(t) || !allowed.includes(t));
+}
+
+/**
  * Why a relay command must not run, or null to run it, checked in this order:
- * commands are switched off on this Mac (`remote.acceptCommands`), its type is
- * not one the bridge runs or not in `allowed` (`remote.allowedCommands`), or it
+ * commands are switched off on this Mac (`remote.acceptCommands`), a type it
+ * needs is not one the bridge runs or not in `allowed` (`remote.allowedCommands`), or it
  * is older than 2 min. A command without a numeric `createdAt` counts as expired.
  */
 export function commandRefusal(
-  cmd: { type?: unknown; createdAt?: unknown },
+  cmd: { type?: unknown; text?: unknown; createdAt?: unknown },
   now: number,
   acceptCommands: boolean,
   allowed: readonly string[],
 ): string | null {
   if (!acceptCommands) return "remote commands disabled on this Mac";
-  const type = typeof cmd.type === "string" ? cmd.type : "";
-  if (!(REMOTE_COMMAND_TYPES as readonly string[]).includes(type) || !allowed.includes(type)) {
-    return `${type || "a command without a type"} is not allowed on this Mac`;
-  }
+  const missing = missingPermission(typeof cmd.type === "string" ? cmd.type : "", cmd.text, allowed);
+  if (missing !== undefined) return `${missing || "a command without a type"} is not allowed on this Mac`;
   const { createdAt } = cmd;
   const age = typeof createdAt === "number" && Number.isFinite(createdAt) ? now - createdAt : NaN;
   return age <= COMMAND_MAX_AGE_MS ? null : "expired";

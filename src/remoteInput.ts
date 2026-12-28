@@ -17,9 +17,12 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
  * `!` (shell / bash mode), `/` (slash command) or `#` (memory), or more than
  * 2000 characters is rejected.
  */
+/** The bridge's own stop message, which scripts/hook.py answers by ending the turn (interruptTurn.ts). */
+export const FLEET_STOP = "[fleet-stop]";
+
 export function sanitizeRemoteLine(text: string): SanitizedLine {
   const line = text.replace(/[\r\n]+/g, " ").trim();
-  if (!line || line.length > REMOTE_LINE_MAX || CONTROL.test(line) || /^[!/#]/.test(line)) {
+  if (!line || line.length > REMOTE_LINE_MAX || CONTROL.test(line) || /^[!/#]/.test(line) || line === FLEET_STOP) {
     return { ok: false, reason: "rejected input" };
   }
   return { ok: true, line };

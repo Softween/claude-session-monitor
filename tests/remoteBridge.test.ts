@@ -208,7 +208,7 @@ describe("deliverText: one delivery path per command", () => {
 });
 
 describe("remote settings", () => {
-  const defaults = ["resume", "kill", "resumeAll", "autoResume", "answer"];
+  const defaults = ["resume", "kill", "resumeAll", "autoResume", "answer", "interrupt"];
 
   it("remoteFlag reads the user value only and is off unless it is true", () => {
     expect(remoteFlag("remote.acceptCommands")).toBe(false);
@@ -246,7 +246,7 @@ describe("remote settings", () => {
     }
     const allowed = props["claudeSessionMonitor.remote.allowedCommands"];
     expect(allowed).toMatchObject({ type: "array", scope: "application" });
-    expect([...REMOTE_COMMAND_TYPES].sort()).toEqual(["answer", "autoResume", "kill", "newSession", "resume", "resumeAll", "send", "switchAccount"]);
+    expect([...REMOTE_COMMAND_TYPES].sort()).toEqual(["answer", "autoResume", "interrupt", "kill", "newSession", "resume", "resumeAll", "send", "switchAccount"]);
     expect(allowed.items.enum).toEqual([...REMOTE_COMMAND_TYPES]);
     expect(DEFAULT_ALLOWED_COMMANDS).toEqual(defaults);
     expect(allowed.default).toEqual(defaults);
@@ -457,7 +457,7 @@ describe("RemoteBridge command loop", () => {
 
   it("runs only allowed types: by default send, newSession, switchAccount and unknown types are answered unrun", async () => {
     const now = Date.now();
-    const types = ["resume", "send", "kill", "newSession", "resumeAll", "switchAccount", "autoResume", "answer", "reboot"];
+    const types = ["resume", "send", "kill", "newSession", "resumeAll", "switchAccount", "autoResume", "answer", "interrupt", "reboot"];
     const r = relay(types.map((type, i) => signed({ id: `t${i}`, type, sessionId: "s1", createdAt: now })));
     const executed: string[] = [];
     const bridge = startBridge(async (cmd) => {
@@ -468,37 +468,42 @@ describe("RemoteBridge command loop", () => {
     await vi.waitFor(() => expect(r.results).toHaveLength(types.length));
     bridge.dispose();
 
-    expect(executed).toEqual(["resume", "kill", "resumeAll", "autoResume", "answer"]);
+    expect(executed).toEqual(["resume", "kill", "resumeAll", "autoResume", "answer", "interrupt"]);
     const answer = (type: string) => r.results.find((x) => x.id === `t${types.indexOf(type)}`)?.body;
     for (const type of ["send", "newSession", "switchAccount", "reboot"]) {
       expect(answer(type)).toEqual({ ok: false, message: `${type} is not allowed on this Mac` });
     }
   });
 
-  it("fetches a send's pictures before it runs and hands on text with their paths; one that fails its hash stops the send", async () => {
+  it.each(["send", "interrupt"])("fetches signed pictures before %s and refuses a bad hash or missing text", async (type) => {
     const png = Buffer.from("89504e470d0a1a0a0000", "hex");
     const id = "3f0b6c2e-8a41-4d7e-9c55-0f1e2d3c4b5a";
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csm-pictures-"));
-    const send = (sha256: string) => signed({ id: sha256.slice(0, 4), type: "send", sessionId: "s1", text: "bak", images: [{ id, sha256 }], createdAt: Date.now() });
+    const send = (sha256: string, text?: string) => signed({ id: randomUUID(), type, sessionId: "s1", text, images: [{ id, sha256 }], createdAt: Date.now() });
     const right = createHash("sha256").update(png).digest("hex");
-    const r = relay([send(right), send("0".repeat(64))], undefined, [], { [id]: png });
+    const r = relay([send(right, "bak"), send("0".repeat(64), "bak"), send(right)], undefined, [], { [id]: png });
     const executed: FleetCommand[] = [];
     const bridge = startBridge(async (cmd) => {
       executed.push(cmd);
       return { ok: true, message: "ran" };
-    }, { "remote.acceptCommands": true, "remote.allowedCommands": ["send"] }, everyDevice, dir);
+    }, { "remote.acceptCommands": true, "remote.allowedCommands": [type, "send"] }, everyDevice, dir);
     await bridge.restart();
-    await vi.waitFor(() => expect(r.results).toHaveLength(2));
+    await vi.waitFor(() => expect(r.results).toHaveLength(3));
     bridge.dispose();
     const saved = fs.readdirSync(dir);
     fs.rmSync(dir, { recursive: true });
 
-    expect(r.results.map((x) => x.body)).toEqual([{ ok: true, message: "ran" }, { ok: false, message: PICTURE_CHANGED }]);
+    expect(r.results.map((x) => x.body)).toEqual([
+      { ok: true, message: "ran" },
+      { ok: false, message: PICTURE_CHANGED },
+      { ok: false, message: "only a message with text can carry pictures" },
+    ]);
     expect(executed).toHaveLength(1);
+    expect(executed[0].type).toBe(type);
     expect(executed[0].images).toBeUndefined();
     expect(executed[0].text).toBe(`bak [Pictures from the phone, open with Read: ${path.join(dir, `${right.slice(0, 32)}.png`)}]`);
     expect(saved).toEqual([`${right.slice(0, 32)}.png`]);
-    expect(r.calls[0].url).toContain("&features=send-images");
+    expect(r.calls[0].url).toContain("&features=send-images,interrupt");
   });
 
   it("answers every command of a poll when the nonces cannot be recorded, and runs none", async () => {

@@ -21,17 +21,22 @@ import * as fs from "fs";
 import * as net from "net";
 import * as os from "os";
 import * as path from "path";
+import { transcriptPath, waitTranscript } from "./peerTranscript";
 import { PS } from "./remote";
+
+export { waitTranscript };
 
 export const TAG = "cross-session-message";
 export const MAX_LINE = 1048576; // uJe @160972491
 
-export type PeerSendCode = "usage" | "target" | "auth" | "endpoint" | "transport" | "unconfirmed" | "aborted";
+export type PeerSendCode = "usage" | "target" | "auth" | "endpoint" | "transport" | "unconfirmed" | "aborted" | "idle";
 
 export interface PeerSendOk {
   ok: true;
   pid: number;
   sessionId: string | null;
+  status?: string; // registry state before delivery
+  procStart?: string;
   socket: string;
   msgId: string;
   rawResponse: string;
@@ -45,18 +50,20 @@ export interface SessionRecord {
   pid: number;
   sessionId?: string;
   name?: string;
+  status?: string;
   messagingSocketPath?: string;
   procStart?: string;
 }
 
 export interface SendOptions {
   pid?: number;
-  sessionId?: string; // a prefix is enough when unambiguous
+  sessionId?: string; // "now" requires the exact id, otherwise an unambiguous prefix suffices
   text: string;
   timeoutMs?: number;
   name?: string; // sender name shown to the recipient
   fromMode?: "bypass" | "prompting"; // only when TRUE of the sender (PROTOCOL.md)
   priority?: "now" | "next" | "later";
+  requireBusy?: boolean; // a stop has no meaning without a running turn
   waitTranscriptMs?: number;
   sessionsDir?: string;
   projectsDir?: string;
@@ -65,7 +72,6 @@ export interface SendOptions {
 }
 
 const DEFAULT_SESSIONS_DIR = path.join(os.homedir(), ".claude", "sessions");
-const DEFAULT_PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
 
 // Unicode format / control / separator classes stripped from a sender name (gA()).
 const NAME_STRIP = new RegExp(
@@ -118,16 +124,21 @@ export function buildFrames(
 
 // ---------------------------------------------------------------- registry ---
 
+export function readSessionRecord(pid: number, dir = DEFAULT_SESSIONS_DIR): SessionRecord | undefined {
+  try {
+    const rec = JSON.parse(fs.readFileSync(path.join(dir, pid + ".json"), "utf8"));
+    if (rec?.pid === pid) return rec;
+  } catch {
+    /* a record may disappear between listing and reading */
+  }
+}
+
 export function loadRecords(dir: string = DEFAULT_SESSIONS_DIR): SessionRecord[] {
   const out: SessionRecord[] = [];
   for (const n of fs.readdirSync(dir).sort()) {
     if (!/^\d+\.json$/.test(n)) continue;
-    try {
-      const rec = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8"));
-      if (rec && typeof rec === "object" && Number.isInteger(rec.pid)) out.push(rec as SessionRecord);
-    } catch {
-      /* skip unreadable record */
-    }
+    const rec = readSessionRecord(Number.parseInt(n, 10), dir);
+    if (rec) out.push(rec);
   }
   return out;
 }
@@ -234,6 +245,7 @@ export function writeFrames(
   frames: Frames,
   timeoutMs: number,
   authGraceMs = 300,
+  signal?: AbortSignal,
 ): Promise<{ ok: true; raw: string } | PeerSendErr> {
   return new Promise((resolve) => {
     let phase: "connect" | "auth" | "message" | "drain" = "connect";
@@ -243,6 +255,7 @@ export function writeFrames(
     const finish = (r: { ok: true; raw: string } | PeerSendErr) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", abort);
       clearTimeout(timer);
       sock.destroy();
       resolve(r);
@@ -251,6 +264,9 @@ export function writeFrames(
       () => finish(fail("transport", `receiver never closed the connection (raw bytes so far: ${JSON.stringify(raw.toString())})`)),
       timeoutMs,
     );
+    const abort = () => finish(fail("aborted", "cancelled during delivery"));
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) return abort();
     sock.on("error", (e) => {
       if (phase === "connect") finish(fail("transport", `cannot connect to ${sockPath}: ${e.message}`));
       else if (phase === "auth") finish(fail("auth", `receiver dropped the connection after the auth line: ${e.message}`));
@@ -273,6 +289,7 @@ export function writeFrames(
       }
     });
     sock.on("connect", async () => {
+      if (settled) return;
       phase = "auth";
       sock.write(frames.authLine);
       await delay(authGraceMs);
@@ -287,71 +304,20 @@ export function writeFrames(
   });
 }
 
-// ------------------------------------------------------- delivery evidence ---
-
-function transcriptPath(sessionId: string | undefined, projectsDir: string): string | null {
-  if (!sessionId) return null;
-  try {
-    for (const d of fs.readdirSync(projectsDir)) {
-      const p = path.join(projectsDir, d, `${sessionId}.jsonl`);
-      if (fs.existsSync(p)) return p;
-    }
-  } catch {
-    /* no projects dir */
-  }
-  return null;
-}
-
-/** Poll the transcript tail (last 256 KB) for a line whose origin.msg_id is ours. */
-export async function waitTranscript(file: string, msgId: string, ms: number): Promise<boolean> {
-  const deadline = Date.now() + ms;
-  let start = 0;
-  try {
-    start = Math.max(0, fs.statSync(file).size - 262144);
-  } catch {
-    /* read from 0 */
-  }
-  for (;;) {
-    try {
-      const fd = fs.openSync(file, "r");
-      try {
-        const size = fs.fstatSync(fd).size;
-        const buf = Buffer.alloc(Math.max(0, size - start));
-        fs.readSync(fd, buf, 0, buf.length, start);
-        for (const line of buf.toString("utf8").split("\n")) {
-          if (!line.includes(msgId)) continue;
-          try {
-            const j = JSON.parse(line);
-            if (j?.origin && j.origin.msg_id === msgId) return true;
-          } catch {
-            /* partial line */
-          }
-        }
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch {
-      /* transcript briefly unreadable */
-    }
-    if (Date.now() >= deadline) return false;
-    await delay(1000);
-  }
-}
-
 // -------------------------------------------------------------------- main ---
 
-export async function sendToSession(o: SendOptions): Promise<PeerSendResult> {
-  if (!o.text) return fail("usage", "text must not be empty");
-  const sessionsDir = o.sessionsDir ?? DEFAULT_SESSIONS_DIR;
-  const timeoutMs = o.timeoutMs ?? 5000;
+async function inbox(o: SendOptions, sessionsDir: string) {
   let recs: SessionRecord[];
   try {
     recs = loadRecords(sessionsDir);
   } catch (e) {
     return fail("target", `session registry unreadable (${sessionsDir}): ${String(e)}`);
   }
+  // A turn interruption always names the full session, even on a row with no hook pid.
   const rec = resolveTarget(recs, o.pid, o.sessionId);
   if ("ok" in rec) return rec;
+  if (o.priority === "now" && o.sessionId && rec.sessionId !== o.sessionId) return fail("target", "no exact session match");
+  if (o.requireBusy && rec.status !== "busy") return fail("idle", "the session is not working");
   const pid = rec.pid;
   const sock = rec.messagingSocketPath;
   if (!sock) return fail("target", `session ${rec.sessionId} (pid ${pid}) has no messagingSocketPath - it is not running a cross-session inbox`);
@@ -378,24 +344,27 @@ export async function sendToSession(o: SendOptions): Promise<PeerSendResult> {
     return fail("auth", `inbox auth key lookup failed: ${String(e)}`);
   }
   if ("ok" in auth) return auth;
-  const frames = buildFrames(o.text, auth.token, { name: o.name ?? "agent-fleet", fromMode: o.fromMode, priority: o.priority });
+  return { rec, sock, token: auth.token };
+}
+
+export async function sendToSession(o: SendOptions): Promise<PeerSendResult> {
+  if (!o.text) return fail("usage", "text must not be empty");
+  const target = await inbox(o, o.sessionsDir ?? DEFAULT_SESSIONS_DIR);
+  if ("ok" in target) return target;
+  const { rec, sock, token } = target;
+  const frames = buildFrames(o.text, token, { name: o.name ?? "agent-fleet", fromMode: o.fromMode, priority: o.priority });
   if (Buffer.byteLength(frames.msgLine) > MAX_LINE) {
     return fail("usage", `message line is ${Buffer.byteLength(frames.msgLine)} bytes, over the receiver's ${MAX_LINE} byte limit`);
   }
   if (o.signal?.aborted) return fail("aborted", "cancelled before the frame was written");
-  const w = await writeFrames(sock, frames, timeoutMs, o.authGraceMs);
+  const w = await writeFrames(sock, frames, o.timeoutMs ?? 5000, o.authGraceMs, o.signal);
   if (!w.ok) return { ...w, msgId: frames.msgId };
   const res: PeerSendOk = {
-    ok: true,
-    pid,
-    sessionId: rec.sessionId ?? null,
-    socket: sock,
-    msgId: frames.msgId,
-    rawResponse: w.raw,
-    confirmed: "inbox-accepted",
+    ok: true, pid: rec.pid, sessionId: rec.sessionId ?? null, status: rec.status, procStart: rec.procStart,
+    socket: sock, msgId: frames.msgId, rawResponse: w.raw, confirmed: "inbox-accepted",
   };
   if (o.waitTranscriptMs && o.waitTranscriptMs > 0) {
-    const tpath = transcriptPath(rec.sessionId, o.projectsDir ?? DEFAULT_PROJECTS_DIR);
+    const tpath = transcriptPath(rec.sessionId, o.projectsDir);
     if (!tpath) return fail("unconfirmed", `frame accepted by the inbox (msg_id ${frames.msgId}) but the recipient's transcript could not be located`, frames.msgId);
     if (!(await waitTranscript(tpath, frames.msgId, o.waitTranscriptMs))) {
       return fail(

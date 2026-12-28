@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.65.0
+- **A turn can be stopped from the phone, and the session stays open.** The new remote command `interrupt` ends the running turn of a Claude session; its process lives on and answers your next message. With a message in it, the turn is cut and the message goes in at once, which needs `send` in `remote.allowedCommands` too. A command that is running in the foreground is ended, once the session took the stop; commands in the background and subagents keep running. It needs `crossSessionInbound: "accept"` in Claude Code and the new `hook.py` (run `scripts/install.sh` again).
+
 ## 2.64.1
 - **Grey Claude Code tabs come back also when VS Code wrote no crash report.** The automatic reload watched only VS Code's own crash dumps. When its crash handler process is gone, no dump is written for any crash, and the tabs stayed grey until a reload by hand. It now reads macOS's crash reports as well, takes only a renderer of this VS Code, and counts the two reports of one crash once.
 

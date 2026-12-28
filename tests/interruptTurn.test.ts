@@ -94,12 +94,8 @@ describe("open foreground calls", () => {
     ["of the same message", (to: string) => [use("bg", "./server.sh", now - 8044, "msg", true)].forEach((l) => append(l, to)), ""],
     ["of a later message", (to: string) => [use("bg", "./server.sh", now - 2000, "later", true)].forEach((l) => append(l, to)), ""],
     ["moved there on a timeout", (to: string) => [use("bg", "./server.sh", now - 9000, "before"), result("bg", now - 7000, { backgroundTaskId: "b1" })].forEach((l) => append(l, to)), ""],
-    ...["Command was moved to the background (ID: b1).", "tick 1\ntick 2\nCommand did not complete within its 120s timeout and was moved to the background (ID: b1)."].map((content): [string, (to: string) => void, string] => [
-      `that a subagent's file calls moved ("${content.slice(0, 20)}")`,
-      (to) => [use("bg", "./server.sh", now - 9000, "agent"), { ...result("bg", now - 6000), message: { content: [{ type: "tool_result", tool_use_id: "bg", content }] } }].forEach((l) => append(l, to)),
-      "sid/subagents",
-    ]),
-    ["a subagent started over 1 MB ago", (to: string) => [use("bg", "./server.sh", now - 7000, "agent", true), result("bg", now - 6000), { type: "user", pad: "x".repeat(1024 * 1024) }, result("later", now - 100)].forEach((l) => append(l, to)), "sid/subagents"],
+    ["of the main turn, cut off by a tail whose first line is dated too early", (to: string) => [{ type: "user", pad: "x".repeat(1024 * 1024) }, result("late", now - 9000)].forEach((l) => append(l, to)), ""],
+    ["of a subagent whose file does not name it yet", (to: string) => append(result("earlier", now - 1800_000), to), "sid/subagents"],
     ["of a subagent", (to: string) => [use("bg", "./server.sh", now - 7000, "agent", true), result("bg", now - 6000)].forEach((l) => append(l, to)), "sid/subagents"],
   ])("does not take a background command %s for the foreground one", async (_name, write, sub) => {
     const f = fake();
@@ -120,6 +116,42 @@ describe("open foreground calls", () => {
     f.kill.mockImplementation(() => { f.state.status = "idle"; });
     expect(await f.run()).toEqual(stopped);
     expect(f.kill.mock.calls).toEqual([[-12000, "SIGTERM"]]);
+  });
+
+  it("takes no background command whose line arrives while ps runs", async () => {
+    const f = fake();
+    append(use());
+    f.ps.mockImplementationOnce(async () => {
+      append(use("bg", "./server.sh", now - 8044, "msg", true));
+      return [claude, shell(12001, "./server.sh")].join("\n");
+    });
+    f.state.rows = [claude, shell(12001, "./server.sh")];
+    expect(await f.run()).toEqual(delayed);
+    expect(f.kill).not.toHaveBeenCalled();
+  });
+
+  it("after the first signal takes only a shell with the whole command", async () => {
+    const f = fake();
+    append(use());
+    f.kill.mockImplementation(() => { f.state.rows = [claude, shell(12001, "./agent-job.sh", "Mon Dec 28 11:00:16 2026")]; });
+    expect(await f.run()).toEqual(delayed);
+    expect(f.kill.mock.calls).toEqual([[-12000, "SIGTERM"]]);
+  });
+
+  it.each([
+    ["'source /home/u/.claude/bin/own-job.sh pytest\\012./slow.sh --all | rtk grep x'", 1],
+    ["'./slow.sh --all | grep x'", 1],
+    ["'source ./venv/bin/activate\\012./slow.sh --all | grep x'", 0],
+    ["'source /home/u/.claude/bin/own-job.sh pytest\\012cat ./slow.sh --all | grep x'", 0],
+  ])("knows a command by what our hooks leave of it while a subagent is active (%s)", async (command, kills) => {
+    const f = fake();
+    append(use("a", "./slow.sh --all | grep x"));
+    fs.mkdirSync(path.join(dir, "sid/subagents"), { recursive: true });
+    append(result("earlier", now - 1000), path.join(dir, "sid/subagents/agent-1.jsonl"));
+    fs.utimesSync(path.join(dir, "sid/subagents/agent-1.jsonl"), new Date(now), new Date(now));
+    f.state.rows = [claude, shell(12000, command)];
+    await f.run();
+    expect(f.kill).toHaveBeenCalledTimes(kills);
   });
 
   it("requires the whole command with two candidates and recognizes rewritten input, redirection inside eval and octal escapes", async () => {

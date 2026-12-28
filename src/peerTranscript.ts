@@ -58,6 +58,29 @@ export interface BashCall {
   commands: string[];
 }
 
+/** Our message in the transcript: its text, when the send began, and its id once the inbox gave one. */
+export interface SentMessage {
+  text: string;
+  from: number;
+  msgId?: string;
+}
+
+interface Scan {
+  /** Claude Code put the message in the session's queue. A message it holds back for the user is never queued. */
+  accepted: boolean;
+  /** the model has the message */
+  delivered: boolean;
+  open: BashCall[];
+  /** when each command that keeps running was up: the time of its tool result, Infinity before one */
+  background: number[];
+}
+
+export interface TurnEvidence extends Pick<Scan, "accepted" | "delivered"> {
+  calls: BashCall[];
+  /** a command that must keep running can be as young as these calls */
+  background: boolean;
+}
+
 function addRewrite(calls: Map<string, BashCall>, attachment: any): void {
   if (attachment?.type !== "hook_success" || typeof attachment.stdout !== "string") return;
   if (attachment.hookEvent && attachment.hookEvent !== "PreToolUse") return;
@@ -74,55 +97,69 @@ function addRewrite(calls: Map<string, BashCall>, attachment: any): void {
   }
 }
 
-export interface TurnEvidence {
-  delivered: boolean;
-  calls: BashCall[];
-  /** the message with the open calls also started a command that must keep running */
-  background: boolean;
+function queued(row: any, sent: SentMessage): boolean {
+  return row.type === "queue-operation" && row.operation === "enqueue" && typeof row.content === "string" &&
+    row.content.includes('from-name="agent-fleet"') && row.content.includes(sent.text) && Date.parse(row.timestamp) >= sent.from;
 }
 
-/** Only calls started by the old turn qualify. Results and delivery evidence can arrive after cutoff. */
-export function turnEvidence(file: string, cutoff: number, msgId?: string): TurnEvidence {
+function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
   const open = new Map<string, BashCall>();
-  const background = new Set<string>();
+  const background = new Map<string, number>();
+  let accepted = false;
   let delivered = false;
   for (const row of transcriptLines(file, (size) => Math.max(0, size - 1024 * 1024))) {
-    if (msgId && row.origin?.msg_id === msgId) delivered = true;
+    if (sent && queued(row, sent)) accepted = true;
+    if (sent?.msgId && row.origin?.msg_id === sent.msgId) delivered = true;
     addRewrite(open, row.attachment);
     const msg = row.message;
     if (!Array.isArray(msg?.content)) continue;
+    const at = Date.parse(row.timestamp);
     for (const block of msg.content) {
-      if (row.type === "user" && block?.type === "tool_result") open.delete(block.tool_use_id);
-      if (row.type !== "assistant" || block?.type !== "tool_use") continue;
-      if (block.name === "Monitor" || (block.name === "Bash" && block.input?.run_in_background)) background.add(msg.id);
-      if (block.name !== "Bash") continue;
-      const at = Date.parse(row.timestamp);
-      const command = block.input?.command;
-      if (!(at <= cutoff) || block.input?.run_in_background || typeof command !== "string" || !command) continue;
-      if (typeof msg.id !== "string" || !msg.id || typeof block.id !== "string" || !block.id) continue;
-      open.set(block.id, { toolId: block.id, messageId: msg.id, at, commands: [command] });
+      if (row.type === "user" && block?.type === "tool_result") {
+        open.delete(block.tool_use_id);
+        // Claude Code also moves a foreground command to the background, on a timeout or on the user's key.
+        if (background.has(block.tool_use_id) || row.toolUseResult?.backgroundTaskId) background.set(block.tool_use_id, at);
+      }
+      if (row.type !== "assistant" || block?.type !== "tool_use" || typeof block.id !== "string" || !block.id) continue;
+      if (block.name === "Monitor" || (block.name === "Bash" && block.input?.run_in_background)) background.set(block.id, Infinity);
+      else if (block.name === "Bash" && at <= cutoff && typeof block.input?.command === "string" && block.input.command && msg.id) {
+        open.set(block.id, { toolId: block.id, messageId: String(msg.id), at, commands: [block.input.command] });
+      }
     }
   }
-  const calls = [...open.values()];
-  const newest = calls.reduce<BashCall | undefined>((latest, c) => !latest || c.at >= latest.at ? c : latest, undefined)?.messageId;
-  return { delivered, calls: calls.filter((c) => c.messageId === newest), background: newest !== undefined && background.has(newest) };
+  return { accepted, delivered, open: [...open.values()], background: [...background.values()] };
 }
 
-function agentRunning(dir: string, since: number): boolean {
+/** `ps` gives whole seconds, so a shell of these calls can seem that much older. */
+export function earliestStart(calls: BashCall[]): number {
+  return Math.floor(Math.min(...calls.map((c) => c.at)) / 1000) * 1000;
+}
+
+/** Only calls started by the old turn qualify. Results and delivery evidence can arrive after cutoff. */
+export function turnEvidence(file: string, cutoff: number, sent?: SentMessage): TurnEvidence {
+  const { accepted, delivered, open, background } = scan(file, cutoff, sent);
+  const newest = open.reduce<BashCall | undefined>((latest, c) => !latest || c.at >= latest.at ? c : latest, undefined)?.messageId;
+  const calls = open.filter((c) => c.messageId === newest);
+  const earliest = earliestStart(calls);
+  return { accepted, delivered, calls, background: background.some((up) => up >= earliest) };
+}
+
+function agentShell(dir: string, changedSince: number, earliest: number): boolean {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const file = path.join(dir, entry.name);
-    if (entry.isDirectory() && agentRunning(file, since)) return true;
-    if (!entry.isFile() || !/^agent-.*\.jsonl$/.test(entry.name) || fs.statSync(file).mtimeMs < since) continue;
-    if (turnEvidence(file, Infinity).calls.length) return true;
+    if (entry.isDirectory() && agentShell(file, changedSince, earliest)) return true;
+    if (!entry.isFile() || !/^agent-.*\.jsonl$/.test(entry.name) || fs.statSync(file).mtimeMs < changedSince) continue;
+    const { open, background } = scan(file, Infinity);
+    if (open.length || background.some((up) => up >= earliest)) return true;
   }
   return false;
 }
 
-/** A subagent's shell is also a child of Claude. If we cannot rule it out, require a command match. */
-export function subagentBashOpen(transcript: string, now: number): boolean {
+/** A subagent's shell is also a child of Claude: whether one can be as young as `earliest`, true when that cannot be read. */
+export function subagentShell(transcript: string, now: number, earliest: number): boolean {
   const dir = path.join(transcript.replace(/\.jsonl$/, ""), "subagents");
   try {
-    return agentRunning(dir, now - 3600_000);
+    return agentShell(dir, Math.min(now - 3600_000, earliest), earliest);
   } catch (e) {
     const err = e as NodeJS.ErrnoException;
     return err.code !== "ENOENT" || err.path !== dir;

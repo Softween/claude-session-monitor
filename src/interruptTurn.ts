@@ -1,24 +1,29 @@
 /**
  * A priority "now" message cuts a Claude turn, except while a foreground
- * Bash call runs. Only that shell's process group may receive SIGTERM.
+ * Bash call runs. Only that shell's process group may receive SIGTERM, and
+ * only once the session took the message.
  */
 import { execFile } from "child_process";
+import * as fs from "fs";
+import * as path from "path";
 import { setTimeout as delay } from "timers/promises";
+import { MONITOR_DIR } from "./core";
 import { readSessionRecord, sendToSession, type PeerSendOk, type PeerSendResult, type SessionRecord } from "./peerSend";
-import { subagentBashOpen, transcriptPath, turnEvidence, type BashCall, type TurnEvidence } from "./peerTranscript";
+import { earliestStart, subagentShell, transcriptPath, turnEvidence, type BashCall, type SentMessage, type TurnEvidence } from "./peerTranscript";
 import type { SessionView } from "./providers/types";
 import { PS } from "./remote";
 import type { CommandOutcome } from "./remoteBridge";
 import { canStart, TIMED_OUT } from "./remoteForward";
-import { sanitizeRemoteLine } from "./remoteInput";
+import { FLEET_STOP, sanitizeRemoteLine } from "./remoteInput";
 
-export const FLEET_STOP = "[fleet-stop]";
 const WAIT_MS = 15_000;
 const POLL_MS = 500;
 const timedOut = { ok: false, message: TIMED_OUT };
 
 export interface InterruptDeps {
   send: typeof sendToSession;
+  /** the installed hook.py knows the stop message; an older one would hand it to the model as a prompt */
+  hookStops(): boolean;
   record(pid: number): SessionRecord | undefined;
   locate(sessionId: string): string | null;
   ps(args: string[], signal: AbortSignal, timeout: number): Promise<string>;
@@ -29,6 +34,13 @@ export interface InterruptDeps {
 
 const nodeDeps: InterruptDeps = {
   send: sendToSession,
+  hookStops: () => {
+    try {
+      return fs.readFileSync(path.join(MONITOR_DIR, "hook.py"), "utf8").includes("fleet-stop");
+    } catch {
+      return false;
+    }
+  },
   record: readSessionRecord,
   locate: transcriptPath,
   ps: (args, signal, timeout) => new Promise((resolve) => {
@@ -66,25 +78,23 @@ function normalized(command: string): string {
   return command.replace(/<\s*\/dev\/null|\\[0-7]{3}|[^A-Za-z0-9]/g, "");
 }
 
+/** The whole command, as the model wrote it or as a hook rewrote it: part of one also fits other commands. */
 function matches(command: string, calls: BashCall[]): boolean {
   const start = command.indexOf("eval ");
   const end = command.lastIndexOf(" && pwd -P >|");
   if (start < 0 || end <= start) return false;
   // The shell can put the stdin redirect inside the quoted eval argument.
   const body = normalized(command.slice(start + 5, end));
-  return calls.some((call) => call.commands.some((text) => {
-    const suffix = normalized(text);
-    return suffix.length > 0 && body.endsWith(suffix);
-  }));
+  return body.length > 0 && calls.some((call) => call.commands.some((text) => normalized(text) === body));
 }
 
 function candidate(rows: ProcessRow[], parent: ProcessRow, { calls, background }: TurnEvidence, file: string, now: number): ProcessRow | undefined {
-  const earliest = Math.floor(Math.min(...calls.map((c) => c.at)) / 1000) * 1000;
+  const earliest = earliestStart(calls);
   let possible = rows.filter((r) =>
     r.ppid === parent.pid && r.pid > 1 && r.pid !== parent.pid && r.pid === r.pgid && r.pgid !== parent.pgid &&
     r.start >= earliest && r.command.includes("/.claude/shell-snapshots/"));
   if (possible.length === 0) return undefined;
-  if (possible.length > 1 || background || subagentBashOpen(file, now)) {
+  if (possible.length > 1 || background || subagentShell(file, now, earliest)) {
     possible = possible.filter((r) => matches(r.command, calls));
   }
   return possible.length === 1 ? possible[0] : undefined;
@@ -92,6 +102,7 @@ function candidate(rows: ProcessRow[], parent: ProcessRow, { calls, background }
 
 interface Turn {
   sent: PeerSendOk;
+  message: SentMessage;
   cutoff: number;
   end: number;
   signal: AbortSignal;
@@ -121,7 +132,7 @@ async function stopBash(turn: Turn, evidence: TurnEvidence, file: string, deps: 
   if (!shell || signalled.has(shell.pid) || signal.aborted || deps.now() >= end) return;
 
   // ps can take time. A result or the incoming message may already have ended the old call.
-  const current = turnEvidence(file, turn.cutoff, sent.msgId);
+  const current = turnEvidence(file, turn.cutoff, turn.message);
   if (current.delivered || current.calls.length !== calls.length || current.calls.some((c, i) => c.toolId !== calls[i].toolId)) return;
   const args = ["-ww", "-p", [parent.pid, shell.pid].join(","), "-o", FIELDS];
   const left = end - deps.now();
@@ -146,7 +157,7 @@ function pending(stop: boolean, open: boolean): CommandOutcome {
 }
 
 async function observe(turn: Turn, stop: boolean, path: string | undefined, deps: InterruptDeps): Promise<CommandOutcome> {
-  const { sent, cutoff, end, signal } = turn;
+  const { sent, message, cutoff, end, signal } = turn;
   let file = path;
   let working = sent.status === "busy";
   while (!signal.aborted) {
@@ -160,10 +171,10 @@ async function observe(turn: Turn, stop: boolean, path: string | undefined, deps
     try {
       if (!file && sent.sessionId) file = deps.locate(sent.sessionId) ?? undefined;
       if (file) {
-        const evidence = turnEvidence(file, cutoff, sent.msgId);
-        const { delivered, calls } = evidence;
+        const evidence = turnEvidence(file, cutoff, message);
+        const { accepted, delivered, calls } = evidence;
         if (!stop && delivered) return { ok: true, message: "turn interrupted; message delivered" };
-        open = working && calls.length > 0;
+        open = working && accepted && calls.length > 0;
         if (open && !delivered && status === "busy" && now < end) await stopBash(turn, evidence, file, deps);
       }
     } catch {
@@ -185,10 +196,12 @@ export async function interruptTurn(
   deps: InterruptDeps = nodeDeps,
 ): Promise<CommandOutcome> {
   const stop = text == null;
-  const checked = sanitizeRemoteLine(text ?? FLEET_STOP);
+  const checked = text == null ? { ok: true as const, line: FLEET_STOP } : sanitizeRemoteLine(text);
   if (!checked.ok) return { ok: false, message: "not delivered via inbox: " + checked.reason };
+  if (stop && !deps.hookStops()) return { ok: false, message: "turn could not be stopped: hook.py on this Mac is out of date" };
   if (signal.aborted || !canStart(deadline, deps.now())) return timedOut;
   const { pid, sessionId } = session;
+  const from = deps.now();
   let sent: PeerSendResult;
   try {
     sent = await deps.send({
@@ -201,5 +214,6 @@ export async function interruptTurn(
   if (signal.aborted) return timedOut;
   if (!sent.ok) return { ok: false, message: sent.code === "idle" ? sent.error : "turn could not be stopped: " + sent.error };
   const end = Math.min(deadline, cutoff + WAIT_MS);
-  return observe({ sent, cutoff, end, signal, signalled: new Set() }, stop, session.transcriptPath, deps);
+  const message = { text: checked.line, from, msgId: sent.msgId };
+  return observe({ sent, message, cutoff, end, signal, signalled: new Set() }, stop, session.transcriptPath, deps);
 }

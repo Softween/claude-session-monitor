@@ -3,9 +3,10 @@ import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { remoteCommands } from "../src/features/remoteCommands";
-import { FLEET_STOP, interruptTurn, type InterruptDeps } from "../src/interruptTurn";
+import { interruptTurn, type InterruptDeps } from "../src/interruptTurn";
 import { turnEvidence } from "../src/peerTranscript";
-import type { PeerSendResult, SendOptions } from "../src/peerSend";
+import { buildContent, type PeerSendResult, type SendOptions } from "../src/peerSend";
+import { FLEET_STOP } from "../src/remoteInput";
 
 vi.mock("vscode", () => ({}));
 
@@ -37,8 +38,8 @@ function use(id = "a", command = "./slow.sh", at = now - 8044, messageId = "msg"
   return { type: "assistant", timestamp: new Date(at).toISOString(), message: { id: messageId, content } };
 }
 
-function result(id: string) {
-  return { type: "user", timestamp: new Date(now + 200).toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id }] } };
+function result(id: string, at = now + 200, toolUseResult?: object) {
+  return { type: "user", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id }] }, toolUseResult };
 }
 
 function shell(pid = 12000, command = "./slow.sh", stamp = start) {
@@ -46,16 +47,18 @@ function shell(pid = 12000, command = "./slow.sh", stamp = start) {
 }
 
 function fake(initial = "busy") {
-  const state = { now, status: initial, rows: [claude, shell()], sessionId: "sid" };
+  const state = { now, status: initial, rows: [claude, shell()], sessionId: "sid", queues: true, hook: true };
   const ac = new AbortController();
   const kill = vi.fn();
   const ps = vi.fn(async (_args: string[]) => state.rows.join("\n"));
   const sleep = vi.fn(async (ms: number) => { state.now += ms; });
-  const send = vi.fn(async (_opts: SendOptions): Promise<PeerSendResult> => ({
-    ok: true, ...view, status: initial, procStart: parentStart, msgId: "mine", socket: "uds", rawResponse: "", confirmed: "inbox-accepted",
-  }));
+  const send = vi.fn(async (opts: SendOptions): Promise<PeerSendResult> => {
+    const timestamp = new Date(state.now).toISOString();
+    if (state.queues) append({ type: "queue-operation", operation: "enqueue", timestamp, content: buildContent(opts.text, opts.name!) });
+    return { ok: true, ...view, status: initial, procStart: parentStart, msgId: "mine", socket: "uds", rawResponse: "", confirmed: "inbox-accepted" };
+  });
   const deps: InterruptDeps = {
-    send, kill, ps, sleep, now: () => state.now, locate: () => file,
+    send, kill, ps, sleep, now: () => state.now, locate: () => file, hookStops: () => state.hook,
     record: () => ({ ...view, status: state.status, sessionId: state.sessionId, procStart: parentStart }),
   };
   const run = (text?: string, deadline = now + 60_000) => interruptTurn(view, text, ac.signal, deadline, deps);
@@ -87,9 +90,17 @@ describe("open foreground calls", () => {
     expect(f.ps.mock.calls[1][0]).toContain("11661,12000");
   });
 
-  it("does not take a background command of the same message for the foreground one that has not started yet", async () => {
+  it.each([
+    ["of the same message", (to: string) => [use("bg", "./server.sh", now - 8044, "msg", true)].forEach((l) => append(l, to)), ""],
+    ["of a later message", (to: string) => [use("bg", "./server.sh", now - 2000, "later", true)].forEach((l) => append(l, to)), ""],
+    ["moved there on a timeout", (to: string) => [use("bg", "./server.sh", now - 9000, "before"), result("bg", now - 7000, { backgroundTaskId: "b1" })].forEach((l) => append(l, to)), ""],
+    ["of a subagent", (to: string) => [use("bg", "./server.sh", now - 7000, "agent", true), result("bg", now - 6000)].forEach((l) => append(l, to)), "sid/subagents"],
+  ])("does not take a background command %s for the foreground one", async (_name, write, sub) => {
     const f = fake();
-    append(use("bg", "./server.sh", now - 8044, "msg", true));
+    fs.mkdirSync(path.join(dir, sub), { recursive: true });
+    const to = sub ? path.join(dir, sub, "agent-1.jsonl") : file;
+    write(to);
+    if (sub) fs.utimesSync(to, new Date(now), new Date(now));
     append(use());
     f.state.rows = [claude, shell(12001, "./server.sh")];
     expect(await f.run()).toEqual(delayed);
@@ -105,19 +116,19 @@ describe("open foreground calls", () => {
     expect(f.kill.mock.calls).toEqual([[-12000, "SIGTERM"]]);
   });
 
-  it("requires text with two candidates and recognizes rewritten input, redirection inside eval and octal escapes", async () => {
+  it("requires the whole command with two candidates and recognizes rewritten input, redirection inside eval and octal escapes", async () => {
     const f = fake();
     append(use());
-    const stdout = JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { command: "rtk echo READY" } } });
+    const stdout = JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { command: "source own-job.sh; rtk echo \"READY\"" } } });
     append({ type: "attachment", attachment: { type: "hook_success", toolUseID: "a", stdout } });
-    const rewritten = shell(12001, "source own-job.sh; rtk echo \\042READY < /dev/null\\042").replace(" < /dev/null &&", " &&");
+    const rewritten = shell(12001, "source own-job.sh; rtk echo \\042READY\\042 < /dev/null").replace(" < /dev/null &&", " &&");
     f.state.rows = [claude, shell(12002, "./slow.sh && other"), rewritten];
     f.kill.mockImplementation(() => { f.state.status = "idle"; });
     expect(await f.run()).toEqual(stopped);
     expect(f.kill.mock.calls).toEqual([[-12001, "SIGTERM"]]);
   });
 
-  it("matches a command suffix while a nested subagent has an open Bash call, even after cutoff", async () => {
+  it("requires the whole command while a nested subagent has an open Bash call, even after cutoff", async () => {
     const f = fake();
     append(use());
     const nested = path.join(dir, "sid/subagents/x/y");
@@ -125,11 +136,14 @@ describe("open foreground calls", () => {
     const agent = path.join(nested, "agent-12.jsonl");
     append(use("agent", "other", now + 1), agent);
     fs.utimesSync(agent, new Date(now), new Date(now));
-    f.state.rows = [claude, shell(12001, "other")];
-    expect(await f.run()).toEqual(delayed);
+    for (const command of ["other", "cat ./slow.sh"]) {
+      f.state.now = now;
+      f.state.rows = [claude, shell(12001, command)];
+      expect(await f.run()).toEqual(delayed);
+    }
     expect(f.kill).not.toHaveBeenCalled();
     f.state.now = now;
-    f.state.rows = [claude, shell(12000, "source own-job.sh; ./slow.sh")];
+    f.state.rows = [claude, shell(12000, "./slow.sh")];
     f.kill.mockImplementation(() => { f.state.status = "idle"; });
     expect(await f.run()).toEqual(stopped);
     expect(f.kill.mock.calls).toEqual([[-12000, "SIGTERM"]]);
@@ -211,6 +225,27 @@ describe("interrupt", () => {
     expect(f.ps).not.toHaveBeenCalled();
   });
 
+  it("kills nothing until the session queued this message, and says the turn did not stop when it never did", async () => {
+    const f = fake();
+    f.state.queues = false;
+    append({ type: "queue-operation", operation: "enqueue", timestamp: new Date(now - 1).toISOString(), content: buildContent(FLEET_STOP, "agent-fleet") });
+    append(use());
+    expect(await f.run()).toEqual({ ok: false, message: "the turn did not stop within 15 s" });
+    f.state.now = now;
+    expect(await f.run("text")).toEqual({ ok: true, message: "delivered via inbox (pending in the session)" });
+    expect(f.ps).not.toHaveBeenCalled();
+    expect(f.kill).not.toHaveBeenCalled();
+  });
+
+  it("sends no stop that an older hook would hand to the model, but still cuts with a message", async () => {
+    const f = fake();
+    f.state.hook = false;
+    expect(await f.run()).toEqual({ ok: false, message: "turn could not be stopped: hook.py on this Mac is out of date" });
+    expect(f.send).not.toHaveBeenCalled();
+    append({ origin: { msg_id: "mine" } });
+    expect(await f.run("text")).toEqual(sent);
+  });
+
   it("waits 15 seconds, then distinguishes an open call from an unconfirmed stop or send", async () => {
     const f = fake();
     append(use("reply", "new", now + 1));
@@ -277,7 +312,7 @@ describe("interrupt", () => {
 
   it("uses the inbox input checks before doing anything", async () => {
     const f = fake();
-    for (const text of ["!pwd", " /command", "#remember", "a\tb", " \n ", "x".repeat(2001)]) {
+    for (const text of ["!pwd", " /command", "#remember", "a\tb", " \n ", "x".repeat(2001), " [fleet-stop]\n"]) {
       expect(await f.run(text)).toEqual({ ok: false, message: "not delivered via inbox: rejected input" });
     }
     expect(f.send).not.toHaveBeenCalled();

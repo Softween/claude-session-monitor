@@ -4,9 +4,9 @@ import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectSessions, parseTranscriptTail } from "../src/core";
-import { FLEET_STOP } from "../src/interruptTurn";
 import { buildContent } from "../src/peerSend";
 import { buildSnapshot } from "../src/remote";
+import { FLEET_STOP } from "../src/remoteInput";
 
 const envelope = buildContent(FLEET_STOP, "agent-fleet");
 const reason = "Turn stopped from Agent Fleet";

@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.64.0
+- **A message from the phone can carry pictures.** A remote `send` may name up to 4 uploaded JPEG or PNG files. The bridge fetches them, checks each against the hash the phone signed, saves them privately and ends the message with their paths, which Claude opens. If one is missing or changed, nothing is delivered and the phone gets the reason.
+- **The remote bridge comes back when you move to another computer.** VS Code keeps the bridge token on the computer in front of you, for its Remote-SSH windows too, so after a move no window had it and the bridge stayed off without a word. The new setting `remote.tokenCommand` names a program that prints the token, for example your password manager's; it runs once, only where no token was ever stored.
+
 ## 2.63.6
 - **The calm reload gives the memory of the Claude Code tabs back.** VS Code shows the tab in front again right after a reload, often in the old process, which then keeps its memory: 653 MB before and 642 MB a minute after in a measurement with ten heavy pages. A text tab now stands in front for about half a minute, the old process ends, and the Claude Code tabs load into a new one (89 MB for the first page). The text tab says what happens and closes by itself, unless you wrote into it.
 - **The window that holds the memory reloads first.** Windows were compared by their running sessions, but a tab keeps its page, and its memory, after its session ended, so a window with few of them could reload in place of the one that mattered. Now every tab shown since the window started counts.

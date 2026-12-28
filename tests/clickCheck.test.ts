@@ -5,7 +5,7 @@ import { ClickCheck, LOOK_FOR_MS, RECHECK_MS, type FrontTab } from "../src/click
 async function click(front: (ms: number) => FrontTab | undefined, later?: string, before: FrontTab = old) {
   let ms = 0;
   const lines: string[] = [];
-  const check = new ClickCheck({ sidOf: () => later, sleep: async (n) => void (ms += n), log: (l) => void lines.push(l) });
+  const check = new ClickCheck({ sidOf: () => later, sleep: async (n) => void (ms += n), now: () => 5000 + ms, log: (l) => void lines.push(l) });
   await check.watch("mine", before, () => front(ms));
   return { ...check.counts, ms, lines };
 }
@@ -18,18 +18,18 @@ it("counts a click that brought the session's tab to the front", async () => {
 });
 it("counts a click that showed nothing", async () => {
   const r = await click(() => old);
-  expect(r).toMatchObject({ right: 0, wrong: 1, last: "mine", ms: LOOK_FOR_MS });
+  expect(r).toMatchObject({ right: 0, wrong: 1, last: { sid: "mine", ts: 20 }, ms: LOOK_FOR_MS });
   expect(r.lines).toEqual(["click: mine was not shown: the tab in front did not change"]);
 });
 it("counts another session's tab only when it still holds that one at the second look", async () => {
   expect(await click(() => tab("t1", "stale"), "mine")).toMatchObject({ right: 1, wrong: 0, ms: LOOK_FOR_MS + RECHECK_MS });
-  expect(await click(() => tab("t1", "third"), "third")).toMatchObject({ right: 0, wrong: 1, last: "mine" });
+  expect(await click(() => tab("t1", "third"), "third")).toMatchObject({ right: 0, wrong: 1, last: { sid: "mine", ts: 110 } });
   expect(await click(() => tab("t1", "third"), undefined)).toMatchObject({ right: 0, wrong: 0 }); // closed meanwhile
 });
 it("judges nothing when the user went elsewhere or clicked on", async () => {
   expect(await click(() => undefined)).toMatchObject({ right: 0, wrong: 0 });
   let wake = (): void => {};
-  const check = new ClickCheck({ sidOf: () => undefined, sleep: () => new Promise((r) => (wake = r)), log: () => {} });
+  const check = new ClickCheck({ sidOf: () => undefined, sleep: () => new Promise((r) => (wake = r)), now: () => 0, log: () => {} });
   const first = check.watch("mine", old, () => old);
   const go = wake;
   void check.watch("next", old, () => old);

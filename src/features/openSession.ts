@@ -111,7 +111,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
   let over = false; // this build no longer runs the window
   kernel.ctx.subscriptions.push({ dispose: () => void (over = true) });
   const sidOf = (tab: unknown): string | undefined => (over ? undefined : claudeTabs(deps.record).find((t) => t.tab === tab)?.sid);
-  const clicks = new ClickCheck({ sidOf, sleep, log });
+  const clicks = new ClickCheck({ sidOf, sleep, now: () => Date.now(), log });
   /** The tab in front, for a click on `v`; undefined when it is no Claude Code tab. */
   function frontTab(v: SessionView): FrontTab | undefined {
     const tab = vscode.window.tabGroups.activeTabGroup?.activeTab;

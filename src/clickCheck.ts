@@ -22,13 +22,14 @@ export interface FrontTab {
 export interface ClickDeps {
   sidOf(tab: unknown): string | undefined; // what that tab is known to hold now; undefined too once it is closed
   sleep(ms: number): Promise<void>;
+  now(): number; // epoch ms
   log(msg: string): void;
 }
 
 export interface ClickCounts {
   right: number;
   wrong: number;
-  last?: string; // the session of the last wrong one
+  last?: { sid: string; ts: number }; // the last wrong one, epoch seconds
 }
 
 const LOOK_EVERY_MS = 250;
@@ -64,7 +65,7 @@ export class ClickCheck {
 
   private wrong(sid: string, why: string): void {
     this.counts.wrong++;
-    this.counts.last = sid;
+    this.counts.last = { sid, ts: Math.floor(this.deps.now() / 1000) };
     this.deps.log(`click: ${sid.slice(0, 8)} was not shown: ${why}`);
   }
 }

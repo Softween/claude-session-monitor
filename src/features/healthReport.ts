@@ -84,7 +84,7 @@ export function healthReport(kernel: Kernel, deps: HealthReportDeps): HealthRepo
       stages.safe("error registry", saveStageErrors);
       write();
       // The next beat reports it: on a busy computer the look at the processes takes seconds.
-      void deps.checkRows().then((r) => void (rowCheck = r)).catch((e: unknown) => stages.fail("row check", e));
+      if (allowed("sharedFiles")) void deps.checkRows().then((r) => void (rowCheck = r)).catch((e: unknown) => stages.fail("row check", e));
       void overseer.tick().catch((e: unknown) => stages.fail("overseer", e));
     },
     start() {

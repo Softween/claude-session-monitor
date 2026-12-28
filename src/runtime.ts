@@ -108,8 +108,8 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     holds: () => remote.held(),
     openTabs: () => sessions.openTabs(),
     checkRows: () => {
-      const processes = readParentPids();
-      return checkRows(rows(), (v) => opener.locate(v, { parentPids: () => processes }), opener.clicks);
+      let processes: ReturnType<typeof readParentPids> | undefined; // one look for all rows, and none when no session runs
+      return checkRows(rows(), (v) => opener.locate(v, { parentPids: () => (processes ??= readParentPids()) }), opener.clicks);
     },
   });
   const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, record, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write });

@@ -496,24 +496,17 @@ export function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>, ms: num
   return Promise.race([run(ac.signal), late]).finally(() => clearTimeout(timer));
 }
 
-interface CappedResponse { headers: { get(name: string): string | null } }
-
-function refuseDeclared(res: CappedResponse, max: number): void {
-  const declared = Number(res.headers.get("content-length"));
-  if (declared > max) throw new Error(`relay response too large (${declared} bytes)`);
-}
+interface CappedResponse { headers: { get(name: string): string | null }; body: AsyncIterable<Uint8Array> | null }
 
 /** A relay response's body text, refused above `max` bytes by its content-length header or by its size. */
-export async function readCappedBody(res: CappedResponse & { text(): Promise<string> }, max = MAX_RESPONSE_BYTES): Promise<string> {
-  refuseDeclared(res, max);
-  const text = await res.text();
-  if (Buffer.byteLength(text, "utf8") > max) throw new Error("relay response too large");
-  return text;
+export async function readCappedBody(res: CappedResponse, max = MAX_RESPONSE_BYTES): Promise<string> {
+  return new TextDecoder().decode(await readCappedBytes(res, max));
 }
 
-/** readCappedBody for a binary body, read chunk by chunk: no more than `max` bytes are ever held. */
-export async function readCappedBytes(res: CappedResponse & { body: AsyncIterable<Uint8Array> | null }, max: number): Promise<Buffer> {
-  refuseDeclared(res, max);
+/** readCappedBody for a binary body, read chunk by chunk: a compressed one may unpack to far more than it declared. */
+export async function readCappedBytes(res: CappedResponse, max: number): Promise<Buffer> {
+  const declared = Number(res.headers.get("content-length"));
+  if (declared > max) throw new Error(`relay response too large (${declared} bytes)`);
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of res.body ?? []) {

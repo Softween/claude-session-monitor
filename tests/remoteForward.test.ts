@@ -159,7 +159,7 @@ function commandsOn(): void {
 
 function response(body: unknown) {
   const text = JSON.stringify(body);
-  return { ok: true, status: 200, headers: { get: (n: string) => (n.toLowerCase() === "content-length" ? String(text.length) : null) }, text: async () => text };
+  return { ok: true, status: 200, headers: { get: (n: string) => (n.toLowerCase() === "content-length" ? String(text.length) : null) }, body: new Blob([text]).stream() };
 }
 
 /**

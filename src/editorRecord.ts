@@ -132,7 +132,7 @@ export class EditorRecord {
  */
 export class TabSessions<T extends object> {
   /** A record written since this began to watch the tabs was read. What the first look paired can be from before their last change. */
-  settled = false;
+  private confirmed = false;
   private sids = new Map<T, string | undefined>();
   private last: readonly { tab: T; label: string }[] | undefined;
   private changedMs = 0; // when the tabs last changed: opened, closed, moved or renamed
@@ -142,6 +142,11 @@ export class TabSessions<T extends object> {
     private readonly record: Pick<EditorRecord, "tabs" | "mtimeMs">,
     private readonly now: () => number = Date.now,
   ) {}
+
+  /** Whether `of` can be relied on for what cannot be taken back; undefined: no record here. */
+  get settled(): boolean | undefined {
+    return this.seen && this.confirmed;
+  }
 
   /** Looks for a change of the tabs (screen order); call it with every tab event, so that the change is dated right. */
   note(tabs: readonly { tab: T; label: string }[]): void {
@@ -163,9 +168,9 @@ export class TabSessions<T extends object> {
       if (!recorded) this.sids.clear();
       else if (this.record.mtimeMs >= this.changedMs) {
         const entries = pairTabs(tabs.map((t) => t.label), recorded);
-        const known = this.settled ? this.sids : new Map<T, string | undefined>();
+        const known = this.confirmed ? this.sids : new Map<T, string | undefined>();
         this.sids = new Map(tabs.map((t, i) => [t.tab, entries[i] ? entries[i]?.sid : known.get(t.tab)]));
-        this.settled ||= watched;
+        this.confirmed ||= watched;
       }
     }
     return tabs.map((t) => this.sids.get(t.tab));

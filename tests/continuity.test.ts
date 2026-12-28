@@ -345,7 +345,7 @@ describe("ContinuityServer", () => {
       activeTabOf: win.activeTabOf,
       reveal: win.reveal,
       focusGroup: win.focusGroup,
-      tabsSettled: () => true,
+      tabsSettled: () => undefined,
       closeTab: win.closeTab,
       userPresent: async () => true,
       gate: openGate(),
@@ -380,7 +380,7 @@ describe("ContinuityServer", () => {
   });
 
   it("closes only what is known to be the session's own tab, not the one left with its name", async () => {
-    const run = async (holds: string | undefined, live: LiveSession[], settled = true) => {
+    const run = async (holds: string | undefined, live: LiveSession[], settled: boolean | undefined = true) => {
       fs.rmSync(path.join(dir, "ext"), { recursive: true, force: true });
       const s = server({ tabsSettled: () => settled, tabs: () => s.win.tabs().map((t) => ({ ...t, sid: t.tab === "c1" ? holds : undefined })) });
       s.win.state.live = live;
@@ -390,6 +390,7 @@ describe("ContinuityServer", () => {
     };
     expect(await run(SID2, [idle(), idle(SID2, "busy")])).toEqual([0, "kept", "another session's tab"]);
     expect(await run(undefined, [idle(SID2, "busy")])).toEqual([0, "kept", "not known whose tab it is"]);
+    expect(await run(undefined, [idle(), idle(SID2, "busy")])).toEqual([0, "kept", "not known whose tab it is"]); // its own tab was just closed, its process is about to end
     expect(await run(SID, [], false)).toEqual([0, undefined, undefined]); // postponed: the record can be from before the tabs last changed
     expect(await run(SID, [])).toEqual([1, "closed", ""]);
   });

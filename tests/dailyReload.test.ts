@@ -40,7 +40,7 @@ import {
   type DecisionInput,
 } from "../src/dailyReload";
 import { MEMORY_GAP_MS, type TabMemory } from "../src/tabMemory";
-import { readLiveSessions } from "../src/wakeTabs";
+import { readLiveSessions, runningSessions } from "../src/wakeTabs";
 import { WindowIdle, type WindowUse } from "../src/windowIdle";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -797,6 +797,22 @@ describe("inFlight", () => {
     const live = [{ sessionId: "mine", status: "busy" }, { sessionId: "theirs", status: "busy" }];
     expect(inFlight(live, ["theirs"], new Set(["mine"]))).toBe(1);
     expect(inFlight(live, [], undefined)).toBe(2);
+  });
+});
+
+describe("runningSessions", () => {
+  it("knows the sessions with a process, and says nothing while the record of one cannot be read", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "running-"));
+    try {
+      fs.writeFileSync(path.join(dir, "11.json"), JSON.stringify({ pid: 11, sessionId: "one" }));
+      fs.writeFileSync(path.join(dir, "12.json"), JSON.stringify({ pid: 12, sessionId: "over" }));
+      fs.writeFileSync(path.join(dir, "13.json"), '{"pid": 13, "sess'); // half written
+      expect(runningSessions(dir, (pid) => pid === 11)).toEqual(new Set(["one"]));
+      expect(runningSessions(dir, (pid) => pid !== 12)).toBeUndefined();
+      expect(runningSessions(path.join(dir, "none"))).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
   });
 });
 

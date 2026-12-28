@@ -307,7 +307,7 @@ export interface ServerDeps<G, T> {
   activeTabOf(group: G): T | undefined;
   reveal(group: G, tab: T): Promise<void>; // make `tab` its group's active tab and focus the group
   focusGroup(group: G): Promise<void>;
-  tabsSettled(): boolean; // the sessions of `tabs` come from a record written while this window was watched (editorRecord.ts)
+  tabsSettled(): boolean | undefined; // the sessions of `tabs` come from a record written while this window was watched (editorRecord.ts); undefined: there is no record
   closeTab(tab: T): PromiseLike<boolean>; // without moving the focus; false: it stayed open
   userPresent(): Promise<boolean>; // somebody used the computer within the last minute
   gate: WakeGate; // automationGate.ts, consulted right before a show and its restore
@@ -462,12 +462,13 @@ export class ContinuityServer<G, T> {
       return;
     }
     // Another session of the same name can go on in the only tab left with it: closed is what is known to be this session's.
+    const settled = this.deps.tabsSettled();
+    if (settled === false) return; // postponed until VS Code has written its record anew
     const holds = plan.ref.sid;
-    if (holds === undefined ? !live : holds !== req.sid) {
+    if (settled ? holds !== req.sid : !live) {
       this.record(req, { result: "kept", detail: holds === undefined ? "not known whose tab it is" : "another session's tab" }, "");
       return;
     }
-    if (!live && !this.deps.tabsSettled()) return; // postponed until VS Code has written its record anew
     let error = "the tab stayed open";
     let closed = false;
     try {

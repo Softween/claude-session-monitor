@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.65.1
+- **Stopping a turn from the phone no longer risks a subagent's command.** The transcript of a subagent names a command only seconds after it started, so the bridge could take a subagent's shell for the turn's own. While a subagent was active in the last hour, only a command whose whole text matches is ended now; in doubt nothing is, and the turn stops when the command ends.
+- **It also recognises more of the turn's own commands.** A line that a hook under `~/.claude` put in front of a command, and `rtk` before a program, no longer hide it.
+
 ## 2.65.0
 - **A turn can be stopped from the phone, and the session stays open.** The new remote command `interrupt` ends the running turn of a Claude session; its process lives on and answers your next message. With a message in it, the turn is cut and the message goes in at once, which needs `send` in `remote.allowedCommands` too. A command that is running in the foreground is ended, once the session took the stop; commands in the background and subagents keep running. It needs `crossSessionInbound: "accept"` in Claude Code and the new `hook.py` (run `scripts/install.sh` again).
 

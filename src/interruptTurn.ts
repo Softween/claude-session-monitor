@@ -74,6 +74,9 @@ function processes(output: string): ProcessRow[] {
   return rows;
 }
 
+/** What our hooks put into a command; the transcript names it only once the command ended. */
+const HOOKED = /^'?source \S*\/\.claude\/.*?(\n|\\012)|\brtk (?=\w)/g;
+
 function normalized(command: string): string {
   return command.replace(/<\s*\/dev\/null|\\[0-7]{3}|[^A-Za-z0-9]/g, "");
 }
@@ -84,17 +87,19 @@ function matches(command: string, calls: BashCall[]): boolean {
   const end = command.lastIndexOf(" && pwd -P >|");
   if (start < 0 || end <= start) return false;
   // The shell can put the stdin redirect inside the quoted eval argument.
-  const body = normalized(command.slice(start + 5, end));
-  return body.length > 0 && calls.some((call) => call.commands.some((text) => normalized(text) === body));
+  const shell = command.slice(start + 5, end);
+  const bodies = [normalized(shell), normalized(shell.replace(HOOKED, ""))];
+  return calls.some((call) => call.commands.some((text) => normalized(text) !== "" && bodies.includes(normalized(text))));
 }
 
-function candidate(rows: ProcessRow[], parent: ProcessRow, { calls, background }: TurnEvidence, file: string, now: number): ProcessRow | undefined {
+// shortcut: a subagent that runs the very same command while the turn's own shell is not up is taken for it, needs a mark on the process
+function candidate(rows: ProcessRow[], parent: ProcessRow, { calls, background }: TurnEvidence, exact: boolean): ProcessRow | undefined {
   const earliest = earliestStart(calls);
   let possible = rows.filter((r) =>
     r.ppid === parent.pid && r.pid > 1 && r.pid !== parent.pid && r.pid === r.pgid && r.pgid !== parent.pgid &&
     r.start >= earliest && r.command.includes("/.claude/shell-snapshots/"));
   if (possible.length === 0) return undefined;
-  if (possible.length > 1 || background || subagentShell(file, now, earliest)) {
+  if (possible.length > 1 || background || exact) {
     possible = possible.filter((r) => matches(r.command, calls));
   }
   return possible.length === 1 ? possible[0] : undefined;
@@ -119,21 +124,21 @@ function unchanged(rows: ProcessRow[], prev: ProcessRow): boolean {
   return rows.some((r) => r.pid === prev.pid && r.ppid === prev.ppid && r.pgid === prev.pgid && r.start === prev.start);
 }
 
-async function stopBash(turn: Turn, evidence: TurnEvidence, file: string, deps: InterruptDeps): Promise<void> {
+async function stopBash(turn: Turn, calls: BashCall[], file: string, deps: InterruptDeps): Promise<void> {
   const { sent, signal, end, signalled } = turn;
-  const { calls } = evidence;
   const remaining = end - deps.now();
   if (signal.aborted || remaining <= 0) return;
   const rows = processes(await deps.ps(["-axwwo", FIELDS], signal, remaining));
   if (signal.aborted || deps.now() >= end) return;
   const parent = rows.find((p) => p.pid === sent.pid);
   if (!parent || (sent.procStart && Date.parse(sent.procStart + " UTC") !== parent.start)) return;
-  const shell = candidate(rows, parent, evidence, file, deps.now());
-  if (!shell || signalled.has(shell.pid) || signal.aborted || deps.now() >= end) return;
 
   // ps can take time. A result or the incoming message may already have ended the old call.
   const current = turnEvidence(file, turn.cutoff, turn.message);
   if (current.delivered || current.calls.length !== calls.length || current.calls.some((c, i) => c.toolId !== calls[i].toolId)) return;
+  const exact = signalled.size > 0 || subagentShell(file, deps.now(), earliestStart(calls));
+  const shell = candidate(rows, parent, current, exact);
+  if (!shell || signalled.has(shell.pid)) return;
   const args = ["-ww", "-p", [parent.pid, shell.pid].join(","), "-o", FIELDS];
   const left = end - deps.now();
   if (signal.aborted || left <= 0) return;
@@ -171,11 +176,10 @@ async function observe(turn: Turn, stop: boolean, path: string | undefined, deps
     try {
       if (!file && sent.sessionId) file = deps.locate(sent.sessionId) ?? undefined;
       if (file) {
-        const evidence = turnEvidence(file, cutoff, message);
-        const { accepted, delivered, calls } = evidence;
+        const { accepted, delivered, calls } = turnEvidence(file, cutoff, message);
         if (!stop && delivered) return { ok: true, message: "turn interrupted; message delivered" };
         open = working && accepted && calls.length > 0;
-        if (open && !delivered && status === "busy" && now < end) await stopBash(turn, evidence, file, deps);
+        if (open && !delivered && status === "busy" && now < end) await stopBash(turn, calls, file, deps);
       }
     } catch {
       /* A transcript can be between writes or a process already gone. Recheck on the next poll. */

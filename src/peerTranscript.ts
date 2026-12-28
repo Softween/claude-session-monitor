@@ -73,7 +73,7 @@ interface Scan {
   open: BashCall[];
   /** when each command that keeps running was up: the time of its tool result, Infinity before one */
   background: number[];
-  /** the time of the oldest line read, -Infinity when the whole file was */
+  /** the time of the first line read, -Infinity when the whole file was */
   from: number;
 }
 
@@ -99,20 +99,12 @@ function addRewrite(calls: Map<string, BashCall>, attachment: any): void {
   }
 }
 
-const MOVED = /^Command (running in background|(did not complete within .{1,20} timeout and )?was moved to the background)/m;
-
-/**
- * Claude Code also moves a foreground command to the background, on a timeout or on the user's key.
- * A subagent's file says so only in the text, often after the output so far.
- */
-function movedToBackground(row: any, content: unknown): boolean {
-  const text = Array.isArray(content) ? content.map((c) => c?.text ?? "").join("\n") : content;
-  return !!row.toolUseResult?.backgroundTaskId || (typeof text === "string" && MOVED.test(text));
-}
+/** Lines are not in time order: one from the queue or a hook can carry a stamp minutes older than its neighbours. */
+const TAIL_SLACK_MS = 600_000;
 
 /** Whether a command that must keep running can be as young as `earliest`; also when the lines read do not reach that far back. */
 function backgroundSince({ background, from }: Scan, earliest: number): boolean {
-  return background.some((up) => up >= earliest) || !(from <= earliest);
+  return background.some((up) => up >= earliest) || !(from <= earliest - TAIL_SLACK_MS);
 }
 
 function queued(row: any, sent: SentMessage): boolean {
@@ -143,7 +135,7 @@ function scan(file: string, cutoff: number, sent?: SentMessage): Scan {
     for (const block of msg.content) {
       if (row.type === "user" && block?.type === "tool_result") {
         open.delete(block.tool_use_id);
-        if (background.has(block.tool_use_id) || movedToBackground(row, block.content)) background.set(block.tool_use_id, at);
+        if (background.has(block.tool_use_id) || row.toolUseResult?.backgroundTaskId) background.set(block.tool_use_id, at);
       }
       if (row.type !== "assistant" || block?.type !== "tool_use" || typeof block.id !== "string" || !block.id) continue;
       if (block.name === "Monitor" || (block.name === "Bash" && block.input?.run_in_background)) background.set(block.id, Infinity);
@@ -169,22 +161,22 @@ export function turnEvidence(file: string, cutoff: number, sent?: SentMessage): 
   return { accepted, delivered, calls, background: calls.length > 0 && backgroundSince(lines, earliestStart(calls)) };
 }
 
-function agentShell(dir: string, changedSince: number, earliest: number): boolean {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+function changed(dir: string, since: number): boolean {
+  return fs.readdirSync(dir, { withFileTypes: true }).some((entry) => {
     const file = path.join(dir, entry.name);
-    if (entry.isDirectory() && agentShell(file, changedSince, earliest)) return true;
-    if (!entry.isFile() || !/^agent-.*\.jsonl$/.test(entry.name) || fs.statSync(file).mtimeMs < changedSince) continue;
-    const lines = scan(file, Infinity);
-    if (lines.open.length || backgroundSince(lines, earliest)) return true;
-  }
-  return false;
+    if (entry.isDirectory()) return changed(file, since);
+    return entry.isFile() && /^agent-.*\.jsonl$/.test(entry.name) && fs.statSync(file).mtimeMs >= since;
+  });
 }
 
-/** A subagent's shell is also a child of Claude: whether one can be as young as `earliest`, true when that cannot be read. */
+/**
+ * A subagent's shell is also a child of Claude: whether one can be as young as `earliest`, true when that cannot be read.
+ * Its file gets the line of a command only seconds after the shell started, so what the file says proves nothing.
+ */
 export function subagentShell(transcript: string, now: number, earliest: number): boolean {
   const dir = path.join(transcript.replace(/\.jsonl$/, ""), "subagents");
   try {
-    return agentShell(dir, Math.min(now - 3600_000, earliest), earliest);
+    return changed(dir, Math.min(now - 3600_000, earliest));
   } catch (e) {
     const err = e as NodeJS.ErrnoException;
     return err.code !== "ENOENT" || err.path !== dir;

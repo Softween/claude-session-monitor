@@ -362,7 +362,7 @@ function gaugeCols(cards){
   return ['Session','Weekly'].concat(sc);
 }
 function gaugeCell(g, old, label, weeklyFull){
-  if(!g) return '<span class="gnil" title="'+(weeklyFull && label==='Session' ? 'Session is not usable until the weekly limit resets' : 'no '+esc(label)+' reading')+'">–</span>';
+  if(!g) return '<span class="gnil" title="'+(weeklyFull && label==='Session' ? 'Session is not usable until the weekly limit resets' : 'no '+esc(label)+' limit reported for this account')+'">–</span>';
   const p = Math.max(0, Math.min(100, Number(g.pct)||0));
   return '<span class="hg'+(g.hot?' hot':p>=70?' warn':'')+(p<=0?' zero':'')+'"><span class="gl">'+esc(g.label)+'</span><span class="gs">'+esc(g.short)+'</span> '+(old?'~':'')+fmtPct(g.pct)+'%'
     + '<i class="hgb"><b style="width:'+p+'%"></b></i></span>';

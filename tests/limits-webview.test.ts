@@ -158,7 +158,7 @@ describe("Usage Limits webview", () => {
     expect(html).toContain("exhausted · 1h");
     expect(html).toContain('<span class="hg hot"><span class="gl">Session</span><span class="gs">S</span> 100%<i class="hgb"><b style="width:100%"></b></i></span><span class="hg"><span class="gl">Weekly</span><span class="gs">W</span> 60%');
     expect(html).toContain('<span class="lhc">Session</span><span class="lhc">Weekly</span>'); // one column header for the table
-    expect(html).toContain('<span class="gnil" title="no Session reading">–</span><span class="hg">'); // Codex has no Session: its Weekly stays in the Weekly column
+    expect(html).toContain('<span class="gnil" title="no Session limit reported for this account">–</span><span class="hg">'); // Codex has no Session: its Weekly stays in the Weekly column
     expect(html).toContain('aria-expanded="true"'); // the active card
     expect((html.match(/data-toggle=/g) ?? [])).toHaveLength(3);
     expect((html.match(/class="bar"/g) ?? []).length).toBe(2); // only the active card body
@@ -343,7 +343,7 @@ describe("Usage Limits webview", () => {
     expect(html).toContain('title="Enterprise">Ent</span>');
     expect(html).toContain('title="Team">Team</span>');
     expect(html).toContain('<span class="gnil" title="Session is not usable until the weekly limit resets">–</span>');
-    expect(html).toContain('<span class="gnil" title="no Session reading">–</span>');
+    expect(html).toContain('<span class="gnil" title="no Session limit reported for this account">–</span>');
     expect(html).toMatch(/<span class="chip" title="exhausted · (1h|59m)[^"]*">exhausted · /);
   });
 

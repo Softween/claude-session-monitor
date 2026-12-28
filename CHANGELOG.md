@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 2.66.0
+- **The calm reload acts earlier and no longer waits forever.** In a window where some session always works it never found a calm moment, and the Claude Code tabs turned grey at 8.3 GB, below the 8.5 GB of the notice. `dailyReloadMemoryGB` is now 5 by default (was 7) and the notice comes from 6.5 GB. After 2 hours over the limit the window reloads with one session still working, whose command is cut off; keyboard and mouse must be idle all the same. The notice's button now reloads at once and says that working sessions are cut off.
+- **For work on the extension itself: a new build can start in an open window.** Until now every new build needed a window reload or a restart of the extension host, and both end the Claude Code sessions of the window. VS Code now starts a small loader that runs the rest from `dist/runtime.js`. With the user setting `claudeSessionMonitor.dev.runtimeDir`, an open window takes over a build that `npm run stage` put into that folder while nothing is under way, and goes back to the build before when the new one does not get through its first refresh. The setting is empty by default, and without it nothing is looked for or swapped.
+- **An answer of the remote relay is read only up to its size limit, also when it is compressed.**
+
 ## 2.65.1
 - **Stopping a turn from the phone no longer risks a subagent's command.** The transcript of a subagent names a command only seconds after it started, so the bridge could take a subagent's shell for the turn's own. While a subagent was active in the last hour, only a command whose whole text matches is ended now; in doubt nothing is, and the turn stops when the command ends.
 - **It also recognises more of the turn's own commands.** A line that a hook under `~/.claude` put in front of a command, and `rtk` before a program, no longer hide it.

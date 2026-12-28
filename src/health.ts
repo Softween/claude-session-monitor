@@ -2,7 +2,8 @@
  * health.ts - this window's health file, ~/.claude/session-monitor/health/<win>.json,
  * rewritten atomically every 30 s: the extension version, each feature's status
  * (ok, error or disabled), the 95th percentile of the recent refresh durations,
- * whether the restart guard is armed, the ended sessions that are still open in a
+ * whether the restart guard is armed, whether every row can be shown (rowCheck.ts),
+ * the ended sessions that are still open in a
  * tab of the window and, while the remote bridge runs, the sessions whose tab or
  * terminal the window holds. <win> is the window key of the debug log and the
  * continuity heartbeat (continuity.ts windowKey). overseerBeat.ts, remoteForward.ts
@@ -10,6 +11,7 @@
  */
 import * as path from "path";
 import { performance } from "perf_hooks";
+import type { RowCheckResult } from "./rowCheck";
 
 export const HEALTH_VERSION = 1;
 export const HEALTH_EVERY_MS = 30_000;
@@ -29,6 +31,7 @@ export interface WindowHealth {
   refreshSamples: number;
   guardArmed: boolean;
   holds?: string[]; // while the remote bridge runs: the sessions whose tab or terminal this window holds (remoteForward.ts)
+  rowCheck?: RowCheckResult; // from the beat after the first
   openTabs?: string[]; // the sessions without a process that this window lists as open because it has their tab (core.ts hasOpenTab)
 }
 
@@ -133,6 +136,7 @@ export interface HealthDeps {
   guardArmed(): boolean;
   holds?(): string[] | undefined; // the sessions this window holds while the remote bridge runs, else undefined
   openTabs?(): string[];
+  rowCheck?(): RowCheckResult | undefined;
   shared(): boolean; // false in observer mode (observerMode.ts sharedFiles): the file is neither written nor removed
   write(file: string, text: string): void; // atomic
   remove(file: string): void;
@@ -147,6 +151,7 @@ export function buildHealth(deps: HealthDeps): WindowHealth {
   const p95 = deps.refresh.p95();
   const holds = deps.holds?.();
   const openTabs = deps.openTabs?.() ?? [];
+  const rowCheck = deps.rowCheck?.();
   return {
     v: HEALTH_VERSION,
     win: deps.win,
@@ -159,6 +164,7 @@ export function buildHealth(deps: HealthDeps): WindowHealth {
     guardArmed: deps.guardArmed(),
     ...(holds ? { holds } : {}),
     ...(openTabs.length ? { openTabs } : {}),
+    ...(rowCheck ? { rowCheck } : {}),
   };
 }
 

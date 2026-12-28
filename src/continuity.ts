@@ -95,6 +95,7 @@ export interface TabRef<G, T> {
   label: string;
   claude: boolean; // a Claude Code panel (webview view type claudeVSCodePanel)
   active: boolean; // its group's active tab
+  sid?: string; // the session it holds, where VS Code's record tells (editorRecord.ts)
 }
 
 export type TabPlan<G, T> =
@@ -186,6 +187,12 @@ export function tryOf(prev: Served | undefined): number {
 export function gateOf(focused: boolean, idleMs: number | undefined, held: Hold["kind"] | undefined): Gate {
   if (focused && !(idleMs !== undefined && idleMs >= IDLE_MIN_MS)) return "user-active";
   return held === "budget" ? "memory" : (held ?? "ok");
+}
+
+/** The tabs that can be session `sid`'s, by title: the one recorded for it, whatever its label is now, else those not known to hold another session. */
+export function tabsFor<G, T>(tabs: ReadonlyArray<TabRef<G, T>>, sid: string, title: string): TabRef<G, T>[] {
+  const own = tabs.find((t) => t.sid === sid);
+  return own ? [{ ...own, label: title }] : tabs.filter((t) => t.sid === undefined);
 }
 
 /**
@@ -300,6 +307,7 @@ export interface ServerDeps<G, T> {
   activeTabOf(group: G): T | undefined;
   reveal(group: G, tab: T): Promise<void>; // make `tab` its group's active tab and focus the group
   focusGroup(group: G): Promise<void>;
+  tabsSettled(): boolean | undefined; // the sessions of `tabs` come from a record written while this window was watched (editorRecord.ts); undefined: there is no record
   closeTab(tab: T): PromiseLike<boolean>; // without moving the focus; false: it stayed open
   userPresent(): Promise<boolean>; // somebody used the computer within the last minute
   gate: WakeGate; // automationGate.ts, consulted right before a show and its restore
@@ -427,7 +435,7 @@ export class ContinuityServer<G, T> {
         continue;
       }
       const attempt = tryOf(this.results.get(req.id));
-      const plan = pickTab(this.deps.tabs(), req.title, attempt);
+      const plan = pickTab(tabsFor(this.deps.tabs(), req.sid, req.title), req.title, attempt);
       if (plan.kind === "none") {
         this.record(req, { result: "no-tab", detail: plan.detail }, ""); // the tab was closed: nothing is opened
         continue;
@@ -447,9 +455,18 @@ export class ContinuityServer<G, T> {
     this.poll(); // the session may have gone on meanwhile
     const req = this.closing.find((r) => r.id === id);
     if (!req || !this.on()) return;
-    const plan = closePlan(this.deps.tabs(), req.title, this.deps.liveSessions().find((s) => s.sessionId === req.sid));
+    const live = this.deps.liveSessions().find((s) => s.sessionId === req.sid);
+    const plan = closePlan(this.deps.tabs(), req.title, live);
     if (plan.kind !== "close") {
       this.record(req, { result: plan.kind, detail: plan.detail }, "");
+      return;
+    }
+    // Another session of the same name can go on in the only tab left with it: closed is what is known to be this session's.
+    const settled = this.deps.tabsSettled();
+    if (settled === false) return; // postponed until VS Code has written its record anew
+    const holds = plan.ref.sid;
+    if (settled ? holds !== req.sid : !live) {
+      this.record(req, { result: "kept", detail: holds === undefined ? "not known whose tab it is" : "another session's tab" }, "");
       return;
     }
     let error = "the tab stayed open";
@@ -476,7 +493,7 @@ export class ContinuityServer<G, T> {
   private async show(req: OpenRequest, attempt: number): Promise<void> {
     const signal = this.deps.gate.signal(); // taken before the checks: a change while they run still cancels the show
     if ((await this.beat(true)) !== "ok" || !(await this.userAway())) return; // postponed: the heartbeat names the gate
-    const plan = pickTab(this.deps.tabs(), req.title, attempt); // the tabs may have changed meanwhile
+    const plan = pickTab(tabsFor(this.deps.tabs(), req.sid, req.title), req.title, attempt); // the tabs may have changed meanwhile
     if (plan.kind !== "reveal" || !this.on()) return;
     if (signal.aborted) {
       this.deps.log(`continuity: ${req.sid.slice(0, 8)} cancelled before the show (${errText(signal.reason)}), request ${req.id}`);

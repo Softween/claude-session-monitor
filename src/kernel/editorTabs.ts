@@ -3,6 +3,7 @@
  * showing a tab by its index (tabFocus.ts), never by stepping through the others.
  */
 import * as vscode from "vscode";
+import { EditorRecord, TabSessions } from "../editorRecord";
 import type { SessionView } from "../providers/types";
 import { focusGroupBySlot, revealTabByIndex, type TabFocusDeps } from "../tabFocus";
 import { pickUniqueLabel } from "../terminalMatch";
@@ -120,6 +121,34 @@ export function loadedClaudeTabs(subscriptions: { dispose(): unknown }[]): () =>
   update([]);
   subscriptions.push(groups.onDidChangeTabs((e) => update(e.closed)), groups.onDidChangeTabGroups(() => update([])));
   return () => seen.size;
+}
+
+/** An open Claude Code tab; `sid`: the session it holds, where VS Code's record tells (editorRecord.ts). */
+export interface ClaudeTab {
+  tab: vscode.Tab;
+  label: string;
+  sid?: string;
+}
+
+/** This window's Claude Code tabs in screen order. */
+function openClaudeTabs(): { tab: vscode.Tab; label: string }[] {
+  const groups = [...vscode.window.tabGroups.all].sort((a, b) => a.viewColumn - b.viewColumn);
+  return groups.flatMap((g) => g.tabs.filter(isClaudePanelTab).map((tab) => ({ tab, label: tab.label })));
+}
+
+/** The same with the session each holds. */
+export function claudeTabs(sessions: TabSessions<vscode.Tab>): ClaudeTab[] {
+  const tabs = openClaudeTabs();
+  const sids = sessions.of(tabs);
+  return tabs.map((t, i) => ({ ...t, sid: sids[i] }));
+}
+
+/** What VS Code recorded in `file` (state.vscdb) of the sessions in this window's tabs. */
+export function tabSessions(file: string | undefined, subscriptions: { dispose(): unknown }[]): TabSessions<vscode.Tab> {
+  const sessions = new TabSessions<vscode.Tab>(new EditorRecord(file));
+  const note = (): void => sessions.note(openClaudeTabs());
+  subscriptions.push(vscode.window.tabGroups.onDidChangeTabs(note), vscode.window.tabGroups.onDidChangeTabGroups(note));
+  return sessions;
 }
 
 /** A Claude Code editor tab (the anthropic.claude-code `claudeVSCodePanel` webview). */

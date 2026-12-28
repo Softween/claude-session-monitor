@@ -525,6 +525,17 @@ export function readLiveSessions(dir = SESSIONS_DIR, alive: (pid: number) => boo
     }));
 }
 
+/** The ids of those sessions; undefined, not known, without such records or while one of a running process cannot be read (it is being written). */
+export function runningSessions(dir = SESSIONS_DIR, alive: (pid: number) => boolean | undefined = pidAlive): Set<string> | undefined {
+  try {
+    const running = fs.readdirSync(dir).filter((n) => /^\d+\.json$/.test(n) && alive(Number.parseInt(n, 10)) === true);
+    const live = readLiveSessions(dir, alive);
+    return live.length < running.length ? undefined : new Set(live.map((s) => s.sessionId));
+  } catch {
+    return undefined;
+  }
+}
+
 /** Parent pid of every process from one `ps` snapshot (the resource sampler's format); undefined when ps failed. */
 export async function readParentPids(run: typeof runTool = runTool): Promise<Map<number, number> | undefined> {
   const out = await run(PS, ["-axo", "pid=,ppid=,pcpu=,rss="], 4000);

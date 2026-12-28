@@ -10,6 +10,7 @@ import {
   gateOf,
   heartbeat,
   pickTab,
+  tabsFor,
   readText,
   restoreAfter,
   servable,
@@ -176,6 +177,14 @@ describe("tab to show", () => {
     expect(pickTab(tabs, "Fix the build", 2)).toEqual({ kind: "reveal", ref: tabs[2], ambiguous: true });
   });
 
+  it("goes to the tab recorded for the session, and to none that is known to hold another", () => {
+    const known = (id: string, label: string, sid?: string) => ({ ...tab("g0", id, label), sid });
+    const tabs = [known("t0", "Fix the build", "other"), known("t1", "Fix the build", "mine"), known("t2", "Fix the build")];
+    expect(tabsFor(tabs, "mine", "Fix the build").map((t) => t.tab)).toEqual(["t1"]);
+    expect(pickTab(tabsFor([known("t1", "Renamed since", "mine")], "mine", "Fix the build"), "Fix the build", 1)).toMatchObject({ kind: "reveal", ambiguous: false });
+    expect(tabsFor(tabs, "third", "Fix the build").map((t) => t.tab)).toEqual(["t2"]);
+  });
+
   it("already the active tab of its group: active", () => {
     expect(pickTab([tab("g0", "t0", "Fix the build", true)], "Fix the build", 1)).toEqual({ kind: "active", ambiguous: false });
     expect(pickTab([tab("g0", "t0", "Fix the build", true), tab("g1", "t1", "Fix the build", true)], "Fix the build", 2)).toEqual({
@@ -336,6 +345,7 @@ describe("ContinuityServer", () => {
       activeTabOf: win.activeTabOf,
       reveal: win.reveal,
       focusGroup: win.focusGroup,
+      tabsSettled: () => undefined,
       closeTab: win.closeTab,
       userPresent: async () => true,
       gate: openGate(),
@@ -367,6 +377,22 @@ describe("ContinuityServer", () => {
     expect(s.win.calls).toEqual(["close c1"]);
     expect(beatFile().served.c1).toMatchObject({ sid: SID, result: "closed", detail: "" });
     expect(s.win.state.live).toEqual([]);
+  });
+
+  it("closes only what is known to be the session's own tab, not the one left with its name", async () => {
+    const run = async (holds: string | undefined, live: LiveSession[], settled: boolean | undefined = true) => {
+      fs.rmSync(path.join(dir, "ext"), { recursive: true, force: true });
+      const s = server({ tabsSettled: () => settled, tabs: () => s.win.tabs().map((t) => ({ ...t, sid: t.tab === "c1" ? holds : undefined })) });
+      s.win.state.live = live;
+      writeRequests(closeRequest("c1"));
+      await cycles(s.srv, 20_000);
+      return [s.win.calls.length, beatFile().served.c1?.result, beatFile().served.c1?.detail];
+    };
+    expect(await run(SID2, [idle(), idle(SID2, "busy")])).toEqual([0, "kept", "another session's tab"]);
+    expect(await run(undefined, [idle(SID2, "busy")])).toEqual([0, "kept", "not known whose tab it is"]);
+    expect(await run(undefined, [idle(), idle(SID2, "busy")])).toEqual([0, "kept", "not known whose tab it is"]); // its own tab was just closed, its process is about to end
+    expect(await run(SID, [], false)).toEqual([0, undefined, undefined]); // postponed: the record can be from before the tabs last changed
+    expect(await run(SID, [])).toEqual([1, "closed", ""]);
   });
 
   it("says so when the process of a closed tab stays", async () => {

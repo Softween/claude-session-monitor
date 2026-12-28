@@ -13,7 +13,7 @@
  * A wake shows a tab whose `claude` process then starts, so wakes (continuity's
  * included) also wait while memory is tight (kern.memorystatus_vm_pressure_level at
  * warn or above, or the pulse daemon at ORANGE or RED where it is installed) and
- * once this window woke 3 tabs in 5 minutes; each such refusal backs the next try
+ * once this window woke 3 tabs in 5 minutes (1 while the processor is overloaded); each such refusal backs the next try
  * off, 30 s doubling up to 2 min. Right before a wake puts the tabs back the
  * switches and Claude Code are checked again; memory is not, since a restore only
  * shows tabs that were visible before and starts no process. A configuration change that
@@ -58,6 +58,7 @@ export const PULSE_MAX_AGE_MS = 2 * 60_000;
 export const WAKE_BUDGET = 3; // wakes per window...
 export const BIG_WAKE_BUDGET = 10; // ...on a computer with BIG_MEMORY or more: one each 30 s, the daemon's own pace
 export const BIG_MEMORY = 48 * 2 ** 30;
+export const BUSY_LOAD = 8; // load per processor core from which on a window wakes one tab in 5 minutes: each start costs seconds of every core
 export const BUDGET_WINDOW_MS = 5 * 60_000; // ...in any 5 minutes
 export const BACKOFF_MS = 30_000; // after a refused wake, doubling with each refusal in a row...
 export const BACKOFF_MAX_MS = 2 * 60_000; // ...up to 2 minutes: a refused try costs one reading of the memory, and tight memory often passes within minutes
@@ -99,6 +100,7 @@ export interface GateDeps {
   masterOn(): boolean; // claudeSessionMonitor.tabAutomation
   featureOn(a: Automation): boolean; // the Claude provider and the automation's own setting
   totalMemory?(): number; // bytes; absent: WAKE_BUDGET
+  loadPerCore?(): number; // the load average of the last minute
   pressureLevel(): Promise<number | undefined>; // kern.memorystatus_vm_pressure_level; undefined: unavailable
   pulseStage(): Promise<string | undefined>; // readPulseStage
   claudeCode(): ClaudeCodeInfo | undefined; // undefined: not installed
@@ -271,8 +273,10 @@ export class AutomationGate {
     if (this.backoff && this.deps.now() < this.backoff.until) return this.backoff.hold;
     const memory = await this.memoryReason();
     if (memory) return { kind: "memory", reason: memory };
-    const budget = (this.deps.totalMemory?.() ?? 0) >= BIG_MEMORY ? BIG_WAKE_BUDGET : WAKE_BUDGET;
-    return this.recentWakes().length >= budget ? { kind: "budget", reason: `${budget} wakes in 5 min` } : undefined;
+    const load = this.deps.loadPerCore?.() ?? 0;
+    const budget = load >= BUSY_LOAD ? 1 : (this.deps.totalMemory?.() ?? 0) >= BIG_MEMORY ? BIG_WAKE_BUDGET : WAKE_BUDGET;
+    const wakes = budget === 1 ? `1 wake in 5 min at load ${Math.round(load)} per core` : `${budget} wakes in 5 min`;
+    return this.recentWakes().length >= budget ? { kind: "budget", reason: wakes } : undefined;
   }
 
   private async admit(a: Automation): Promise<Hold | undefined> {

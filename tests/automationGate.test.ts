@@ -269,6 +269,18 @@ describe("spawn budget", () => {
     expect(await wake.admit()).toEqual({ kind: "budget", reason: "10 wakes in 5 min" });
   });
 
+  it("an overloaded processor allows one wake per 5 minutes, also with much memory", async () => {
+    let load = 8;
+    const h = harness({ totalMemory: () => 64 * 2 ** 30, loadPerCore: () => load });
+    await h.gate.checkCompat();
+    const wake = h.gate.wakeGate("wake");
+    expect(await wake.admit()).toBeUndefined();
+    wake.spend();
+    expect(await wake.hold()).toEqual({ kind: "budget", reason: "1 wake in 5 min at load 8 per core" });
+    load = 7.9;
+    expect(await wake.hold()).toBeUndefined();
+  });
+
   it("each refusal in a row doubles the wait before the next try, from 30 s up to 2 min, without reading memory meanwhile; a wake resets it", async () => {
     const h = harness();
     await h.gate.checkCompat();

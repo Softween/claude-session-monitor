@@ -9,13 +9,13 @@ import { PS, runTool } from "../remote";
 import { ResumeRegistry, isClaudeCliCommand, isClaudeSessionCommand, type ResumeEntry } from "../resumeRegistry";
 import { parseParentPid, pickSessionTerminal, type TerminalCandidate } from "../terminalMatch";
 
-/** Parent chain of `pid` (nearest first), at most 8 levels, stopping at launchd. */
-async function ancestorPids(pid: number | undefined): Promise<number[]> {
+/** Parent chain of `pid` (nearest first; from `known`, every process's parent, when given), at most 8 levels, stopping at launchd. */
+async function ancestorPids(pid: number | undefined, known?: ReadonlyMap<number, number>): Promise<number[]> {
   const out: number[] = [];
   let cur = pid;
   for (let depth = 0; cur && cur > 1 && depth < 8; depth++) {
-    const stdout = await runTool(PS, ["-o", "ppid=", "-p", String(cur)]);
-    const parent = stdout === null ? null : parseParentPid(stdout);
+    const stdout = known ? null : await runTool(PS, ["-o", "ppid=", "-p", String(cur)]);
+    const parent = known ? known.get(cur) : stdout === null ? null : parseParentPid(stdout);
     if (!parent || parent <= 1) break;
     out.push(parent);
     cur = parent;
@@ -51,11 +51,12 @@ export class SessionTerminals {
     labels: string[] = [],
     rivals: string[] = [],
     trace?: TerminalTrace,
+    parents?: () => Promise<ReadonlyMap<number, number> | undefined>, // asked instead of one `ps` per ancestor
   ): Promise<vscode.Terminal | undefined> {
     const terms = vscode.window.terminals;
     const pids = await Promise.all(terms.map((t) => Promise.resolve(t.processId).catch(() => undefined)));
     const candidates = terms.map((t, i) => ({ name: t.name, pid: pids[i] ?? undefined }));
-    const pidChain = v.pid && terms.length ? [v.pid, ...(await ancestorPids(v.pid))] : [];
+    const pidChain = v.pid && terms.length ? [v.pid, ...(await ancestorPids(v.pid, parents && ((await parents()) ?? new Map())))] : [];
     const hit = terms[pickSessionTerminal(candidates, labels, pidChain, rivals)];
     const term = hit ?? this.resumed.liveTerminalFor(v.sessionId);
     if (trace) {

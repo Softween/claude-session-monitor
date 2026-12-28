@@ -7,6 +7,7 @@
  * each the functions of the others it needs, and says what one refresh does. The loader (extension.ts) starts it. Claude state comes from
  * core.ts, Codex metadata and usage from its official app-server and the lifecycle hooks.
  */
+import * as path from "path";
 import * as vscode from "vscode";
 import { MONITOR_DIR } from "./core";
 import { Dismissals } from "./dismissals";
@@ -17,7 +18,7 @@ import { codexFeature } from "./features/codex";
 import { HEALTH_DIR, healthReport } from "./features/healthReport";
 import { limitsPanel } from "./features/limitsPanel";
 import { notificationsFeature } from "./features/notifications";
-import { sessionOpener } from "./features/openSession";
+import { machineLook, sessionOpener } from "./features/openSession";
 import { remoteFeature } from "./features/remote";
 import { resourcesFeature } from "./features/resources";
 import { restartGuardFeature } from "./features/restartGuard";
@@ -32,6 +33,7 @@ import { windowReloads } from "./features/windowReload";
 import { worksFeature } from "./features/works";
 import { AccountState } from "./kernel/accountState";
 import { activationLog } from "./kernel/activationLog";
+import { tabSessions } from "./kernel/editorTabs";
 import { FeatureRegistry, type Kernel } from "./kernel/features";
 import { hostGateway } from "./kernel/host";
 import { promptTyper } from "./kernel/promptTyping";
@@ -42,6 +44,7 @@ import { settings } from "./kernel/settings";
 import { observerMode } from "./observerMode";
 import type { SessionView } from "./providers/types";
 import type { ActiveRuntime, Loader } from "./loadRuntime";
+import { checkRows } from "./rowCheck";
 import { stageGuard } from "./safeStage";
 
 export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRuntime {
@@ -87,7 +90,8 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
   const { sweeping, inThisWindow, rivalLabels } = sweep;
 
   // The two views and the status bar.
-  const opener = sessionOpener(kernel, { terminals });
+  const inTabs = tabSessions(kernel.host.storage && path.join(kernel.host.storage, "state.vscdb"), ctx.subscriptions);
+  const opener = sessionOpener(kernel, { terminals, tabSessions: inTabs, held: () => sessions.held() });
   const scans = transcriptScans(kernel);
   const codex = codexFeature(kernel, { workspaceOnly: () => sessionsView.workspaceOnly(), changed: () => scheduler.request() });
   const resources = resourcesFeature(kernel, () => {
@@ -102,8 +106,12 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     guardArmed: () => restartGuard.armed(),
     holds: () => remote.held(),
     openTabs: () => sessions.openTabs(),
+    checkRows: () => {
+      const machine = machineLook(); // one look for all rows
+      return checkRows(rows(), (v) => opener.locate(v, { machine }), opener.clicks);
+    },
   });
-  const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write });
+  const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, tabSessions: inTabs, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write });
   const sessionsView = sessionsPanel(kernel, {
     rows, accounts, opener, refresh,
     burn: () => burn,
@@ -142,7 +150,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     sweep: (queue, cut) => sweep.resume(queue, "autoResume", cut),
     swept: loader.kept.sweptReset,
   });
-  const automation = tabAutomation(kernel, { rows, observer, autoResumeWanted: autoResume.wanted });
+  const automation = tabAutomation(kernel, { rows, tabSessions: inTabs, observer, autoResumeWanted: autoResume.wanted });
   const remote = remoteFeature(kernel, {
     rows, terminals, register, refresh, disposed, sweeping, rivalLabels, typeIntoFocused, autoResume,
     accounts: claude.accountSwitch.remoteAccounts,

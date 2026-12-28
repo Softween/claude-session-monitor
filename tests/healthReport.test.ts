@@ -25,7 +25,7 @@ function build(win: string, tabs: string[]) {
     allowed: () => true,
     log: () => {},
   } as unknown as Kernel;
-  const report = healthReport(kernel, { stages: stageGuard(() => {}), times: () => new DurationRing(), switches: () => ({}), guardArmed: () => false, holds: () => undefined, openTabs: () => tabs });
+  const report = healthReport(kernel, { stages: stageGuard(() => {}), times: () => new DurationRing(), switches: () => ({}), guardArmed: () => false, holds: () => undefined, openTabs: () => tabs, checkRows: async () => ({ rows: 0, byName: 0, lost: [], clicks: { right: 0, wrong: 0 } }) });
   return { report, file: path.join(HEALTH_DIR, `${win}.json`), close: () => subscriptions.forEach((s) => s.dispose()) };
 }
 

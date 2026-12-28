@@ -504,12 +504,17 @@ export async function readCappedBody(res: CappedResponse & { text(): Promise<str
   return text;
 }
 
-/** readCappedBody for a binary body. */
-export async function readCappedBytes(res: CappedResponse & { arrayBuffer(): Promise<ArrayBuffer> }, max: number): Promise<Buffer> {
+/** readCappedBody for a binary body, read chunk by chunk: no more than `max` bytes are ever held. */
+export async function readCappedBytes(res: CappedResponse & { body: AsyncIterable<Uint8Array> | null }, max: number): Promise<Buffer> {
   refuseDeclared(res, max);
-  const bytes = Buffer.from(await res.arrayBuffer());
-  if (bytes.length > max) throw new Error("relay response too large");
-  return bytes;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    size += chunk.length;
+    if (size > max) throw new Error("relay response too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 /** `sysctl kern.memorystatus_vm_pressure_level` value -> label (macOS: 1 normal, 2 warn, 4 critical). */

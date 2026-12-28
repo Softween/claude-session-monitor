@@ -471,7 +471,9 @@ export class RemoteBridge implements vscode.Disposable {
     if (!images) return cmd;
     if (cmd.type !== "send" || !cmd.text) return "only a message with text can carry pictures";
     const r = await attachImages(cmd.text, images, (id) => this.fetchImage(cfg, id, signal), this.deps.imagesDir);
-    return r.ok ? { ...rest, text: r.text } : r.reason;
+    if (!r.ok) return r.reason;
+    // The downloads take up to 30 s: commands may be off, or the device denied, by now.
+    return (await this.refusal(rest, cfg, signal, false)) ?? { ...rest, text: r.text };
   }
 
   /** One uploaded picture (GET /fleet/uploads/<id>), at most 5 MB; undefined when the relay no longer has it. */

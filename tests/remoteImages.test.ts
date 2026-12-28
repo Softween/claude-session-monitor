@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { IMAGE_KEEP_MS, PICTURE_CHANGED, PICTURE_GONE, PICTURE_NOT_READ, PICTURE_TYPE, attachImages, imageRefs } from "../src/remoteImages";
+import { IMAGE_KEEP_MS, PICTURE_CHANGED, PICTURE_GONE, PICTURE_NOT_READ, PICTURE_NOT_SAVED, PICTURE_TYPE, TEXT_TOO_LONG, attachImages, imageRefs } from "../src/remoteImages";
 
 const JPEG = Buffer.from("ffd8ffe000104a464946", "hex");
 const PNG = Buffer.from("89504e470d0a1a0a0000", "hex");
@@ -20,12 +20,13 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
+const nameOf = (b: Buffer, ext: string) => `${sha(b).slice(0, 32)}.${ext}`;
 const relayOf = (files: Record<string, Buffer>) => async (id: string) => files[id];
 
 describe("attachImages", () => {
-  it("writes each picture privately under its id and ends the message with the paths", async () => {
+  it("writes each picture privately under its hash and ends the message with the paths", async () => {
     const r = await attachImages("buna bak", refs, relayOf({ [A]: JPEG, [B]: PNG }), dir);
-    const files = [path.join(dir, `${A}.jpg`), path.join(dir, `${B}.png`)];
+    const files = [nameOf(JPEG, "jpg"), nameOf(PNG, "png")].map((n) => path.join(dir, n));
     expect(r).toEqual({ ok: true, text: `buna bak [Pictures from the phone, open with Read: ${files[0]} , ${files[1]}]` });
     expect(files.map((f) => fs.readFileSync(f))).toEqual([JPEG, PNG]);
     expect(files.map((f) => fs.statSync(f).mode & 0o777)).toEqual([0o600, 0o600]);
@@ -47,6 +48,24 @@ describe("attachImages", () => {
     expect(failed).toEqual({ ok: false, reason: `${PICTURE_NOT_READ} (HTTP 500)` });
   });
 
+  it("keeps two pictures apart that the relay put under one id", async () => {
+    const first = await attachImages("x", [{ id: A, sha256: sha(JPEG) }], relayOf({ [A]: JPEG }), dir);
+    const second = await attachImages("y", [{ id: A, sha256: sha(PNG) }], relayOf({ [A]: PNG }), dir);
+    expect([first.ok, second.ok]).toEqual([true, true]);
+    expect(fs.readFileSync(path.join(dir, nameOf(JPEG, "jpg")))).toEqual(JPEG);
+  });
+
+  it("answers a reason without the path when the folder cannot be written", async () => {
+    fs.writeFileSync(dir, "a file, not a folder");
+    expect(await attachImages("x", refs, relayOf({ [A]: JPEG, [B]: PNG }), dir)).toEqual({ ok: false, reason: PICTURE_NOT_SAVED });
+  });
+
+  it("refuses a text that would pass 2000 characters with its paths before it fetches anything", async () => {
+    let fetched = 0;
+    const r = await attachImages("x".repeat(1990), refs, async () => (fetched++, JPEG), dir);
+    expect([r, fetched]).toEqual([{ ok: false, reason: TEXT_TOO_LONG }, 0]);
+  });
+
   it("drops pictures older than 7 days when a new one arrives", async () => {
     fs.mkdirSync(dir);
     const now = Date.now();
@@ -55,7 +74,7 @@ describe("attachImages", () => {
       fs.utimesSync(path.join(dir, name), new Date(now - age), new Date(now - age));
     }
     await attachImages("x", [refs[0]], relayOf({ [A]: JPEG }), dir, now);
-    expect(fs.readdirSync(dir).sort()).toEqual([`${A}.jpg`, "recent.jpg"]);
+    expect(fs.readdirSync(dir).sort()).toEqual([nameOf(JPEG, "jpg"), "recent.jpg"].sort());
   });
 });
 

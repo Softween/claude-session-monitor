@@ -279,7 +279,7 @@ function relay(commands: unknown[], contentLength?: string, tokens: unknown[] = 
     calls.push({ url, init });
     if (init.method === "GET") {
       const picture = pictures[/\/fleet\/uploads\/(.+)$/.exec(url)?.[1] ?? ""];
-      if (picture) return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => new Uint8Array(picture).buffer };
+      if (picture) return { ok: true, status: 200, headers: { get: () => null }, body: new Blob([new Uint8Array(picture)]).stream() };
       if (url.endsWith("/fleet/tokens")) return response({ success: true, data: { tokens } });
       if (++polls === 1) return response({ success: true, data: { commands } }, contentLength);
       return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted"))));
@@ -308,7 +308,7 @@ const ARG_NAMES = ["sessionId", "text", "account", "cwd", "enabled", "toolUseId"
 function signed<T extends { type: string; deviceId?: string | null }>(cmd: T, over: Record<string, unknown> = {}): T & { signed: string; sig: string } {
   const withDevice: T = "deviceId" in cmd ? cmd : { ...cmd, deviceId: "phone" };
   const args = Object.fromEntries(Object.entries(cmd).filter(([name]) => ARG_NAMES.includes(name)));
-  const text = JSON.stringify({ v: 1, nonce: randomUUID(), deviceId: withDevice.deviceId, host: "mac", type: cmd.type, args, ts: Date.now(), ...over });
+  const text = JSON.stringify({ v: 1, nonce: randomUUID(), deviceId: withDevice.deviceId, host: "mac", type: cmd.type, args, ts: Date.now(), ...("images" in args ? { v: 2 } : {}), ...over });
   return { ...withDevice, signed: text, sig: sign(null, Buffer.from(text, "utf8"), phoneKey).toString("base64") };
 }
 
@@ -430,8 +430,8 @@ describe("RemoteBridge command loop", () => {
     expect(r.results.map((x) => x.body)).toEqual([{ ok: true, message: "ran" }, { ok: false, message: PICTURE_CHANGED }]);
     expect(executed).toHaveLength(1);
     expect(executed[0].images).toBeUndefined();
-    expect(executed[0].text).toBe(`bak [Pictures from the phone, open with Read: ${path.join(dir, `${id}.png`)}]`);
-    expect(saved).toEqual([`${id}.png`]);
+    expect(executed[0].text).toBe(`bak [Pictures from the phone, open with Read: ${path.join(dir, `${right.slice(0, 32)}.png`)}]`);
+    expect(saved).toEqual([`${right.slice(0, 32)}.png`]);
     expect(r.calls[0].url).toContain("&features=send-images");
   });
 

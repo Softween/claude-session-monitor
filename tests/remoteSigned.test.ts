@@ -154,6 +154,16 @@ describe("checkSigned: a device with a pinned key", () => {
     expect([...taken]).toEqual([NONCE]);
   });
 
+  it("takes a send's pictures from the signed arguments, only under version 2: under 1 an older bridge would leave them out", async () => {
+    const images = [{ id: SESSION, sha256: "ab".repeat(32) }];
+    const send = (v: number, args: Record<string, unknown>) =>
+      checkSigned(relayCmd(envelope({ v, type: "send", args: { sessionId: SESSION, text: "bak", ...args } }), { images: [{ id: "relay", sha256: "x" }] }), deps({ allowed: ["send"] }).d);
+    expect(await send(2, { images })).toMatchObject({ ok: true, cmd: { type: "send", text: "bak", images } });
+    for (const [v, args] of [[1, { images }], [2, {}], [2, { images: [] }], [2, { images: [{ id: "../x", sha256: "ab".repeat(32) }] }], [3, { images }]] as const) {
+      expect(await send(v, args)).toEqual(refused(NOT_READABLE));
+    }
+  });
+
   it("refuses a command without its signed text or signature before anything else, a device without a pinned key included", async () => {
     const { d, taken, lookups, pinAsks } = deps({ pinned: undefined, listed: async () => ({ id: DEVICE, name: "iPhone", pairedAt: 1, publicKey: KEY }) });
     for (const over of [{ signed: undefined, sig: undefined }, { sig: undefined }, { signed: undefined }, { signed: null, sig: null }, { sig: 42 }]) {

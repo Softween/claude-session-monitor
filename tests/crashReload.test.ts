@@ -244,12 +244,14 @@ describe("CrashReloader", () => {
     await reloader.tick();
     expect([h.warned, h.reloads]).toEqual([[NOT_NOW], 0]);
     expect(h.logs.at(-1)).toBe("crash reload: not now, asking again in 10 min");
+    expect(reloader.busy()).toBe(true); // still owed
     await reloader.tick();
     expect(h.warned).toHaveLength(1);
     h.clock += SNOOZE_MS;
     h.answer = undefined;
     await reloader.tick();
     expect([h.warned, h.reloads]).toEqual([[NOT_NOW, NOT_NOW], 1]);
+    expect(reloader.busy()).toBe(false);
   });
 
   it("waits while a tab automation runs, a minute at most", async () => {

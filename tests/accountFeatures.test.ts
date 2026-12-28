@@ -106,7 +106,7 @@ function build() {
   const polled: number[] = []; // the active login's readings that reach the alerts
   const redraws = vi.fn(); // each finished poll asks for one
   const changed = () => void redraws();
-  const vault = loginVault(kernel, { ...shared, usageHeaders: (token) => usageRequest(token).headers });
+  const vault = loginVault(kernel, { ...shared, seedHolds: new Map(), usageHeaders: (token) => usageRequest(token).headers });
   const switcher = accountSwitcher(kernel, { ...shared, vault, syncActive: () => active.syncActive(true), pollUsage: () => usage.pollUsage(true), use: () => null, mayWrite: () => on.writes, changed });
   const active = activeAccountFeature(kernel, { ...shared, changed });
   const capture = captureFeature(kernel, { ...shared, vault, switching: () => on.switching || switcher.switching() });

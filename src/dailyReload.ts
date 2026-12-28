@@ -217,6 +217,11 @@ export class DailyReloader {
     clearTimeout(this.countdownTimer);
   }
 
+  /** A check or its countdown runs, or the user asked for the reload. */
+  busy(): boolean {
+    return this.running || this.asked;
+  }
+
   /** One check; when it says reload, the countdown. Resolves once both are over. */
   async tick(): Promise<void> {
     if (this.running || this.disposed) return;

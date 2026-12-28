@@ -649,6 +649,7 @@
           "type": "string",
           "default": "",
           "scope": "application",
+          "ignoreSync": true,
           "markdownDescription": "For work on this extension only: the absolute path of a folder that `npm run stage` fills. A window that is open takes the build staged there over while nothing is under way, without a restart, and goes back to the build before when the new one does not get through its first refresh. Whatever is staged there runs with the rights of this extension, so the folder must belong to you and be writable by nobody else. Empty: off."
         },
         "claudeSessionMonitor.dev.enableFeatures": {

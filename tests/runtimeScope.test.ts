@@ -41,6 +41,20 @@ function host() {
 }
 
 describe("RuntimeScope", () => {
+  it("a question the runtime left open counts as dismissed once it ended", async () => {
+    const answers: Array<(picked: string) => void> = [];
+    const window = Object.freeze({ tabGroups: Object.freeze({}), showQuickPick: () => new Promise<string>((over) => answers.push(over)) });
+    const scope = new RuntimeScope({ window } as any, { subscriptions: [] } as any, "2.0.0");
+    const ask = () => scope.api.window.showQuickPick(["opus"]);
+    const before = ask();
+    answers[0]("opus");
+    expect(await before).toBe("opus");
+    const open = ask();
+    scope.end();
+    answers[1]("opus");
+    expect(await open).toBeUndefined();
+  });
+
   it("takes back everything the runtime registered, kept or not, but no terminal", () => {
     const { open, secrets, ctx, scope } = host();
     scope.ctx.subscriptions.push(scope.api.commands.registerCommand("a", () => {}));

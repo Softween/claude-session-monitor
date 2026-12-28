@@ -1,7 +1,8 @@
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Build } from "../src/loadRuntime";
 import { markBad, stageRuntime, stagedRuntimes } from "../src/stagedRuntime";
 
@@ -70,6 +71,24 @@ describe("staged runtime", () => {
       fs.chmodSync(file, before);
     }
     taken(stagedRuntimes(0)(dir));
+  });
+
+  it.runIf(process.platform === "darwin")("staging leaves no ACL that lets others write past the mode", () => {
+    fs.mkdirSync(dir);
+    execFileSync("/bin/chmod", ["+a", "everyone allow write,append,delete,add_file,delete_child,file_inherit,directory_inherit", dir]);
+    const { sha256 } = stage();
+    const listed = execFileSync("/bin/ls", ["-lde", dir, path.join(dir, "manifest.json"), path.join(dir, `runtime-${sha256}.js`)], { encoding: "utf8" });
+    expect(listed).not.toContain("allow");
+  });
+
+  it("takes nothing where the system cannot say whose files they are", () => {
+    stage();
+    vi.stubGlobal("process", { ...process, getuid: undefined });
+    try {
+      expect(stagedRuntimes(0)(dir)).toContain("cannot be told who may write");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("takes nothing that is not what the manifest names, or a link", () => {

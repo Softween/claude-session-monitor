@@ -45,7 +45,7 @@ const LOAD_EVERY_SEC = 30;
 const UNRESOLVED_KEY = "csm.resets.unresolvedClaims";
 const UNRESOLVED_MS = 24 * 3_600_000; // then a claim is a new one: an id the server never settles must not block its grant for good
 /** "<accountId>|<grantId>" -> the claim's request_id and the time of its first try. */
-type UnresolvedClaims = Record<string, { id: string; at: number }>;
+export type UnresolvedClaims = Record<string, { id: string; at: number }>;
 
 /** What the section needs of a usage card. */
 interface ResetsCard {
@@ -64,6 +64,7 @@ export interface ResetsFeatureDeps {
   mayClaim(): boolean; // false in observer mode, which tells the user why
   save(file: string, text: string): void; // private and atomic
   changed(): void; // redraw the Usage limits view
+  unanswered: UnresolvedClaims; // this window's own: another window's globalState write can drop the stored one
 }
 
 export interface ResetsFeature extends SwitchableFeature<{ now: number }> {
@@ -80,9 +81,9 @@ export interface ResetsFeature extends SwitchableFeature<{ now: number }> {
 
 export function resetsFeature(kernel: Kernel, deps: ResetsFeatureDeps): ResetsFeature {
   const { log } = kernel;
+  const { unanswered } = deps;
   const { globalState } = kernel.ctx;
   const byAccount = new Map<string, ResetsEntry>();
-  const unanswered: UnresolvedClaims = {}; // this window's own: another window's globalState write can drop the stored one
   const logged = new Map<string, string>(); // accountId -> last logged summary (a debug line only when it changes)
   let claiming = false;
   let done: { at: number } | null = null; // the last finished Use click (at = its click time)

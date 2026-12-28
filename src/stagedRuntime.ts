@@ -5,6 +5,7 @@
  *   runtime-<sha>.js   the build
  *   bad-<sha>.txt      why a window went back from it: no window takes it until it is staged again
  */
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { ensurePrivateDir, writePrivateTextAtomic } from "./kernel/privateFiles";
@@ -21,10 +22,10 @@ const MANIFEST = "manifest.json";
 const buildFile = (dir: string, sha: string): string => path.join(dir, `runtime-${sha}.js`);
 const badFile = (dir: string, sha: string): string => path.join(dir, `bad-${sha}.txt`);
 
-/** The code runs with the rights of this user, so nobody else may be able to change it. */
+/** The code runs with the rights of this user, so nobody else may be able to change it. Owner and mode only: Node shows no ACL, stageRuntime removes them. */
 function onlyMine(what: string, st: fs.Stats): void {
-  const uid = process.getuid?.();
-  if (uid !== undefined && (st.uid !== uid || (st.mode & 0o022) !== 0)) throw new Error(`${what} belongs to another user or others can write to it`);
+  if (!process.getuid) throw new Error("on this system it cannot be told who may write to it");
+  if (st.uid !== process.getuid() || (st.mode & 0o022) !== 0) throw new Error(`${what} belongs to another user or others can write to it`);
 }
 
 function readMine(file: string): Buffer {
@@ -77,6 +78,7 @@ export function markBad(build: Build, why: string): void {
 /** Stages `bytes`; the builds staged before go, a window that runs one of them has it in memory. */
 export function stageRuntime(dir: string, bytes: Buffer, baseVersion: string, nowMs: number): Manifest {
   ensurePrivateDir(dir);
+  if (process.platform === "darwin") execFileSync("/bin/chmod", ["-N", dir]); // an ACL would let others in past the mode, and into each new file
   const sha256 = buildOf("", bytes, "").id;
   const manifest: Manifest = { apiVersion: RUNTIME_API, version: `${baseVersion}+${sha256.slice(0, 8)}`, sha256, stagedAt: new Date(nowMs).toISOString() };
   writePrivateTextAtomic(buildFile(dir, sha256), bytes);

@@ -6,6 +6,7 @@
 import type { ActiveRuntime, Build } from "./loadRuntime";
 
 const FIRST_REFRESH_MS = 30_000;
+const LAST_WORK_MS = 75_000; // a remote command gets 60 s, then its answer goes out
 
 /** A started build. `stop` takes back everything it registered. */
 export interface Started extends ActiveRuntime {
@@ -74,6 +75,8 @@ export class RuntimeSwitch {
     if (this.closed) return;
     if (why === undefined) return this.tell([`${old.build.version} -> ${next.version} in ${Date.now() - began} ms`, ...notes].filter(Boolean).join("; "));
     this.refused.add(next);
+    await this.lastWork();
+    if (this.closed) return;
     notes.push(attempt(() => this.end()), attempt(() => this.deps.reject(next, why)));
     try {
       this.current = { build: old.build, runtime: this.deps.start(old.build) };
@@ -88,10 +91,9 @@ export class RuntimeSwitch {
     try {
       const runtime = this.deps.start(build);
       this.current = { build, runtime };
-      const late = new Promise<never>((_, reject) => {
-        this.timer = setTimeout(() => reject(new Error(`no first refresh within ${FIRST_REFRESH_MS / 1000} s`)), FIRST_REFRESH_MS);
-      });
-      await Promise.race([runtime.firstRefresh, late]);
+      const late = new Promise<true>((over) => (this.timer = setTimeout(over, FIRST_REFRESH_MS, true)));
+      if (await Promise.race([runtime.firstRefresh, late])) return `no first refresh within ${FIRST_REFRESH_MS / 1000} s`;
+      await Promise.race([runtime.settled, late]); // work in the background may take longer, only its failures count
       const failed = runtime.failed().filter((stage) => !before.includes(stage));
       return failed.length ? `failed: ${failed.join(", ")}` : undefined;
     } catch (e) {
@@ -99,6 +101,19 @@ export class RuntimeSwitch {
     } finally {
       clearTimeout(this.timer);
     }
+  }
+
+  /** A build that failed acted all the same: a message it is sending gets its answer, or the sender would send it twice. */
+  private async lastWork(): Promise<void> {
+    const until = Date.now() + LAST_WORK_MS;
+    const busy = (): boolean => {
+      try {
+        return !!this.current?.runtime.busy().length;
+      } catch {
+        return false; // broken there too
+      }
+    };
+    while (!this.closed && Date.now() < until && busy()) await new Promise((over) => (this.timer = setTimeout(over, 250)));
   }
 
   private end(): void {

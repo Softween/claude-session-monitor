@@ -8,6 +8,7 @@ const [v1, v2, v3] = ["v1", "v2", "v3"].map(build);
 interface Behaviour {
   throws?: string;
   refresh?: Promise<void>;
+  settled?: Promise<void>;
   failed?: string[];
   stuck?: string; // stop() throws
 }
@@ -25,7 +26,7 @@ function setup(how: Record<string, Behaviour> = {}) {
   const runtimes = new RuntimeSwitch(
     {
       start(b) {
-        const { throws, refresh, failed, stuck } = w.how[b.version] ?? {};
+        const { throws, refresh, settled, failed, stuck } = w.how[b.version] ?? {};
         w.events.push(`start ${b.version}`);
         if (throws) throw new Error(throws);
         return {
@@ -33,6 +34,7 @@ function setup(how: Record<string, Behaviour> = {}) {
           busy: () => w.busy,
           failed: () => failed ?? [],
           firstRefresh: refresh ?? Promise.resolve(),
+          settled: settled ?? Promise.resolve(),
           stop() {
             w.events.push(`stop ${b.version}`);
             if (stuck) throw new Error(stuck);
@@ -109,6 +111,38 @@ describe("RuntimeSwitch", () => {
     await vi.advanceTimersByTimeAsync(1);
     await taken;
     expect(w.events.slice(3)).toEqual(["stop v2", "reject v2: no first refresh within 30 s", "start v1"]);
+  });
+
+  it("stays with a build whose work in the background takes longer, unless some of it failed by then", async () => {
+    const { w, take } = setup({ v2: { settled: never }, v3: { settled: never, failed: ["codex"] } });
+    const slow = take(v2);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await slow;
+    expect(w.log).toEqual(["v2| runtime: v1 -> v2 in N ms"]);
+    const failing = take(v3);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failing;
+    expect(w.log.at(-1)).toBe("v2| runtime: v3 failed, back on v2: failed: codex");
+  });
+
+  it("lets a build that failed finish what it has under way, for 75 s at most", async () => {
+    const { w, take } = setup({ v2: { failed: ["limits"] }, v3: { failed: ["limits"] } });
+    w.wanted = v2;
+    const first = take(v2);
+    w.busy = ["remote command"];
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(w.events).toEqual(["start v1", "stop v1", "start v2"]);
+    w.busy = [];
+    await vi.advanceTimersByTimeAsync(250);
+    await first;
+    expect(w.events.slice(3)).toEqual(["stop v2", "reject v2: failed: limits", "start v1"]);
+    const second = take(v3);
+    w.busy = ["remote command"];
+    await vi.advanceTimersByTimeAsync(74_999);
+    expect(w.events.at(-1)).toBe("start v3");
+    await vi.advanceTimersByTimeAsync(1);
+    await second;
+    expect(w.events.at(-1)).toBe("start v1");
   });
 
   it("goes back when a stage failed that did not fail before", async () => {

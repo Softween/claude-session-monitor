@@ -237,7 +237,7 @@ export class RemoteBridge implements vscode.Disposable {
   }
 
   busy(): boolean {
-    return this.handling > 0;
+    return this.handling > 0 || this.forwarder.busy();
   }
 
   private async handle<T>(work: () => Promise<T>): Promise<T> {

@@ -6,7 +6,7 @@
  * staged in the folder claudeSessionMonitor.dev.runtimeDir names, none by default.
  */
 import * as vscode from "vscode";
-import { embeddedBuild, loadRuntime, type Build, type Loader, type ViewId } from "./loadRuntime";
+import { embeddedBuild, loadRuntime, type Build, type Kept, type ViewId } from "./loadRuntime";
 import { sharedGuard } from "./restartGuard";
 import { RuntimeScope } from "./runtimeScope";
 import { RuntimeSwitch, type Started } from "./runtimeSwitch";
@@ -26,7 +26,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const embedded = embeddedBuild((ctx.extension?.packageJSON as { version?: string } | undefined)?.version ?? "0.0.0");
   const views = new ViewHost();
   const restartGuard = sharedGuard(ctx);
-  const resumeTerminals: Loader["resumeTerminals"] = new Map();
+  const kept: Kept = { resumeTerminals: new Map(), seedHolds: new Map(), unansweredClaims: {}, sweptReset: { fireAt: 0 } };
 
   const start = (build: Build): Started => {
     const scope = new RuntimeScope(vscode, ctx, build.version);
@@ -34,7 +34,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       const active = loadRuntime(build, scope.api).activate(scope.ctx, {
         registerView: (id, provider) => views.drawWith(id, provider, scope),
         restartGuard,
-        resumeTerminals,
+        kept,
       });
       views.redraw();
       return { ...active, stop: () => scope.end() };

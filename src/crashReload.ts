@@ -249,6 +249,11 @@ export class CrashReloader {
     clearInterval(this.interval);
   }
 
+  /** A reload is owed: another CrashReloader would take the report for an old one. */
+  busy(): boolean {
+    return this.pending !== undefined;
+  }
+
   /** One look at the folders; a renderer crash, or one still owed after "Not now", leads to the reload. */
   async tick(): Promise<void> {
     if (this.running || this.disposed) return;

@@ -59,7 +59,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
 
   // What the features share.
   const accounts = new AccountState(config); // tokens are in SecretStorage, everything else about the logins in here
-  const terminals = new SessionTerminals(loader.resumeTerminals);
+  const terminals = new SessionTerminals(loader.kept.resumeTerminals);
   const dismissals = new Dismissals(ctx.globalState);
   const rows = (): SessionView[] => sessions.rows();
 
@@ -112,7 +112,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     codexHealth: () => codex.snapshot().health,
     automationNotice: () => automation.gate.notice(),
   });
-  const claude = claudeAccounts(kernel, { accounts, observer, usageAlerts: (gauges) => notifications.usage(gauges), pollCodex: () => codex.poll(true), changed: () => limitsView.redraw() });
+  const claude = claudeAccounts(kernel, { accounts, kept: loader.kept, observer, usageAlerts: (gauges) => notifications.usage(gauges), pollCodex: () => codex.poll(true), changed: () => limitsView.redraw() });
   const burn = burnFeature(kernel, { rows, show: (payload) => limitsView.updateBurn(payload), open: (v) => void opener.jumpToSession(v) });
   const limitsView = limitsPanel(kernel, {
     stages, rows, accounts, codex,
@@ -140,6 +140,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     sweeping,
     inThisWindow,
     sweep: (queue) => sweep.resume(queue, "autoResume"),
+    swept: loader.kept.sweptReset,
   });
   const automation = tabAutomation(kernel, { rows, observer, autoResumeWanted: autoResume.wanted });
   const remote = remoteFeature(kernel, {
@@ -159,7 +160,8 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
   const polls = new FeatureRegistry<{ now: number }>(stages);
   const accountPolls = new FeatureRegistry<{ now: number }>(stages);
   const features = new FeatureRegistry<FoundSessions & { views: SessionView[] }>(stages);
-  let drawn = false; // the Sessions view got its rows
+  let drawn = (): void => {};
+  const sessionsDrawn = new Promise<void>((over) => (drawn = over));
   async function cycle(c: Cycle): Promise<void> {
     sessionsView.checkProviderFilter();
     polls.refresh(c);
@@ -169,7 +171,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     const found = await sessions.collect(c);
     if (!found) return;
     features.refresh({ ...found, views: sessionsView.filter(found) });
-    drawn = true;
+    drawn();
   }
 
   // Before anything starts: an id another extension took stops the activation with nothing running.
@@ -189,7 +191,8 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
   ctx.subscriptions.push(burning, features.register(autoResume));
   automation.start(features);
   if (allowed("restartGuard")) features.register(restartGuard).start();
-  for (const reload of windowReloads(kernel, { rows, probes: automation.probes, busy: () => automation.wake.busy() || sweeping() })) features.register(reload).start();
+  const reloads = windowReloads(kernel, { rows, probes: automation.probes, busy: () => automation.wake.busy() || sweeping() });
+  for (const reload of reloads) features.register(reload).start();
   features.register(notifications);
   features.register(resources);
 
@@ -197,12 +200,13 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
   for (const { command, feature } of observer.offCommands()) register({ [command]: () => observer.actionAllowed(feature) });
 
   health.start();
-  const firstRefresh = new Promise<void>((over) =>
+  const refreshed = new Promise<void>((over) =>
     scheduler.start(() => {
       health.observe();
       over();
     }),
-  ).then(async () => void (await Promise.all([polls, accountPolls, features].map((registry) => registry.settled()))));
+  );
+  const firstRefresh = refreshed.then(() => sessionsDrawn);
 
   // Another build waits for these (runtimeSwitch.ts); whatever else is under way ends by itself or starts anew.
   const underWay: Record<string, () => boolean> = {
@@ -213,11 +217,13 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     "account switch": claude.accountSwitch.switching,
     "claude-switch run": claude.claudeSwitch.busy,
     "limit reset": claude.resets.busy,
+    "window reload": () => reloads.some((reload) => reload.busy()),
   };
   return {
     log,
     busy: () => Object.keys(underWay).filter((what) => underWay[what]()),
-    failed: () => [...stages.lastFailures().keys(), ...(drawn ? [] : ["sessions not drawn"])],
+    failed: () => [...stages.lastFailures().keys()],
     firstRefresh,
+    settled: firstRefresh.then(async () => void (await Promise.all([polls, accountPolls, features].map((registry) => registry.settled())))),
   };
 }

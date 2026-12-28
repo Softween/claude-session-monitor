@@ -10,6 +10,7 @@ import { claudeLogin } from "../kernel/claudeLogin";
 import type { Kernel } from "../kernel/features";
 import { writePrivateTextAtomic } from "../kernel/privateFiles";
 import type { Commands } from "../kernel/router";
+import type { Kept } from "../loadRuntime";
 import { loginKeySuffix, loginStore } from "../loginScope";
 import { readPinnedHost } from "../machineHost";
 import type { ObserverMode } from "../observerMode";
@@ -24,17 +25,18 @@ import { usageFeature } from "./usage";
 
 export interface ClaudeAccountsDeps {
   accounts: AccountState;
+  kept: Pick<Kept, "seedHolds" | "unansweredClaims">;
   observer: Pick<ObserverMode, "actionAllowed" | "notice">;
   usageAlerts(gauges: readonly OfficialGauge[]): void; // the active login's fresh usage
   pollCodex(): Promise<void>; // now, with a manual refresh of the usage
   changed(): void; // redraw the Usage limits view
 }
 
-export function claudeAccounts(kernel: Kernel, { accounts, observer, usageAlerts, pollCodex, changed }: ClaudeAccountsDeps) {
+export function claudeAccounts(kernel: Kernel, { accounts, kept, observer, usageAlerts, pollCodex, changed }: ClaudeAccountsDeps) {
   const logins = loginStore(kernel.ctx.secrets, loginKeySuffix(vscode.env.remoteName, readPinnedHost() ?? os.hostname())); // every stored Claude login (loginScope.ts)
   const shared = { accounts, login: claudeLogin(), logins };
   const mayWrite = (): boolean => observer.actionAllowed("accountWrites");
-  const vault = loginVault(kernel, { ...shared, usageHeaders: (token) => resets.usageRequest(token).headers });
+  const vault = loginVault(kernel, { ...shared, seedHolds: kept.seedHolds, usageHeaders: (token) => resets.usageRequest(token).headers });
   const claudeSwitch = claudeSwitchCli(kernel, { accounts, syncActive: () => activeAccount.syncActive(true), refusal: () => observer.notice("accountWrites"), changed });
   const accountSwitch = accountSwitcher(kernel, {
     ...shared,
@@ -65,6 +67,7 @@ export function claudeAccounts(kernel: Kernel, { accounts, observer, usageAlerts
     credentials: vault.claimCredentials,
     mayClaim: mayWrite,
     save: writePrivateTextAtomic,
+    unanswered: kept.unansweredClaims,
     changed,
   });
   const commands: Commands = {

@@ -1,12 +1,14 @@
 /**
  * What one runtime gets as `vscode` and `ctx`: the loader's own, except that everything it registers is
  * remembered, so that end() takes all of it back, also from a build that failed halfway through its start.
+ * A question still open then counts as dismissed: its answer would start work nothing can stop any more.
  * Terminals stay: they outlive the build that opened them. Timers and processes are the runtime's own to
  * end; the smoke test fails on a timer that is left.
  */
 import type * as vscode from "vscode";
 
 const REGISTERS = /^(?:on[A-Z]|register|create(?!Terminal$))/; // the calls of the API that return a Disposable
+const ASKS = /^show(?:QuickPick|InputBox|\w+Message|\w+Dialog)$/;
 const NAMESPACES = ["authentication", "commands", "comments", "debug", "env", "extensions", "languages", "notebooks", "scm", "tasks", "tests", "window", "workspace"] as const;
 
 export class RuntimeScope {
@@ -55,12 +57,18 @@ export class RuntimeScope {
         if (Object.hasOwn(own, key)) return Reflect.get(own, key);
         const value: unknown = Reflect.get(target, key);
         if (typeof value !== "function") return value;
-        if (typeof key !== "string" || !REGISTERS.test(key)) return value.bind(target);
+        if (typeof key !== "string") return value.bind(target);
+        if (ASKS.test(key)) return async (...args: unknown[]) => this.unlessEnded(await value.apply(target, args));
+        if (!REGISTERS.test(key)) return value.bind(target);
         return (...args: unknown[]) => this.remember(value.apply(target, args));
       },
       set: (_, key, value) => this.ended || Reflect.set(target, key, value),
       has: (_, key) => key in own || key in target,
     });
+  }
+
+  private unlessEnded<T>(answer: T): T | undefined {
+    return this.ended ? undefined : answer;
   }
 
   private remember<T>(made: T): T {

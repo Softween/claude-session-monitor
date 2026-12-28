@@ -26,10 +26,11 @@ Press `F5` in VS Code to launch an Extension Development Host with the extension
 
 Set `claudeSessionMonitor.dev.runtimeDir` (user settings) to an absolute folder path and run
 `npm run stage -- <folder>`; without a folder it stages in `~/.claude/session-monitor/runtime`. An open window
-looks there every 5 s and takes the build over while no tab automation, remote command or account switch is under way, without a
-restart of the extension host. When the new build throws, or a stage of its first refresh fails or is not over
-within 30 s, the window goes back to the build before and marks the new one as bad; staging it again retries it.
-`csm-debug.log` has a `runtime:` line for each of these.
+looks there every 5 s and takes the build over while no tab automation, remote command, account switch or window
+reload is under way, without a restart of the extension host. When the new build throws, does not list the sessions
+within 30 s, or a stage of its first refresh fails, the window goes back to the build before and marks the new one as
+bad; staging it again retries it. `csm-debug.log` has a `runtime:` line for each of these. The new build starts as after
+a window reload: a list filter is off again, a usage warning may come a second time.
 
 Only `dist/runtime.js` changes this way. A change to `package.json`, the loader (`src/extension.ts` and what it
 imports) or `RUNTIME_API` (`src/loadRuntime.ts`) needs an installed version and a new window.

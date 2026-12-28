@@ -78,6 +78,7 @@ export interface TxInfo {
   convKind: ConvKind;
   convType?: "user" | "assistant";
   ownTs?: number; // epoch seconds of the newest real reply or prompt the user typed: work done here, not in a new tab
+  userTs?: number; // ...of the newest prompt the user typed
   limit?: LimitInfo; // set only when convKind === "api_error" AND status 429
   activityTs: number; // newest ts across all lines (incl. hook/meta attachments)
   mtimeMs: number;
@@ -541,7 +542,7 @@ function foldLines(info: TxInfo, lines: string[], lastUse: LastUse | undefined):
       }
     }
 
-    if (typedByUser(obj)) info.ownTs = ts;
+    if (typedByUser(obj)) info.ownTs = info.userTs = ts;
 
     // The Fleet hook wrote idle just before Claude appended the inbound prompt and this stop.
     // Only the system confirmation closes the turn. A user can type the same words.
@@ -797,7 +798,12 @@ export interface ResolveOpts {
   txPath?: string; // fallback transcript path (when no hook file)
   effort?: EffortSettings; // settings.json effort keys (see effectiveEffort)
   closingMarkers?: boolean; // surface the closing status line on "your turn" sessions (default off)
-  moved?: ReadonlyMap<string, number>; // readMoves
+  moved?: ReadonlyMap<string, Move>; // readMoves
+}
+
+export interface Move {
+  ts: number; // what was written in the session up to then went along
+  handedOver: boolean; // the session gave its work away itself (relay), it was not stopped by a limit or a crash
 }
 
 /**
@@ -805,14 +811,14 @@ export interface ResolveOpts {
  * went along: the move, or when relay passed a later message of the user on (`passed`). One that `continuity resume`
  * took back since (`.back`) is left out.
  */
-export async function readMoves(ids: Iterable<string>, dir = path.join(HOME, ".claude", "state", "relay", "rescued")): Promise<Map<string, number>> {
+export async function readMoves(ids: Iterable<string>, dir = path.join(HOME, ".claude", "state", "relay", "rescued")): Promise<Map<string, Move>> {
   const names = new Set(await fs.promises.readdir(dir).catch((): string[] => []));
-  const moves = new Map<string, number>();
+  const moves = new Map<string, Move>();
   const read = async (id: string): Promise<void> => {
     try {
       const mark = JSON.parse(await fs.promises.readFile(path.join(dir, `${id}.json`), "utf8"));
       const back = names.has(`${id}.back`) ? (await fs.promises.stat(path.join(dir, `${id}.back`))).mtimeMs / 1000 : 0;
-      if (back <= mark.ts) moves.set(id, Math.max(mark.ts, mark.passed ?? 0));
+      if (back <= mark.ts) moves.set(id, { ts: Math.max(mark.ts, mark.passed ?? 0), handedOver: mark.kind === "relay" });
     } catch {
       // unreadable or malformed: nothing was moved
     }
@@ -942,8 +948,10 @@ function resolve(
 
   // Whatever stopped it (a limit, a reload in the middle of a turn), a session whose work goes on in another tab waits for
   // nothing. What other sessions and timers still send to it changes nothing; its own reply or the user's prompt does.
-  const movedTs = opts.moved?.get(sessionId);
-  if (bucket !== "ended" && bucket !== "unknown" && movedTs !== undefined && movedTs >= (tx?.ownTs ?? 0)) {
+  // One that handed its work over still answers such messages: there only the user's prompt or an open question counts.
+  const move = opts.moved?.get(sessionId);
+  const since = move?.handedOver && !tx?.askPending ? tx?.userTs : tx?.ownTs;
+  if (bucket !== "ended" && bucket !== "unknown" && move && move.ts >= (since ?? 0)) {
     bucket = "attention";
     sub = MOVED;
     resetText = limitKind = undefined;
@@ -1150,7 +1158,7 @@ export interface CollectOpts {
   showEnded?: boolean; // default false: closed/ended sessions are hidden entirely
   effortSettings?: EffortSettings; // injectable for tests; default readEffortSettings()
   closingMarkers?: boolean; // default false: no closing status line (claudeSessionMonitor.closingStatusMarkers)
-  moved?: ReadonlyMap<string, number>; // ResolveOpts.moved
+  moved?: ReadonlyMap<string, Move>; // ResolveOpts.moved
   phantomGraceSec?: number; // default 600
   pidAlive?: (pid?: number) => boolean | undefined; // injectable for tests
   resumePids?: Map<string, number>; // session id -> pid of the live terminal this window resumed it in

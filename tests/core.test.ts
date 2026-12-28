@@ -385,6 +385,15 @@ describe("collectSessions", () => {
     // It went on by itself and stopped again.
     expect((await group([...stopped, user("go", NOW - 40, "peer"), reply(NOW - 30), limit(NOW - 20)], mark))[0]).toBe("limited");
 
+    // It handed its work over itself: its answers to other sessions change nothing, the user's prompt or a question does.
+    const relayed = JSON.stringify({ ts: NOW - 50, to_name: "new tab", kind: "relay" });
+    const answered = [...stopped, user("go", NOW - 40, "peer"), reply(NOW - 30)];
+    expect(await group(answered, relayed)).toEqual(moved);
+    expect(await group(answered, mark)).toEqual(["done", "your turn"]);
+    expect(await group([...answered, user("wait", NOW - 20, "human"), reply(NOW - 10)], relayed)).toEqual(["done", "your turn"]);
+    const ask = { type: "assistant", message: { model: "claude-opus-5-6", content: [{ type: "tool_use", id: "q1", name: "AskUserQuestion", input: {} }], stop_reason: "tool_use" }, timestamp: iso(NOW - 25) };
+    expect((await group([...answered, ask], relayed))[1]).not.toBe("moved to a new tab");
+
     // A window reload after the move, or a turn left open: the old tab is neither interrupted nor working.
     const reloaded: Partial<HookStatus> = { state: "idle", event: "SessionStart", ts: NOW - 5 };
     const cut = [...stopped, user("<task-notification>", NOW - 40, "task-notification")];

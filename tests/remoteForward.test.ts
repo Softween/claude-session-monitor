@@ -157,9 +157,14 @@ function commandsOn(): void {
   settings.set("remote.allowedCommands", [...REMOTE_COMMAND_TYPES]);
 }
 
+/** A body that arrives without a turn of the event loop: a Blob's stream takes some, and fake timers run ahead of them. */
+async function* bodyOf(text: string) {
+  yield new TextEncoder().encode(text);
+}
+
 function response(body: unknown) {
   const text = JSON.stringify(body);
-  return { ok: true, status: 200, headers: { get: (n: string) => (n.toLowerCase() === "content-length" ? String(text.length) : null) }, body: new Blob([text]).stream() };
+  return { ok: true, status: 200, headers: { get: (n: string) => (n.toLowerCase() === "content-length" ? String(text.length) : null) }, body: bodyOf(text) };
 }
 
 /**

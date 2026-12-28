@@ -151,6 +151,7 @@ export class RemoteForwarder {
   private turn: Promise<unknown> = Promise.resolve(); // settles once the command of this window that runs now settled
   private timer: ReturnType<typeof setInterval> | undefined;
   private scanning = false;
+  private serving = false; // a command taken from the inbox has no result yet
   private prunedAt = 0; // when the inboxes of windows that are gone were last looked for (epoch ms)
 
   constructor(private readonly execute: Executor, private readonly refusal: Refusal, private readonly deps?: ForwardDeps) {}
@@ -158,6 +159,10 @@ export class RemoteForwarder {
   /** The sessions this window holds, as the last row cycle saw them, sorted. */
   holdings(): string[] {
     return this.held;
+  }
+
+  busy(): boolean {
+    return this.serving;
   }
 
   /** The bridge's row cycle: keeps the rows and the sessions this window holds; true when those sessions changed. */
@@ -317,12 +322,16 @@ export class RemoteForwarder {
         const file = path.join(dir, name);
         const mtime = deps.fs.mtimeMs(file);
         if (mtime !== undefined && deps.now() - mtime > COMMAND_MAX_AGE_MS) deps.fs.remove(file);
-        else if (name.endsWith(REQUEST)) await this.serve(file, deps);
+        else if (name.endsWith(REQUEST)) {
+          this.serving = true;
+          await this.serve(file, deps);
+        }
       }
       this.pruneInboxes(deps);
     } catch (e) {
       deps.log(`remote: inbox not read: ${errText(e)}`);
     } finally {
+      this.serving = false;
       this.scanning = false;
     }
   }

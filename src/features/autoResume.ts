@@ -20,7 +20,8 @@ export interface AutoResumeFeatureDeps {
   gate(): AutomationGate;
   sweeping(): boolean; // a typing sweep runs
   inThisWindow(views: SessionView[]): SessionView[];
-  sweep(queue: SessionView[]): void;
+  sweep(queue: SessionView[], cut: () => void): void; // `cut`: this build ended in the middle of it
+  swept: { fireAt: number }; // the reset whose sweep started: that reset is not scheduled again
 }
 
 export interface AutoResumeFeature extends SwitchableFeature<{ allViews: SessionView[] }> {
@@ -36,7 +37,6 @@ export function autoResumeFeature(kernel: Kernel, deps: AutoResumeFeatureDeps): 
   const { globalState } = kernel.ctx;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sweepAt = 0;
-  let doneAt = 0; // fireAt of the reset whose sweep started: that reset is not scheduled again
   let disposed = false;
   const overrides = (): Overrides => readOverrides(globalState.get(OVERRIDES_KEY), Date.now());
 
@@ -57,9 +57,9 @@ export function autoResumeFeature(kernel: Kernel, deps: AutoResumeFeatureDeps): 
     }
     const queue = deps.inThisWindow(sweepQueue(deps.rows(), overrides(), config.autoResumeAll()));
     if (!queue.length) return; // every window sweeps its own sessions; one without any stays silent (and retries)
-    doneAt = fireAt; // started: later refreshes must not re-arm this reset every 5 s
+    deps.swept.fireAt = fireAt; // started: later refreshes must not re-arm this reset every 5 s
     void vscode.window.showInformationMessage("Claude Sessions: limit reset — starting auto resume sweep.");
-    deps.sweep(queue);
+    deps.sweep(queue, () => (deps.swept.fireAt = 0)); // the build that takes over does the rest
   }
 
   function schedule(views: SessionView[]): void {
@@ -70,7 +70,7 @@ export function autoResumeFeature(kernel: Kernel, deps: AutoResumeFeatureDeps): 
     const target = nextReset(limited, deps.sessionResetMs(), nowMs);
     if (!target || target < nowMs - RESET_PAST_MS) return cancel();
     const fireAt = target + CLEARED_MS;
-    if (Math.abs(fireAt - doneAt) < SAME_RESET_MS) return; // this reset's sweep already ran
+    if (Math.abs(fireAt - deps.swept.fireAt) < SAME_RESET_MS) return; // this reset's sweep already ran
     if (timer && Math.abs(fireAt - sweepAt) < SAME_RESET_MS) return; // close enough, keep it
     cancel();
     sweepAt = fireAt;

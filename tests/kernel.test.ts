@@ -6,6 +6,23 @@ import { settings, type SettingsHost } from "../src/kernel/settings";
 import { stageGuard } from "../src/safeStage";
 
 describe("FeatureRegistry", () => {
+  it("settled() waits for what the features have under way, also when it fails", async () => {
+    const failed: string[] = [];
+    const registry = new FeatureRegistry<void>({ safe: (_: string, fn: () => unknown) => fn(), fail: (stage: string) => void failed.push(stage) } as any);
+    let over = (): void => {};
+    registry.register({ name: "slow", refresh: () => new Promise<void>((resolve) => (over = resolve)) });
+    registry.register({ name: "broken", refresh: () => Promise.reject(new Error("no")) });
+    registry.register({ name: "quick", refresh: () => undefined });
+    registry.refresh();
+    let done = false;
+    const settled = registry.settled().then(() => (done = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect([done, failed]).toEqual([false, ["broken"]]);
+    over();
+    await settled;
+    await registry.settled(); // nothing is left
+  });
+
   it("isolates each hook, keeps refresh order independent of start order and stops dispatch after disposal", () => {
     const lines: string[] = [];
     const stages = stageGuard((line) => lines.push(line), () => 1000);

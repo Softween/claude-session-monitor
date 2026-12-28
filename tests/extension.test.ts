@@ -37,7 +37,9 @@ const rec = vi.hoisted(() => ({
   claudeCommands: ["claude-vscode.editor.open", "claude-vscode.focus"] as string[],
   extensionListeners: [] as Array<() => void>,
   windowListeners: [] as Array<() => void>, // onDidChangeWindowState
-  loads: [] as Array<{ file: string; api: unknown }>, // what the loader loaded
+  loads: [] as Array<{ build: any; api: any }>, // what the loader loaded
+  active: undefined as any, // the runtime it activated, as the loader sees it
+  kept: undefined as any, // what the loader hands to the next build
 }));
 
 vi.mock("os", async (orig) => {
@@ -187,8 +189,9 @@ vi.mock("vscode", () => {
         return tv;
       },
       registerWebviewViewProvider: (id: string, p: any) => {
-        rec.webviews.push({ id, p });
-        return { dispose() {} };
+        const registered = { id, p };
+        rec.webviews.push(registered);
+        return { dispose: () => void (rec.webviews = rec.webviews.filter((w) => w !== registered)) };
       },
       registerCustomEditorProvider: (viewType: string) => {
         rec.customEditors.push(viewType);
@@ -307,10 +310,17 @@ vi.mock("vscode", () => {
   };
 });
 
-// The loader (extension.ts) requires the built runtime beside it; here it gets the runtime's source, over the same vscode mock.
-vi.mock("../src/loadRuntime", async () => {
+// The loader (extension.ts) reads the built runtime beside it; here it gets the runtime's source, over the same vscode mock.
+vi.mock("../src/loadRuntime", async (orig) => {
   const runtime = await import("../src/runtime");
-  return { loadRuntime: (file: string, api: unknown) => (rec.loads.push({ file, api }), runtime) };
+  return {
+    ...(await orig<typeof import("../src/loadRuntime")>()),
+    embeddedBuild: (version: string) => ({ id: "embedded", version, file: "runtime.js", source: "", installedMs: 0 }),
+    loadRuntime: (build: unknown, api: unknown) => {
+      rec.loads.push({ build, api });
+      return { activate: (ctx: any, loader: any) => ((rec.kept = loader.kept), (rec.active = runtime.activate(ctx, loader))) };
+    },
+  };
 });
 
 // Pass-through: records the bridge's deps so a test can run a remote command.
@@ -386,6 +396,7 @@ function webviewView(webview: Record<string, unknown>): any {
       view.listeners.push(listener);
       return { dispose() {} };
     },
+    onDidDispose: () => ({ dispose() {} }),
     webview,
   };
   return view;
@@ -635,7 +646,8 @@ describe("extension activate()", () => {
     }
     expect(rec.treeViews).toHaveLength(0); // the sessions list is a webview table now
     expect(rec.webviews.map((w) => w.id)).toEqual(["claudeSessionMonitor.view", "claudeSessionMonitor.limits"]); // by the loader, once each
-    expect(rec.loads).toEqual([{ file: path.resolve(__dirname, "../src/runtime.js"), api: expect.objectContaining({ commands: expect.anything() }) }]); // beside the loader
+    expect(rec.loads.map((l) => l.build.id)).toEqual(["embedded"]); // the installed one, once
+    expect(rec.loads[0].api.commands.registerCommand).toBeTypeOf("function");
     expect(rec.statusBars).toHaveLength(1);
     expect(rec.spawns).toHaveLength(0);
   });
@@ -2573,11 +2585,14 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     const e = fakeEditor([{ viewColumn: 1, labels: ["notes.md", BILLING_TAB, AUTH_TAB, NOTES_TAB] }]);
     const ui = recordMessages();
     const typedInto = recordTyping(e);
+    expect(rec.active.busy()).toEqual([]);
     rec.commands.get("claudeSessionMonitor.resumeAll")!();
+    expect(rec.active.busy()).toEqual(["typing sweep"]); // no other build takes over now
     await vi.advanceTimersByTimeAsync(30_000);
     expect(ui.sweeps).toEqual([expect.stringContaining("for 2 session(s)")]);
     expect([...typedInto].sort()).toEqual([AUTH_TAB, NOTES_TAB]);
     expect(ui.infos).toContain("Claude Sessions: resume done · typed 2, skipped 0.");
+    expect(rec.active.busy()).toEqual([]);
   });
 
   it("turning Claude off stops a running sweep without a message and empties the list at once, not at the next poll", async () => {
@@ -2874,6 +2889,10 @@ describe("a session's tab: shown by its index, typed into only when it is the on
     await vi.advanceTimersByTimeAsync(120_000); // two minutes of 5 s refreshes
     expect(scheduled()).toBe(afterFire);
     expect(modals).toHaveLength(1);
+    expect(rec.active.busy()).toContain("typing sweep");
+    expect(rec.kept.sweptReset.fireAt).toBeGreaterThan(0);
+    disposeCtx(lastCtx);
+    expect(rec.kept.sweptReset.fireAt).toBe(0); // still unanswered: the build that takes over sweeps for this reset
   });
 
   /**

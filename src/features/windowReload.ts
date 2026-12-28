@@ -1,7 +1,7 @@
 /** The two automatic window reloads: the daily one (dailyReload.ts) and the one after the renderer of the Claude Code tabs crashed (crashReload.ts). */
 import * as vscode from "vscode";
-import { activateCrashReload } from "../crashReload";
-import { activateDailyReload, inFlight } from "../dailyReload";
+import { activateCrashReload, type CrashReloader } from "../crashReload";
+import { activateDailyReload, inFlight, type DailyReloader } from "../dailyReload";
 import { isClaudePanelTab, loadedClaudeTabs } from "../kernel/editorTabs";
 import type { Feature, Kernel } from "../kernel/features";
 import type { SessionView } from "../providers/types";
@@ -16,8 +16,15 @@ export interface WindowReloadDeps {
   busy(): boolean; // a tab wake or a typing sweep runs
 }
 
+/** `busy`: a reload is under way or owed; another build would forget it. */
+interface WindowReload extends Feature<unknown> {
+  busy(): boolean;
+}
+
 /** The reloads this window may do. */
-export function windowReloads(kernel: Kernel, deps: WindowReloadDeps): Feature<unknown>[] {
+export function windowReloads(kernel: Kernel, deps: WindowReloadDeps): WindowReload[] {
+  let daily: DailyReloader | undefined;
+  let crash: CrashReloader | undefined;
   /** The running sessions and which of them this window's Claude Code tabs host; `own` undefined: unreadable. */
   const tabSessions = async () => {
     const live = deps.probes.liveSessions();
@@ -28,7 +35,7 @@ export function windowReloads(kernel: Kernel, deps: WindowReloadDeps): Feature<u
   const startDailyReload = () => {
     const loaded = loadedClaudeTabs(kernel.ctx.subscriptions);
     uncoverLater(kernel.ctx, kernel.log); // this window may be the reloaded one
-    activateDailyReload(kernel.ctx, {
+    daily = activateDailyReload(kernel.ctx, {
       log: kernel.log,
       idleMs: deps.probes.idleMs,
       // This window's sessions with work in flight (inFlight); every session when ownership cannot be read.
@@ -43,13 +50,15 @@ export function windowReloads(kernel: Kernel, deps: WindowReloadDeps): Feature<u
     });
   };
   // Reload the window when the renderer that draws its Claude Code tabs crashed and left them grey.
-  const startCrashReload = () => void activateCrashReload(kernel.ctx, {
-    log: kernel.log,
-    busy: deps.busy,
-    claudeTabs: () => vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.filter(isClaudePanelTab).length, 0),
-  });
+  const startCrashReload = () => {
+    crash = activateCrashReload(kernel.ctx, {
+      log: kernel.log,
+      busy: deps.busy,
+      claudeTabs: () => vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.filter(isClaudePanelTab).length, 0),
+    });
+  };
   return [
-    ...(kernel.allowed("dailyReload") ? [{ name: "daily reload", start: startDailyReload }] : []),
-    ...(kernel.allowed("crashReload") ? [{ name: "crash reload", start: startCrashReload }] : []),
+    ...(kernel.allowed("dailyReload") ? [{ name: "daily reload", start: startDailyReload, busy: () => !!daily?.busy() }] : []),
+    ...(kernel.allowed("crashReload") ? [{ name: "crash reload", start: startCrashReload, busy: () => !!crash?.busy() }] : []),
   ];
 }

@@ -97,6 +97,7 @@ import {
   GuardEditorProvider,
   OPEN_GUARD_COMMAND,
   activateRestartGuard,
+  sharedGuard,
   ensureGuardFile,
   findGuardTab,
   guardHtml,
@@ -505,5 +506,29 @@ describe("activateRestartGuard", () => {
     env.commands.get(OPEN_GUARD_COMMAND)!();
     await flush();
     expect(calls).toContain("log restart guard: open failed: no editor");
+  });
+});
+
+describe("sharedGuard", () => {
+  it("is started once and then works for the runtime that asked last", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csm-guard-"));
+    env.config.set("restartGuard", false);
+    const runtime = () => ({ log: vi.fn(), register: vi.fn(), focusGroup: vi.fn(), idleMs: vi.fn(async () => 60_000) });
+    const ctx: any = { subscriptions: [], globalStorageUri: { fsPath: dir } };
+    const guard = sharedGuard(ctx);
+    const [first, second] = [runtime(), runtime()];
+    const state = guard(first);
+    const registered = ctx.subscriptions.length;
+    expect(guard(second)).toBe(state);
+    expect(ctx.subscriptions).toHaveLength(registered); // no second editor provider or listener
+    expect(env.providers).toHaveLength(1);
+    expect(second.register.mock.calls).toEqual(first.register.mock.calls); // its command went with the first runtime
+    env.onExecute = () => {
+      throw new Error("no editor");
+    };
+    second.register.mock.calls[0][0][OPEN_GUARD_COMMAND]();
+    await vi.waitFor(() => expect(second.log).toHaveBeenCalledWith("restart guard: open failed: no editor"));
+    expect(first.log).not.toHaveBeenCalled();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

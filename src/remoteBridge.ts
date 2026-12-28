@@ -213,6 +213,7 @@ export class RemoteBridge implements vscode.Disposable {
   private warnedOrigin = ""; // url whose origin mismatch was already shown once
   private readonly gitInfo = new GitInfo(); // per-cwd branch / changes / PR, only asked while the bridge runs
   private readonly forwarder: RemoteForwarder; // runs the commands, here or in the window holding the session
+  private handling = 0; // commands under way: the relay's from their check to their answer, and the ones another window hands over
 
   private readonly userAgent: string;
 
@@ -225,7 +226,7 @@ export class RemoteBridge implements vscode.Disposable {
     this.userAgent = `claude-session-monitor/${version}`;
     // A command another window hands over passes the same refusal step here, without asking about its device.
     this.forwarder = new RemoteForwarder(
-      deps.execute,
+      (cmd, signal, deadline) => this.handle(() => deps.execute(cmd, signal, deadline)),
       (cmd) => (this.cfg && this.stop ? this.refusal(cmd, this.cfg, this.stop.signal, false) : Promise.resolve("the bridge stopped")),
       deps.forward,
     );
@@ -233,6 +234,19 @@ export class RemoteBridge implements vscode.Disposable {
 
   get running(): boolean {
     return !!this.cfg;
+  }
+
+  busy(): boolean {
+    return this.handling > 0 || this.forwarder.busy();
+  }
+
+  private async handle<T>(work: () => Promise<T>): Promise<T> {
+    this.handling++;
+    try {
+      return await work();
+    } finally {
+      this.handling--;
+    }
   }
 
   /** While the bridge runs: the sessions whose tab or terminal this window holds (remoteForward.ts), for its health file. */
@@ -431,7 +445,7 @@ export class RemoteBridge implements vscode.Disposable {
         const commands = Array.isArray(data?.commands) ? data!.commands.slice(0, MAX_COMMANDS_PER_POLL) : [];
         for (const cmd of commands) {
           if (signal.aborted) return;
-          await this.runCommand(cfg, cmd, signal);
+          await this.handle(() => this.runCommand(cfg, cmd, signal));
         }
         const elapsed = Date.now() - started;
         if (!commands.length && elapsed < MIN_POLL_CYCLE_MS) await sleep(MIN_POLL_CYCLE_MS - elapsed, signal);

@@ -29,7 +29,7 @@ export interface TypingSweep {
   stop(msg?: string): void;
   rivalLabels(v: SessionView): string[];
   inThisWindow(views: SessionView[]): SessionView[];
-  resume(queue: SessionView[], feature?: Automation): void;
+  resume(queue: SessionView[], feature?: Automation, cut?: () => void): void; // `cut`: this build ended in the middle of it
   commands: Commands;
 }
 
@@ -39,6 +39,7 @@ export function typingSweep(kernel: Kernel, deps: TypingSweepDeps): TypingSweep 
   let resumeTimer: ReturnType<typeof setTimeout> | undefined;
   let resumeActive = false;
   let endSweep: (() => void) | undefined; // detaches the running sweep from its automation gate signal
+  let cutShort: (() => void) | undefined; // the running sweep's `cut`
 
   const stopResume = (msg?: string) => {
     resumeActive = false;
@@ -68,7 +69,7 @@ export function typingSweep(kernel: Kernel, deps: TypingSweepDeps): TypingSweep 
   };
 
   /** The resume sweep over `queue`: resumePrompt typed into each session, staggered (resumeAll, auto-resume). */
-  function startResumeSweep(queue: SessionView[], feature: Automation = "typingSweep"): void {
+  function startResumeSweep(queue: SessionView[], feature: Automation = "typingSweep", cut?: () => void): void {
     const c = cfg();
     // Collapse newlines so a single resumePrompt value can never encode more
     // than one Return keystroke (osascript `keystroke` submits on each \n).
@@ -78,6 +79,7 @@ export function typingSweep(kernel: Kernel, deps: TypingSweepDeps): TypingSweep 
       doneLabel: "resume",
       autoType: c.get<boolean>("resumeAutoType", true),
       feature,
+      cut,
     });
   }
 
@@ -97,7 +99,7 @@ export function typingSweep(kernel: Kernel, deps: TypingSweepDeps): TypingSweep 
   function startTypingSweep(
     queue: SessionView[],
     text: string,
-    opts: { staggerSec: number; doneLabel: string; submitDelayMs?: number; autoType?: boolean; feature?: Automation },
+    opts: { staggerSec: number; doneLabel: string; submitDelayMs?: number; autoType?: boolean; feature?: Automation; cut?: () => void },
   ): void {
     const feature = opts.feature ?? "typingSweep";
     const off = deps.gate().blocker(feature);
@@ -123,6 +125,7 @@ export function typingSweep(kernel: Kernel, deps: TypingSweepDeps): TypingSweep 
     const again: SessionView[] = []; // skipped for the keyboard focus: one more try each after the rest of the queue
     let secondTry = false; // the queue now holds those sessions
     resumeActive = true;
+    cutShort = opts.cut;
     // Turning tab automation or the sweep's own setting off stops it at once (automationGate.ts).
     const signal = deps.gate().signal(feature);
     const onAbort = (): void => stopResume(`Claude Sessions: ${opts.doneLabel} stopped: ${String(signal.reason)}.`);
@@ -283,7 +286,12 @@ export function typingSweep(kernel: Kernel, deps: TypingSweepDeps): TypingSweep 
     }
   }
 
-  kernel.ctx.subscriptions.push({ dispose: () => stopResume() });
+  kernel.ctx.subscriptions.push({
+    dispose() {
+      if (resumeActive) cutShort?.();
+      stopResume();
+    },
+  });
   return {
     sweeping: () => resumeActive,
     stop: stopResume,

@@ -39,6 +39,7 @@ export interface SwitchableFeature<Input> extends Feature<Input> {
  */
 export class FeatureRegistry<Input> {
   private readonly entries = new Set<Feature<Input>>();
+  private readonly pending = new Set<Promise<void>>();
 
   constructor(private readonly stages: StageGuard) {}
 
@@ -58,10 +59,19 @@ export class FeatureRegistry<Input> {
     for (const feature of this.entries) this.run(feature.name, () => feature.refresh?.(input));
   }
 
+  /** Resolves once what the features have under way is over, failed or not. */
+  async settled(): Promise<void> {
+    await Promise.all(this.pending);
+  }
+
   private run(stage: string, fn: () => void | PromiseLike<void>): void {
     this.stages.safe(stage, () => {
-      const pending = fn();
-      if (pending) void Promise.resolve(pending).catch((error: unknown) => this.stages.fail(stage, error));
+      const under = fn();
+      if (!under) return;
+      const pending: Promise<void> = Promise.resolve(under)
+        .catch((error: unknown) => this.stages.fail(stage, error))
+        .finally(() => this.pending.delete(pending));
+      this.pending.add(pending);
     });
   }
 }

@@ -53,6 +53,7 @@ import { notificationsFeature } from "../src/features/notifications";
 import { resetsFeature } from "../src/features/resets";
 import { FEATURES, featureStatuses } from "../src/health";
 import { FeatureRegistry, type Kernel, type SwitchableFeature } from "../src/kernel/features";
+import type { Kept } from "../src/loadRuntime";
 import type { SessionView } from "../src/providers/types";
 import { resetsFileText, type CedarEmber } from "../src/resets";
 import { stageGuard } from "../src/safeStage";
@@ -63,13 +64,17 @@ const ACCOUNT = "11111111-1111-4111-8111-111111111111";
 const ORG = "22222222-2222-4222-8222-222222222222";
 
 /** The features by their health file key, over one kernel whose switches and settings a test sets. */
-function build(stored = new Map<string, unknown>() /* globalState, which a reload and other windows share */) {
+function build(
+  stored = new Map<string, unknown>(), // globalState, which a reload and other windows share
+  kept: Pick<Kept, "unansweredClaims" | "sweptReset"> = { unansweredClaims: {}, sweptReset: { fireAt: 0 } }, // what the next build of the runtime gets in this window
+) {
   const on = { claude: true, codex: true, claims: true, autoResume: true, allowed: true, sweeping: false, held: false, elsewhere: false };
   const settings = new Map<string, unknown>();
   const rows: SessionView[] = [];
   const load = new Map<string, { cpu: number; rssMb: number }>(); // each session's processes
   const stages = stageGuard(() => {});
   const asked: string[] = []; // what the features asked runtime.ts to do
+  const cuts: Array<() => void> = []; // what each sweep calls when its build ends in the middle of it
   const kernel = {
     ctx: { globalState: { get: (key: string, fallback: unknown) => stored.get(key) ?? fallback, update: async (key: string, value: unknown) => void stored.set(key, value) } },
     host: { workspaceCwd: () => "/w", configuration: () => ({ get: (key: string, fallback: unknown) => (settings.has(key) ? settings.get(key) : fallback) }) },
@@ -86,6 +91,7 @@ function build(stored = new Map<string, unknown>() /* globalState, which a reloa
       mayClaim: () => on.claims,
       save: (file, text) => fs.writeFileSync(file, text),
       changed: () => void asked.push("resets changed"),
+      unanswered: kept.unansweredClaims,
     }),
     notifications: notificationsFeature(kernel, { stages, resources: (v) => load.get(v.key), openTranscript: () => {} }),
     autoResume: autoResumeFeature(kernel, {
@@ -94,11 +100,12 @@ function build(stored = new Map<string, unknown>() /* globalState, which a reloa
       gate: () => ({ blocker: () => (on.held ? "held" : undefined) }) as unknown as AutomationGate,
       sweeping: () => on.sweeping,
       inThisWindow: (views) => (on.elsewhere ? [] : views),
-      sweep: (queue) => void asked.push(`sweep ${queue.map((v) => v.sessionId).join()}`),
+      sweep: (queue, cut) => void (asked.push(`sweep ${queue.map((v) => v.sessionId).join()}`), cuts.push(cut)),
+      swept: kept.sweptReset,
     }),
     codex: codexFeature(kernel, { workspaceOnly: () => false, changed: () => void asked.push("codex changed") }),
   };
-  return { on, settings, stored, rows, load, stages, asked, features };
+  return { on, settings, stored, kept, cuts, rows, load, stages, asked, features };
 }
 
 /** Refreshes one feature as runtime.ts does and returns its status in the health file. */
@@ -319,6 +326,17 @@ describe("resets", () => {
     expect(next).not.toBe(first);
   });
 
+  it("the build that takes over in this window repeats it too, also when another window's write dropped the stored copy", async () => {
+    const { sent, click, kept } = claims(2, new Error("network"), { result: "reset", resets_left: 1 });
+    rec.answer = agree;
+    await click();
+    const next = build(new Map(), kept).features.resets;
+    void next.start?.("activation");
+    await next.use(`${ACCOUNT}|full`, 8);
+    const [first, again] = sent.map((s) => s.body.request_id);
+    expect(again).toBe(first);
+  });
+
   it.each([401, 429])("an HTTP %i on the retry says nothing about the first try, so the next one repeats it too", async (refusal) => {
     const { sent, click } = claims(2, new Error("timeout"), refusal, { result: "reset", resets_left: 1 }, { result: "reset", resets_left: 0 });
     rec.answer = agree;
@@ -531,7 +549,7 @@ describe("auto-resume", () => {
   }
 
   it("sweeps the limited sessions once, 90 s after the reset", () => {
-    const { autoResume, rows, asked, refresh } = limited();
+    const { autoResume, rows, asked, refresh, kept, cuts } = limited();
     rows.push(session("done", { bucket: "attention" }));
     void refresh();
     expect(autoResume.sweepAt()).toBe(RESET + 90_000);
@@ -541,6 +559,12 @@ describe("auto-resume", () => {
     expect(asked).toEqual(["sweep s1"]);
     void refresh(); // still listed as limited: the same reset is not armed again
     expect(autoResume.sweepAt()).toBe(0);
+    const next = build(new Map(), kept).features.autoResume; // nor by the build that takes over
+    void next.refresh?.({ allViews: rows });
+    expect(next.sweepAt()).toBe(0);
+    cuts[0](); // the first build ended before its sweep was through
+    void next.refresh?.({ allViews: rows });
+    expect(next.sweepAt()).toBe(RESET + 90_000);
   });
 
   it("drops the sweep when nothing is limited any more, on cancel and at dispose", () => {

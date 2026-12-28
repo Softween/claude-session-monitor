@@ -28,6 +28,7 @@ export interface SharedAccounts {
 
 export interface LoginVaultDeps extends SharedAccounts {
   usageHeaders(token: string): Record<string, string>; // the usage poll's, for the profile question
+  seedHolds: Map<string, OwnerHold>; // accountId -> own login the profile did not confirm for a seed (loginOwner.ts)
 }
 
 export interface LoginVault {
@@ -45,9 +46,8 @@ export interface LoginVault {
 
 export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
   const { log } = kernel;
-  const { accounts, login, logins } = deps;
+  const { accounts, login, logins, seedHolds } = deps;
   const seededRefreshTokens = new Map<string, string | undefined>(); // accountId -> refresh token last seeded into the CLI vault
-  const seedHolds = new Map<string, OwnerHold>(); // accountId -> own login the profile did not confirm for a seed (loginOwner.ts)
   const foreignLogged = new Set<string>(); // ownerKey of the stored logins readOwnLogin turned down, each logged once
   const refreshFailTs = new Map<string, number>(); // accountId -> ms of the last failed refresh
 

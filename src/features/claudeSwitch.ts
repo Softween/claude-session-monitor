@@ -30,6 +30,7 @@ export interface ClaudeSwitchCli {
   /** Have claude-switch poll its accounts now (`tick --fresh`), after a manual refresh. Never throws. */
   refreshPanel(): void;
   payload(): ClaudeSwitchPayload;
+  busy(): boolean; // a claude-switch run is under way
 }
 
 export function claudeSwitchCli(kernel: Kernel, deps: ClaudeSwitchCliDeps): ClaudeSwitchCli {
@@ -185,5 +186,5 @@ export function claudeSwitchCli(kernel: Kernel, deps: ClaudeSwitchCliDeps): Clau
     };
   }
 
-  return { useAccountViaCli, setExcludedViaCli, refreshPanel, payload };
+  return { useAccountViaCli, setExcludedViaCli, refreshPanel, payload, busy: () => switchRunner.running() !== null };
 }

@@ -213,7 +213,9 @@ describe("DailyReloader", () => {
     await vi.advanceTimersByTimeAsync(3 * TICK_MS); // ticks at 1, 2 and 3 min: quiet from the first, due at the third
     expect(h.warnings).toEqual(["Agent Session Monitor will reload this window in 20 s (daily reload, open 21.2 h). [Not now]"]);
     expect(h.reloads()).toBe(0);
+    expect(h.reloader.busy()).toBe(true); // another build would forget the reload it announced
     await vi.advanceTimersByTimeAsync(COUNTDOWN_MS);
+    expect(h.reloader.busy()).toBe(false);
     expect(h.reloads()).toBe(1);
     expect(h.logs.at(-1)).toMatch(/^daily reload: reloading window \(up 21\.2 h, idle 10 min, 0 working\)$/);
     await vi.advanceTimersByTimeAsync(30 * MIN);

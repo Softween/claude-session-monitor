@@ -30,6 +30,7 @@ export interface HealthReportDeps {
   holds(): string[] | undefined; // the sessions this window holds, while the remote bridge runs
   openTabs(): string[]; // ended sessions this window lists as open because it has their tab
   checkRows(): Promise<RowCheckResult>;
+  attached(): boolean; // clientPing.ts: without an editor this window's file is left to grow old
 }
 
 export interface HealthReport {
@@ -77,7 +78,7 @@ export function healthReport(kernel: Kernel, deps: HealthReportDeps): HealthRepo
     remove: (file) => fs.rmSync(file, { force: true }),
   });
   const write = (): void => {
-    if (started) stages.safe("health", () => writeHealth(health()));
+    if (started && deps.attached()) stages.safe("health", () => writeHealth(health()));
   };
 
   return {

@@ -9,6 +9,7 @@
  */
 import * as path from "path";
 import * as vscode from "vscode";
+import { ClientPing } from "./clientPing";
 import { MONITOR_DIR } from "./core";
 import { Dismissals } from "./dismissals";
 import { claudeAccounts } from "./features/accounts";
@@ -99,8 +100,11 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     stages.safe("sessions", () => (drawStatusBar(), sessionsView.redraw()));
   });
   const drawStatusBar = statusBar(kernel, { rows, accounts, resources: resources.fresh });
+  const client = new ClientPing(() => vscode.commands.executeCommand("setContext", "claudeSessionMonitor.window", true));
+  const attached = (): boolean => client.attached();
   const health = healthReport(kernel, {
     stages,
+    attached,
     times: () => scheduler.times,
     switches: () => ({ codex, burn, resets: claude.resets, remote, autoResume, continuity: automation.continuity, wake: automation.wake, restartGuard, notifications }),
     guardArmed: () => restartGuard.armed(),
@@ -111,7 +115,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
       return checkRows(rows(), (v) => opener.locate(v, { machine }), opener.clicks);
     },
   });
-  const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, tabSessions: inTabs, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write });
+  const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, tabSessions: inTabs, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write, attached });
   const sessionsView = sessionsPanel(kernel, {
     rows, accounts, opener, refresh,
     burn: () => burn,

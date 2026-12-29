@@ -93,7 +93,7 @@ const write = (sid: string, lines: object[] = [USER, DONE], ago = 60): void => {
 };
 
 /** The snapshot of the Mac "main", shown as "desk"; `rows`: its own panel lists them right now. */
-function peer(sessions: { sid: string; status: string }[], rows?: Record<string, unknown>[]): void {
+function peer(sessions: { sid: string; status: string; moved?: number; handedOver?: boolean }[], rows?: Record<string, unknown>[]): void {
   const panel = rows ? { panel: { v: 1, ts: NOW, rows } } : {};
   const snap = { v: 1, ts: NOW, machine: "main", label: "desk", sessions: sessions.map((s) => ({ name: TITLE, cwd: "/work", ...s })), ...panel };
   put(claude("state", "macpair", "peer.json"), { ...snap, other_label: "rack" });
@@ -116,8 +116,8 @@ const kernel = {
   log: () => {},
 } as unknown as Kernel;
 
-/** One refresh of the real list over the files of this test's home folder; `sids`: what the scan for recent transcripts found. */
-async function list(sids = [SID]) {
+/** One refresh of the real list over the files of this test's home folder; `sids`: what the scan for recent transcripts found, `refreshes`: how many before the last one. */
+async function list(sids = [SID], refreshes = 0) {
   const failed: unknown[] = [];
   const sessions = sessionList(kernel, {
     stages: { ...stageGuard(() => {}), fail: (_stage: string, e: unknown) => void failed.push(e) },
@@ -131,7 +131,9 @@ async function list(sids = [SID]) {
     attached: () => true,
     openTabsChanged: () => {},
   } as unknown as SessionListDeps);
-  const found = (await sessions.collect({ now: Date.now() / 1000, clock: new BusyClock(), disposed: () => false } as never))!;
+  const cycle = { now: Date.now() / 1000, clock: new BusyClock(), disposed: () => false } as never;
+  for (let i = 0; i < refreshes; i++) await sessions.collect(cycle);
+  const found = (await sessions.collect(cycle))!;
   expect(failed).toEqual([]);
   return { ...found, rows: sessions.rows(), listedOn: sessions.listedOn };
 }
@@ -234,6 +236,20 @@ describe("the list", () => {
     record(SID);
     peer([{ sid: SID, status: "idle" }], [panelRow(SID, { bucket: "attention", sub: MOVED })]);
     expect((await list()).shown.map((v) => [v.runsOn, v.machine, v.sub])).toEqual([["desk", undefined, MOVED]]);
+  });
+
+  it("says so too when no panel runs there: macpair brings the mark, and what was written since counts", async () => {
+    write(SID, [USER, DONE], 60);
+    owner(SID);
+    record(SID);
+    const sub = async (moved: number, handedOver = false): Promise<string[]> => {
+      peer([{ sid: SID, status: "idle", moved, handedOver }]);
+      return (await list([SID], 1)).shown.map((v) => v.sub);
+    };
+    expect(await sub(NOW - 30)).toEqual([MOVED]);
+    expect(await sub(NOW - 59.5)).toEqual(["your turn"]); // it answered since
+    expect(await sub(NOW - 59.5, true)).toEqual([MOVED]); // one that gave its work away still answers other sessions
+    expect(await sub(NOW - 90, true)).toEqual(["your turn"]); // the user wrote in it since
   });
 
   it("keeps it from the other Macs and gives it to the phone while no panel there lists it", async () => {

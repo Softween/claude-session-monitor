@@ -77,6 +77,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
   const relayTranscripts = new RelayTranscripts();
   let remoteTabs: ReadonlyMap<string, boolean> = new Map(); // sessions of another Mac with a running tab on this one; true: its transcript is here, so this one's list speaks for it
   let others: ReadonlyMap<string, string | undefined> = new Map(); // the sessions the other Macs list, by key, with that Mac's name
+  let movesElsewhere: Peers["moves"] = new Map(); // of the last refresh: the other Macs are read after this one's sessions
   let lastSessLog = 0;
 
   /** This Mac's Claude sessions; undefined when collecting them failed. */
@@ -93,6 +94,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
       const collected = await collector.collect({
         now,
         extraTranscripts: [...deps.recent(), ...copies],
+        movesElsewhere,
         allowedEntrypoints: DEFAULT_ENTRYPOINTS,
         maxAgeSec: c.get<number>("recentScanMaxAgeHours", 6) * 3600,
         hideEndedOlderThanSec: c.get<number>("hideEndedAfterMinutes", 30) * 60,
@@ -205,6 +207,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     const peer = claudeEnabled() && !wsOnly ? await clock.wait(machineLink.read(now)) : null;
     if (disposed()) return undefined;
     others = new Map(peer?.views.map((v) => [v.key, v.machine]));
+    movesElsewhere = peer?.moves ?? movesElsewhere;
     allViews = rows = allViews.map((v) => named(v, peer));
     const found = { now, allViews, shared: shared.filter((v) => !v.runsOn || !peer?.listed.has(v.key)), peer, watch, projectRules }; // what its own Mac's panel reports leaves from there
     const shown = withPeers(found);

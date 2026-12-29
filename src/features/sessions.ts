@@ -38,6 +38,7 @@ export interface SessionListDeps {
   workspaceOnly(): boolean;
   openElsewhere(): ReadonlySet<string>; // ended sessions another window lists as open because it has their tab
   openTabsChanged(): void; // the health file should list openTabs() now
+  attached(): boolean; // clientPing.ts: a host without an editor hands its rows to nobody
 }
 
 /** What one refresh found. */
@@ -139,7 +140,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
 
   /** The other Macs' sessions beside `allViews`; hands this Mac's to them. */
   function withPeers({ allViews, shared, peer, projectRules }: Omit<FoundSessions, "shown">): SessionView[] {
-    if (peer && allowed("sharedFiles")) {
+    if (peer && allowed("sharedFiles") && deps.attached()) {
       void machineLink.write(shared, Date.now()).catch((e: unknown) => deps.stages.fail("machine rows", e));
     }
     const away = (peer?.views ?? [])

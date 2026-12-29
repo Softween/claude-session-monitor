@@ -16,7 +16,7 @@ import { stageGuard } from "../src/safeStage";
 
 const HOME = os.homedir(); // the mock's
 
-function build(win: string, tabs: string[]) {
+function build(win: string, tabs: string[], attached = () => true) {
   const subscriptions: Array<{ dispose(): void }> = [];
   const kernel = {
     ctx: { subscriptions },
@@ -25,7 +25,7 @@ function build(win: string, tabs: string[]) {
     allowed: () => true,
     log: () => {},
   } as unknown as Kernel;
-  const report = healthReport(kernel, { stages: stageGuard(() => {}), times: () => new DurationRing(), switches: () => ({}), guardArmed: () => false, holds: () => undefined, openTabs: () => tabs, checkRows: async () => ({ rows: 0, byName: 0, lost: [], clicks: { right: 0, wrong: 0 } }) });
+  const report = healthReport(kernel, { stages: stageGuard(() => {}), times: () => new DurationRing(), switches: () => ({}), guardArmed: () => false, holds: () => undefined, openTabs: () => tabs, attached, checkRows: async () => ({ rows: 0, byName: 0, lost: [], clicks: { right: 0, wrong: 0 } }) });
   return { report, file: path.join(HEALTH_DIR, `${win}.json`), close: () => subscriptions.forEach((s) => s.dispose()) };
 }
 
@@ -53,4 +53,15 @@ it("the tabs open elsewhere are those of the other windows, never this one's", (
   }
   expect([...here.report.openElsewhere()]).toEqual(["theirs"]);
   expect([...other.report.openElsewhere()]).toEqual(["mine"]);
+});
+
+it("a host whose editor is gone reports nothing more", () => {
+  let editor = true;
+  const { report, file } = build("00112233445566aa", ["mine"], () => editor);
+  report.start();
+  report.write();
+  fs.rmSync(file);
+  editor = false;
+  report.write();
+  expect(fs.existsSync(file)).toBe(false);
 });

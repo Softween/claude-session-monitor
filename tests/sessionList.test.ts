@@ -53,6 +53,7 @@ function build() {
     recent: () => [],
     workspaceOnly: () => false,
     openElsewhere: () => new Set(),
+    attached: () => true,
     openTabsChanged: () => {},
   } as unknown as SessionListDeps);
   const collect = () => sessions.collect({ now: Date.now() / 1000, clock: new BusyClock(), disposed: () => closed });

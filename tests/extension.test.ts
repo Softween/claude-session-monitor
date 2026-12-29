@@ -176,6 +176,7 @@ vi.mock("vscode", () => {
     TabInputWebview,
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     StatusBarAlignment: { Left: 1, Right: 2 },
+    ProgressLocation: { Window: 10 },
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
     Uri: {
       file: (p: string) => ({ fsPath: p, toString: () => p }),
@@ -233,6 +234,7 @@ vi.mock("vscode", () => {
         rec.closeListeners.push(listener);
         return { dispose() {} };
       },
+      withProgress: (_options: unknown, task: () => unknown) => task(),
       showInformationMessage: (msg: unknown) => {
         rec.infoMessages.push(String(msg));
         return Promise.resolve(undefined);
@@ -4129,12 +4131,13 @@ describe("sessions of a second Mac (macpair)", () => {
     expect(panel.last().accounts).toBe(true); // one Claude and one Codex account are two
   });
 
-  it("a click on the other Mac's row names that Mac and offers its window; nothing else acts on it", async () => {
+  it("a click on the other Mac's row names that Mac and, without remote-tab, offers its window; nothing else acts on it", async () => {
     seedPeer();
     const info = vi.spyOn(vscodeWindow, "showInformationMessage").mockResolvedValue(undefined);
     const panel = await open();
     panel.send({ type: "open", id: "claude:far" });
     panel.send({ type: "kill", id: "claude:far" });
+    await vi.waitFor(() => expect(info).toHaveBeenCalled());
     const shown = info.mock.calls.map((c) => c[0]);
     info.mockRestore();
     expect(shown).toEqual(['"GARDEN s1 - watering" runs on desk, in the VS Code window of that Mac.']);

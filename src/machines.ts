@@ -12,6 +12,7 @@ import * as path from "path";
 import { fmtClock } from "./closingBuckets";
 import { HOME, MONITOR_DIR } from "./core";
 import { defaultCapabilities, sessionKey, type SessionBucket, type SessionView } from "./providers/types";
+import { plainText } from "./view";
 
 export const PEER_FILE = path.join(HOME, ".claude", "state", "macpair", "peer.json");
 export const ROWS_FILE = path.join(MONITOR_DIR, "panel", "rows.json"); // a folder of its own: files beside the hook records are read as sessions
@@ -136,7 +137,7 @@ export function parsePeer(text: string, nowSec: number): Peer | null {
   const snap = parseSnap(text);
   const ts = num(snap.ts);
   if (ts === undefined || !Array.isArray(snap.sessions) || nowSec - ts > GONE_SEC) return null;
-  const other = str(snap.label) ?? str(snap.machine) ?? "other Mac";
+  const other = plainText(str(snap.label) ?? str(snap.machine) ?? "other Mac").slice(0, 40);
   const id = str(snap.machine) ?? "";
   if (nowSec - ts > FRESH_SEC) return { other, id, views: [], listed: [], note: `${other}: no data since ${fmtClock(ts * 1000)}, macpair has no connection` };
 

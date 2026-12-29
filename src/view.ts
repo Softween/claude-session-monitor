@@ -514,6 +514,11 @@ export function subtreeTotals(rows: PsRow[], rootPid: number): { cpu: number; rs
   return { cpu, rssMb };
 }
 
+/** Text of a session or another Mac for a VS Code message, which would draw `[label](command:...)` as a link that runs the command. */
+export function plainText(s: string): string {
+  return s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\]\(/g, "] (");
+}
+
 export function truncate(s: string, n: number): string {
   return s.length > n ? s.slice(0, n - 1) + "…" : s;
 }

@@ -70,6 +70,14 @@ describe("moveHere", () => {
       expect(calls).toEqual([]);
     }
   });
+  it("stops nothing when the process went on to another conversation while it was checked", async () => {
+    const movable = (pid: number): Whereabouts => ({ kind: "movable", pids: [pid], asking: false });
+    for (const now of [{ kind: "closed" } as Whereabouts, movable(11)]) {
+      const { deps, calls } = harness({}, [movable(10), now]);
+      expect(await moveHere(deps)).toBe("its process changed meanwhile");
+      expect(calls).toEqual([]);
+    }
+  });
   it("stops nothing when the pid is not a Claude process", async () => {
     const { deps, calls } = harness({ isClaude: async () => false });
     expect(await moveHere(deps)).toContain("could not be confirmed");

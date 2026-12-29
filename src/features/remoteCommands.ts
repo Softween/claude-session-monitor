@@ -27,7 +27,7 @@ export interface RemoteCommandDeps {
   rows(): readonly SessionView[]; // this Mac's sessions
   terminals: SessionTerminals;
   claudeBinary(): Promise<string | undefined>; // the claude executable's absolute path
-  resumeInBackground(v: SessionView): void; // opens the session's resume terminal without showing it
+  resumeInBackground(v: SessionView): string | undefined; // opens the session's resume terminal without showing it; why not
   refresh(): void;
   switchAccount(account: string): Promise<CommandOutcome>;
   autoResume: {
@@ -80,7 +80,8 @@ export function remoteCommands(
           return { ok: false, message: "claude executable not found on this Mac; remote resume refused" };
         }
         if (signal.aborted) return { ok: false, message: TIMED_OUT };
-        deps.resumeInBackground(v);
+        const refused = deps.resumeInBackground(v);
+        if (refused) return { ok: false, message: refused };
         return { ok: true, message: `resume terminal opened in the background for "${truncate(v.title, 40)}"` };
       }
       case "kill": {

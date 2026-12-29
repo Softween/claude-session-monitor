@@ -100,7 +100,7 @@ export function notificationsFeature(kernel: Kernel, deps: NotificationsFeatureD
       }
       // A silent transcript with real CPU load means "still computing", not stuck.
       const r = deps.resources(v);
-      const cpuBusy = !!r && r.cpu >= 5;
+      const cpuBusy = !!v.runsOn || (!!r && r.cpu >= 5); // the load of another Mac is not known here
       const age = v.lastActivityMs ? now - v.lastActivityMs / 1000 : 0;
       if (!(age > mins * 60) || cpuBusy) {
         stuckNotified.delete(v.key);

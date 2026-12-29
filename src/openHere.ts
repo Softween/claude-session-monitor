@@ -63,9 +63,10 @@ export async function moveHere(d: MoveDeps): Promise<string | undefined> {
   if (at.kind === "remote") return ON_ANOTHER_MAC;
   if (at.kind === "movable") {
     for (const pid of at.pids) if (!(await d.isClaude(pid))) return `process ${pid} could not be confirmed as Claude`;
-    const still = d.locate().kind;
-    if (still === "working") return "it started working again";
-    if (still === "remote") return ON_ANOTHER_MAC;
+    const still = d.locate();
+    if (still.kind === "working") return "it started working again";
+    if (still.kind === "remote") return ON_ANOTHER_MAC;
+    if (still.kind !== "movable" || still.pids.join() !== at.pids.join()) return "its process changed meanwhile"; // the pid can be on another conversation by now
     for (const pid of at.pids) if (d.alive(pid)) d.stop(pid);
     const until = now() + EXIT_WAIT_MS;
     while (at.pids.some((pid) => d.alive(pid))) {

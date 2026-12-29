@@ -1248,14 +1248,19 @@ function entrypointAllowed(ep: string | undefined, allowed: string[]): boolean {
   return allowed.includes(ep);
 }
 
+const COPY_LAG_SEC = 15; // the record tells of the end of a turn before the copied transcript does
+
 /**
  * What the record of a tab whose session runs on another Mac says, as the hook record that is missing here. The record is
  * kept current, so no transcript line is newer; but an error that ended the last turn (a limit) says more than "idle".
  */
-function tabStatus(sessionId: string, tab: NonNullable<RemoteSession["tab"]>, tx: TxInfo | undefined): HookStatus | undefined {
+function tabStatus(sessionId: string, tab: NonNullable<RemoteSession["tab"]>, tx: TxInfo | undefined, now: number): HookStatus | undefined {
   const convTs = tx?.convTs ?? 0;
   const since = (tab.statusMs ?? 0) / 1000;
-  if (tab.status === "idle") return { session_id: sessionId, state: "idle", ts: tx?.convKind === "api_error" ? 0 : convTs || since };
+  if (tab.status === "idle") {
+    const cut = tx?.openTurn === true && now - since > COPY_LAG_SEC; // its process ended in the middle of the turn and started again
+    return { session_id: sessionId, state: "idle", ...(cut ? { event: "SessionStart" } : {}), ts: tx?.convKind === "api_error" ? 0 : convTs || since };
+  }
   if (tab.status !== "busy" && tab.status !== "waiting") return undefined;
   return { session_id: sessionId, state: tab.status === "busy" ? "working" : "waiting", ts: Math.max(since, convTs) };
 }
@@ -1316,7 +1321,7 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
         txCache.set(txPath, tx);
       }
       const remote = opts.remote?.get(sid);
-      const hook = remote?.tab ? tabStatus(sid, remote.tab, tx) : hooks.get(sid);
+      const hook = remote?.tab ? tabStatus(sid, remote.tab, tx, now) : hooks.get(sid);
       // A conversation nobody wrote in yet (a new tab, one after /clear) counts as one without a transcript, from when it was opened: its process may start again.
       const blank = tx?.convKind === "none" && tx.sizeBytes <= MAX_TAIL && (hook?.event === "SessionStart" || hook?.event === "SessionEnd" || remote?.tab?.status === "idle");
       const hasTranscript = !!(txPath && exists(txPath));
@@ -1342,12 +1347,14 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // record has no pid and still says "ended" (no hook event since the resume).
       // A process that was killed wrote no SessionEnd: its record still says "working" or "idle".
       // One that ran without the hooks (other settings, hooks not installed) has no record at all.
-      const killed = !ownRunning && (hook ? hook.state !== "ended" && alive(hook.pid) === false : hasNoProcess(sid));
+      // The record of one that lives on another Mac and has no tab running here is from before it went there.
+      const left = remote && !remote.tab && alive(hook?.pid) !== true && hasNoProcess(sid);
+      const killed = !ownRunning && (left || (hook ? hook.state !== "ended" && alive(hook.pid) === false : hasNoProcess(sid)));
       const status =
         hook && hook.pid === undefined && resumedPid
           ? { ...hook, pid: resumedPid, state: hook.state === "ended" ? "idle" : hook.state }
           : killed
-            ? { ...hook, session_id: sid, pid: undefined, state: "ended", event: "SessionEnd", ts: Math.max(hook?.ts ?? 0, (tx?.convTs ?? 0) + 1) }
+            ? { ...(left ? undefined : hook), session_id: sid, pid: undefined, state: "ended", event: "SessionEnd", ts: Math.max(hook?.ts ?? 0, (tx?.convTs ?? 0) + 1) }
             : hook;
       const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers, moved: opts.moved };
       const viewOf = (s: HookStatus | undefined): SessionView => (remote ? livingOn(remote.mac, resolve(sid, s, tx, resolveOpts)) : resolve(sid, s, tx, resolveOpts));

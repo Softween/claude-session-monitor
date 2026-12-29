@@ -5,7 +5,7 @@
  */
 import * as path from "path";
 import type * as vscode from "vscode";
-import { markFollowed, parseWatch, type WatchEntry } from "../closingBuckets";
+import { MOVED, markFollowed, parseWatch, type WatchEntry } from "../closingBuckets";
 import { continuityDir, readText } from "../continuity";
 import { DEFAULT_ENTRYPOINTS, type RecentTranscript } from "../core";
 import type { Dismissals } from "../dismissals";
@@ -19,12 +19,13 @@ import { MachineLink, type Peers } from "../machines";
 import { projectOf, readProjectRules } from "../projects";
 import { CockpitStateReader, cockpitStateFile, mergeCockpitSessions } from "../providers/cockpit";
 import { mergeProviderSessions } from "../providers/registry";
+import { RelayTranscripts } from "../remoteTabs";
 import type { SessionView } from "../providers/types";
 import type { StageGuard } from "../safeStage";
 import { SessionAccounts } from "../sessionAccounts";
 import { SessionCollector } from "../sessionCollector";
 import { SUMMARY_EVERY_SEC, SessionDrops, liveKeys, sessionSummary } from "../sessionLog";
-import { readLiveSessions, runningSessions } from "../wakeTabs";
+import { readRelays, runningSessions } from "../wakeTabs";
 import type { CodexFeature } from "./codex";
 
 export interface SessionListDeps {
@@ -72,7 +73,8 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
   let rows: SessionView[] = [];
   let openTabs: string[] = [];
   let held: ReadonlyMap<string, ClaudeTab> = new Map();
-  let remoteTabs: ReadonlySet<string> = new Set(); // sessions of another Mac with a running tab on this one
+  const relayTranscripts = new RelayTranscripts();
+  let remoteTabs: ReadonlySet<string> = new Set(); // sessions of another Mac with a running tab on this one, for which this one's list speaks
   let lastSessLog = 0;
 
   /** This Mac's Claude sessions; undefined when collecting them failed. */
@@ -81,12 +83,14 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     try {
       const tabs = new TabClaims(claudeTabs(deps.tabSessions));
       const tabsHere: string[] = [];
-      const relays = readLiveSessions().filter((s) => s.remote);
-      remoteTabs = new Set(relays.map((s) => s.sessionId));
+      const relays = await clock.wait(readRelays());
+      const copies = await clock.wait(relayTranscripts.find(relays.map((s) => s.sessionId)));
+      // One at work whose transcript has not come over yet keeps the other Mac's row; an idle one without is a tab nobody wrote in.
+      remoteTabs = new Set(relays.filter((s) => s.status === "idle" || copies.some((t) => t.sessionId === s.sessionId)).map((s) => s.sessionId));
       const cockpit = await clock.wait(cockpitState.read()); // the sessions the Cockpit panel holds (providers/cockpit.ts)
       const collected = await collector.collect({
         now,
-        extraTranscripts: deps.recent(),
+        extraTranscripts: [...deps.recent(), ...copies],
         allowedEntrypoints: DEFAULT_ENTRYPOINTS,
         maxAgeSec: c.get<number>("recentScanMaxAgeHours", 6) * 3600,
         hideEndedOlderThanSec: c.get<number>("hideEndedAfterMinutes", 30) * 60,
@@ -142,12 +146,16 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     return views;
   }
 
-  /** `v` with the name of the Mac it lives on, and the account that Mac's own row gives. */
+  /** `v` with what only the Mac it lives on knows: its name, the account, and that the session is at work while its tab here waits to be shown, or was moved. */
   function named(v: SessionView, peer: Peers | null): SessionView {
     if (!v.runsOn) return v;
     const runsOn = peer?.names.get(v.runsOn) ?? v.runsOn;
-    const account = peer?.views.find((p) => p.key === v.key)?.account ?? v.account;
-    return { ...v, runsOn, account, tooltip: `${v.tooltip}\ncomputer: ${runsOn}` };
+    const there = peer?.views.find((p) => p.key === v.key);
+    const mine = { ...v, runsOn, account: there?.account ?? v.account, tooltip: `${v.tooltip}\ncomputer: ${runsOn}` };
+    const goesOn = there?.bucket === "working" && held.has(v.sessionId) && !remoteTabs.has(v.sessionId);
+    if (!there || !(goesOn || there.sub === MOVED)) return mine;
+    const { bucket, sub, stale, tooltip } = there;
+    return { ...mine, bucket, sub, stale, tooltip, resetText: undefined, limitKind: undefined, closing: undefined, closingTiming: undefined };
   }
 
   /** The other Macs' sessions beside `allViews`; hands this Mac's to them. */

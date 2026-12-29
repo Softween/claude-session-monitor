@@ -14,12 +14,16 @@
 import { execFile } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
-import { HOME } from "./core";
+import { HOME, PROJECTS_DIR, pidAlive, type RecentTranscript } from "./core";
+import { plainText } from "./view";
 import type { LiveSession } from "./wakeTabs";
 
-export const OWNERS_DIR = path.join(HOME, ".claude", "state", "remote-tab", "owners");
+export const REMOTE_TAB_DIR = path.join(HOME, ".claude", "state", "remote-tab");
+export const OWNERS_DIR = path.join(REMOTE_TAB_DIR, "owners");
+const HOLDERS_DIR = path.join(REMOTE_TAB_DIR, "holders"); // of the sessions that run here for a tab on another Mac
+const ASLEEP_DIR = path.join(HOME, ".claude", "state", "prompt-split", "inject"); // <pid>.asleep: a tab whose CLI was ended to save memory and starts again with the next message
 export const REMOTE_TAB = path.join(HOME, ".claude", "bin", "remote-tab");
-const OPEN_MS = 90_000; // it copies the transcript over the network first
+const LOOK_AGAIN_MS = 10_000;
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const MACHINE_ID = /^[A-Za-z0-9][\w-]{0,63}$/;
 const UNKNOWN = "another Mac";
@@ -70,15 +74,67 @@ export function remoteSessions(live: readonly LiveSession[], owners: ReadonlyMap
   return out;
 }
 
-/** Opens a session of another Mac in a tab of this one's window; its process stays there. Why not ("" without a reason to show), undefined once it is open. */
-export function openFromMac(sid: string, machineId: string | undefined, tool = REMOTE_TAB, timeout = OPEN_MS): Promise<string | undefined> {
+/**
+ * The transcripts of the sessions whose relay runs here. Without a hook record nothing else names them all the time: the
+ * scan for recent ones finds a new one late and drops one that is idle for hours.
+ */
+export class RelayTranscripts {
+  private readonly paths = new Map<string, string>();
+  private readonly lookedMs = new Map<string, number>();
+
+  constructor(private readonly root = PROJECTS_DIR) {}
+
+  async find(sids: readonly string[], nowMs = Date.now()): Promise<RecentTranscript[]> {
+    const due = sids.filter((sid) => SESSION_ID.test(sid) && !this.paths.has(sid) && nowMs - (this.lookedMs.get(sid) ?? 0) >= LOOK_AGAIN_MS);
+    const folders = due.length ? await fs.promises.readdir(this.root).catch((): string[] => []) : [];
+    for (const sid of due) {
+      this.lookedMs.set(sid, nowMs);
+      const files = folders.map((folder) => path.join(this.root, folder, `${sid}.jsonl`));
+      const there = await Promise.all(files.map((file) => fs.promises.access(file).then(() => file, () => undefined)));
+      const file = there.find(Boolean);
+      if (file) this.paths.set(sid, file);
+    }
+    return sids.flatMap((sessionId) => {
+      const file = this.paths.get(sessionId);
+      return file ? [{ sessionId, path: file, mtimeMs: 0 }] : [];
+    });
+  }
+}
+
+/** The JSON files of `dir` whose name ends with `ext`; those that cannot be read are left out. */
+function records(dir: string, ext: string): Record<string, unknown>[] {
+  try {
+    return fs.readdirSync(dir).filter((n) => n.endsWith(ext)).flatMap((n) => {
+      try {
+        const row = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")) as Record<string, unknown> | null;
+        return row ? [row] : [];
+      } catch {
+        return [];
+      }
+    });
+  } catch {
+    return []; // no such folder
+  }
+}
+
+/** Something on this Mac has the session open, although its row may show no process: a running CLI or relay, a tab whose CLI sleeps, or a holder. */
+export function heldOpen(sid: string, live: readonly LiveSession[]): boolean {
+  if (live.some((s) => s.sessionId === sid)) return true;
+  const runs = (pid: unknown): boolean => pidAlive(pid as number) === true;
+  return records(ASLEEP_DIR, ".asleep").some((r) => r.session_id === sid && runs(r.wrapper_pid)) || records(HOLDERS_DIR, ".lock").some((r) => r.sid === sid && runs(r.pid));
+}
+
+/**
+ * Opens a session of another Mac in a tab of this one's window; its process stays there. Why not ("" without a reason to
+ * show), undefined once it is open. It is never stopped halfway: that Mac may have let go of the session already.
+ */
+export function openFromMac(sid: string, machineId: string | undefined, tool = REMOTE_TAB): Promise<string | undefined> {
   if (!machineId || !MACHINE_ID.test(machineId) || !SESSION_ID.test(sid) || !fs.existsSync(tool)) return Promise.resolve("");
   return new Promise((resolve) => {
-    execFile(tool, ["open", sid, machineId], { encoding: "utf8", timeout }, (error, _out, stderr) => {
+    execFile(tool, ["open", sid, machineId], { encoding: "utf8" }, (error, _out, stderr) => {
       if (!error) return resolve(undefined);
-      if (error.killed) return resolve(`it took longer than ${timeout / 1000} s`);
       const said = stderr.trim().split("\n").at(-1) ?? "";
-      resolve(said.replace(/^remote-tab: /, "").slice(0, 200) || "remote-tab failed");
+      resolve(plainText(said.replace(/^remote-tab: /, "").slice(0, 200)) || "remote-tab failed");
     });
   });
 }

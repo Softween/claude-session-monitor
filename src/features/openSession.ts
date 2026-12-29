@@ -16,8 +16,8 @@ import { moveHere, startedIn, whereabouts, type Whereabouts } from "../openHere"
 import { focusIfCockpit } from "../providers/cockpit";
 import { defaultCapabilities, providerLabel, sessionKey, type AgentProvider, type SessionView } from "../providers/types";
 import { runTool } from "../remote";
-import { livesOn, openFromMac } from "../remoteTabs";
-import { labelsMatch, labelsMatchStrict, truncate } from "../view";
+import { heldOpen, livesOn, openFromMac } from "../remoteTabs";
+import { labelsMatch, labelsMatchStrict, plainText, truncate } from "../view";
 import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids, type LiveSession } from "../wakeTabs";
 
 /** What a click on a row shows. */
@@ -58,11 +58,12 @@ export interface SessionOpener {
   locate(v: SessionView, opts?: LocateOptions): Promise<Target>;
   clicks: Readonly<ClickCounts>; // since this window started
   jumpToSession(v: SessionView): Promise<void>;
-  resumeInTerminal(arg: SessionView, opts?: { show?: boolean }): void;
+  resumeInTerminal(arg: SessionView, opts?: { show?: boolean }): string | undefined; // why not
   openTranscript(arg?: SessionView): void;
   claudeBinary: Promise<string | undefined>; // the claude CLI's absolute path
 }
 
+const nameOf = (v: SessionView): string => `"${truncate(plainText(v.title), 60)}"`; // in a message
 const SWITCH_WINDOW = "Switch Window";
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -181,6 +182,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
   }
 
   async function jumpToSession(v: SessionView): Promise<void> {
+    if (opening.has(v.key)) return void vscode.window.setStatusBarMessage(`${nameOf(v)} is still on its way to this window…`, 3000);
     // A session the Cockpit panel hosts has no Claude Code tab: only the panel shows it (providers/cockpit.ts).
     if (await focusIfCockpit(v, { warn: (m) => void vscode.window.showWarningMessage(m), log: (m) => log(m, "cockpit") })) return;
     const dbg: any = {
@@ -267,7 +269,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
    * it would start a second process on the session.
    */
   async function promptRunsElsewhere(v: SessionView, at: Exclude<Whereabouts, { kind: "closed" }>): Promise<void> {
-    const name = `Session "${truncate(v.title, 60)}"`;
+    const name = `Session ${nameOf(v)}`;
     if (at.kind === "remote") {
       const text = `${name} runs on ${v.runsOn ?? at.mac} and has its tab in another window of this computer.`;
       return runSessionChoice(v, await vscode.window.showInformationMessage(text, SWITCH_WINDOW, "Open Transcript", "Copy ID"));
@@ -288,7 +290,11 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
         isClaude: (pid) => deps.terminals.verifyKillTarget(killable, pid),
         stop: (pid) => void process.kill(pid, "SIGTERM"),
         alive: (pid) => pidAlive(pid) !== false,
-        open: async () => (opensInTab(v) ? openInTab(v) : resumeInTerminal(v)),
+        open: async () => {
+          if (opensInTab(v)) return openInTab(v);
+          const refused = resumeInTerminal(v);
+          if (refused) throw new Error(refused);
+        },
         sleep,
       });
     } catch (e) {
@@ -301,7 +307,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
   /** A click on a row of another Mac: its tab comes into this window (remoteTabs.ts); when it may not, it is in a window connected to that Mac. */
   async function openAway(v: SessionView): Promise<void> {
     if (opening.has(v.key)) return;
-    const name = `"${truncate(v.title, 60)}"`;
+    const name = nameOf(v);
     let failed: string | undefined = "";
     if (v.provider === "claude") {
       opening.add(v.key);
@@ -361,7 +367,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
           ]
         : ["Open Transcript", ...(v.capabilities.resume ? ["Resume in Terminal"] : []), "Copy ID"];
     const choice = await vscode.window.showInformationMessage(
-      `Session "${truncate(v.title, 60)}" has no open tab or terminal in this window.`,
+      `Session ${nameOf(v)} has no open tab or terminal in this window.`,
       ...choices,
     );
     if (choice === "Open Codex") {
@@ -377,17 +383,16 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     }
   }
 
-  function resumeInTerminal(arg: SessionView, opts: { show?: boolean } = {}): void {
+  function resumeInTerminal(arg: SessionView, opts: { show?: boolean } = {}): string | undefined {
+    const refuse = (why: string): string => (void vscode.window.showWarningMessage(why), why);
     const v = asView(arg);
-    const mac = v?.provider === "claude" ? (v.runsOn ?? livesOn(v.sessionId)) : undefined; // asked now: the session can have moved since the row was drawn
-    if (v && mac) {
-      vscode.window.showWarningMessage(`"${truncate(v.title, 60)}" runs on ${mac}. Open its tab instead: a terminal here would run the same conversation twice.`);
-      return;
+    if (v?.provider === "claude") {
+      const mac = v.runsOn ?? livesOn(v.sessionId); // asked now: the session can have moved since the row was drawn
+      if (mac) return refuse(`${nameOf(v)} runs on ${mac}. Open its tab instead: a terminal here would run the same conversation twice.`);
+      const open = opening.has(v.key) || (!deps.terminals.resumed.liveTerminalFor(v.sessionId) && heldOpen(v.sessionId, readLiveSessions()));
+      if (open) return refuse(`${nameOf(v)} is still open in a tab or terminal: a second one would run the same conversation twice.`);
     }
-    if (!v || !v.capabilities.resume) {
-      vscode.window.showWarningMessage("This provider cannot resume the selected session.");
-      return;
-    }
+    if (!v || !v.capabilities.resume) return refuse("This provider cannot resume the selected session.");
     const codexExecutable =
       kernel.host
         .configuration()
@@ -409,6 +414,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
       }),
     );
     if (opts.show !== false) term.show();
+    return undefined;
   }
 
   function openTranscript(arg?: SessionView): void {

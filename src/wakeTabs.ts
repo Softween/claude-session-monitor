@@ -27,6 +27,7 @@ import * as path from "path";
 import { PROJECTS_DIR, lastAssistantStop, pidAlive, type AssistantStop } from "./core";
 import { loadRecords, type SessionRecord } from "./peerSend";
 import { IOREG, PS, SYSCTL, runTool } from "./remote";
+import { livesOn } from "./remoteTabs";
 import { labelsMatchStrict, parsePsOutput } from "./view";
 import type { WakeGate } from "./automationGate";
 
@@ -70,7 +71,9 @@ export interface LiveSession {
   sessionId: string;
   pid: number;
   entrypoint?: string;
-  status?: string; // Claude Code's own "busy" | "idle"; absent on a CLI that records none
+  status?: string; // Claude Code's own "busy" | "idle" | "waiting"; absent on a CLI that records none
+  statusMs?: number; // since when
+  remote?: string; // the id of the Mac that runs it: the process here only relays its tab (remoteTabs.ts)
 }
 
 export interface WakeStore {
@@ -509,7 +512,7 @@ export class TabWaker<M> {
 
 /** Running Claude processes: ~/.claude/sessions/<pid>.json records whose pid is alive. */
 export function readLiveSessions(dir = SESSIONS_DIR, alive: (pid: number) => boolean | undefined = pidAlive): LiveSession[] {
-  let recs: Array<SessionRecord & { entrypoint?: unknown; status?: unknown }>;
+  let recs: Array<SessionRecord & { entrypoint?: unknown; status?: unknown; statusUpdatedAt?: unknown; remote?: unknown }>;
   try {
     recs = loadRecords(dir);
   } catch {
@@ -522,6 +525,8 @@ export function readLiveSessions(dir = SESSIONS_DIR, alive: (pid: number) => boo
       pid: r.pid,
       entrypoint: typeof r.entrypoint === "string" ? r.entrypoint : undefined,
       status: typeof r.status === "string" ? r.status : undefined,
+      statusMs: typeof r.statusUpdatedAt === "number" ? r.statusUpdatedAt : undefined,
+      remote: typeof r.remote === "string" && r.remote ? r.remote : undefined,
     }));
 }
 
@@ -596,6 +601,7 @@ export function nodeProbes(run: typeof runTool = runTool): MachineDeps {
     parentPids: () => readParentPids(run),
     limitStop: (sid) => {
       if (isMoved(sid)) return undefined; // its work goes on in another tab: waking the old one only reopens it
+      if (livesOn(sid)) return undefined; // the limit is that of the other Mac's account
       const file = transcripts.get(sid) ?? findTranscript(sid);
       if (file) transcripts.set(sid, file);
       return file ? lastAssistantStop(file) : undefined;

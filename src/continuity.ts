@@ -298,6 +298,7 @@ export interface ServerDeps<G, T> {
   read(file: string): string | undefined;
   write(file: string, text: string): void;
   liveSessions(): LiveSession[];
+  livesOn: (sid: string) => string | undefined; // the other Mac a session lives on (remoteTabs.ts)
   windowFocused(): boolean;
   idleMs(): Promise<number | undefined>; // undefined: unreadable
   remote: boolean; // a remote window: idleMs is only how long it has been without the focus (windowIdle.ts)
@@ -456,6 +457,10 @@ export class ContinuityServer<G, T> {
     const req = this.closing.find((r) => r.id === id);
     if (!req || !this.on()) return;
     const live = this.deps.liveSessions().find((s) => s.sessionId === req.sid);
+    if (!live && this.deps.livesOn(req.sid)) {
+      this.record(req, { result: "kept", detail: "it runs on another Mac" }, ""); // without a process here it is not over
+      return;
+    }
     const plan = closePlan(this.deps.tabs(), req.title, live);
     if (plan.kind !== "close") {
       this.record(req, { result: plan.kind, detail: plan.detail }, "");

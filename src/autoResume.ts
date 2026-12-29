@@ -56,10 +56,11 @@ export function settledOverrides(overrides: Overrides, views: SessionView[]): Ov
 
 /**
  * Whether the sweep can be for this session at all. One stopped by the weekly limit or by a model's own
- * limit is still stopped when the 5-hour window resets, so a prompt typed then only fails again.
+ * limit is still stopped when the 5-hour window resets, so a prompt typed then only fails again. One that
+ * lives on another Mac is stopped by the limit of that Mac's account: it is resumed from there.
  */
 export function sweepCovers(v: SessionView): boolean {
-  return v.provider === "claude" && groupOf(v) === "limited" && v.limitKind !== "weekly" && v.limitKind !== "model";
+  return v.provider === "claude" && !v.runsOn && groupOf(v) === "limited" && v.limitKind !== "weekly" && v.limitKind !== "model";
 }
 
 /** Whether the sweep resumes this limited session: its own choice, else the setting (`all`). */

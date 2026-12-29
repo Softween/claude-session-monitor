@@ -16,6 +16,7 @@ import { moveHere, startedIn, whereabouts, type Whereabouts } from "../openHere"
 import { focusIfCockpit } from "../providers/cockpit";
 import { defaultCapabilities, providerLabel, sessionKey, type AgentProvider, type SessionView } from "../providers/types";
 import { runTool } from "../remote";
+import { livesOn, openFromMac } from "../remoteTabs";
 import { labelsMatch, labelsMatchStrict, truncate } from "../view";
 import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids, type LiveSession } from "../wakeTabs";
 
@@ -27,6 +28,7 @@ export type Target =
   | { kind: "terminal"; terminal: vscode.Terminal }
   | { kind: "closed" } // it runs nowhere: a tab of its own opens
   | { kind: "elsewhere" } // it runs in another window: the user is asked whether to move it here
+  | { kind: "away" } // a row of another Mac: a tab here is opened for it, its process stays there
   | { kind: "ask" }; // nothing here can show it: the user is asked what to do
 
 /** The running sessions and, once asked for, the parent of every process. */
@@ -56,12 +58,12 @@ export interface SessionOpener {
   locate(v: SessionView, opts?: LocateOptions): Promise<Target>;
   clicks: Readonly<ClickCounts>; // since this window started
   jumpToSession(v: SessionView): Promise<void>;
-  promptRunsOnOtherMac(v: SessionView): Promise<void>;
   resumeInTerminal(arg: SessionView, opts?: { show?: boolean }): void;
   openTranscript(arg?: SessionView): void;
   claudeBinary: Promise<string | undefined>; // the claude CLI's absolute path
 }
 
+const SWITCH_WINDOW = "Switch Window";
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Normalize a command argument to a SessionView (undefined when absent/foreign). */
@@ -119,6 +121,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     return p;
   });
 
+  const opening = new Set<string>(); // sessions of another Mac on their way into a tab here
   let over = false; // this build no longer runs the window
   kernel.ctx.subscriptions.push({ dispose: () => void (over = true) });
   const sidOf = (tab: unknown): string | undefined => (over ? undefined : claudeTabs(deps.tabSessions).find((t) => t.tab === tab)?.sid);
@@ -164,6 +167,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
 
   /** Where a click on `v` leads, showing nothing: the click goes there, and the row check (rowCheck.ts) asks the same for every row. */
   async function locate(v: SessionView, opts: LocateOptions = {}): Promise<Target> {
+    if (v.machine) return { kind: "away" };
     if (v.host === "cockpit") return { kind: "cockpit" };
     const machine = opts.machine ?? machineLook();
     if (!opts.notByProcess && (await runsHere(v, machine))) return { kind: "process" };
@@ -227,6 +231,11 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
         dbg.matched = { groupIndex: gi, tabIndex: ti, label: tab.label, by };
         return shown(await focusTab(gi, ti));
       }
+      if (target.kind === "away") {
+        dbg.action = `open from ${v.machine}`;
+        writeTabDebug(dbg);
+        return await openAway(v);
+      }
       // A session that runs in a terminal (a remote new session, Resume in Terminal,
       // `claude` typed in a shell) has no editor tab: show its terminal instead.
       dbg.terminalLookup = { pid: v.pid ?? null, ...trace };
@@ -259,6 +268,10 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
    */
   async function promptRunsElsewhere(v: SessionView, at: Exclude<Whereabouts, { kind: "closed" }>): Promise<void> {
     const name = `Session "${truncate(v.title, 60)}"`;
+    if (at.kind === "remote") {
+      const text = `${name} runs on ${v.runsOn ?? at.mac} and has its tab in another window of this computer.`;
+      return runSessionChoice(v, await vscode.window.showInformationMessage(text, SWITCH_WINDOW, "Open Transcript", "Copy ID"));
+    }
     const movable = at.kind === "movable";
     const text = !movable
       ? `${name} is working in another window or terminal. You can open it here once its turn ends.`
@@ -285,15 +298,31 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     if (failed) vscode.window.showWarningMessage(`${name} was not opened here: ${failed}.`);
   }
 
-  /** A click on a row of the other Mac: its tab is in a window connected to that Mac. */
-  async function promptRunsOnOtherMac(v: SessionView): Promise<void> {
-    const choice = await vscode.window.showInformationMessage(`"${truncate(v.title, 60)}" runs on ${v.machine}, in the VS Code window of that Mac.`, "Switch Window");
-    if (choice === "Switch Window") await vscode.commands.executeCommand("workbench.action.switchWindow");
+  /** A click on a row of another Mac: its tab comes into this window (remoteTabs.ts); when it may not, it is in a window connected to that Mac. */
+  async function openAway(v: SessionView): Promise<void> {
+    if (opening.has(v.key)) return;
+    const name = `"${truncate(v.title, 60)}"`;
+    let failed: string | undefined = "";
+    if (v.provider === "claude") {
+      opening.add(v.key);
+      try {
+        const progress = { location: vscode.ProgressLocation.Window, title: `Opening ${name} from ${v.machine}…` };
+        failed = await vscode.window.withProgress(progress, () => openFromMac(v.sessionId, v.machineId));
+      } finally {
+        opening.delete(v.key);
+      }
+      log(`open from ${v.machine} ${v.sessionId.slice(0, 8)}: ${failed ?? "opened"}`);
+    }
+    if (failed === undefined) return;
+    const why = failed && ` It was not opened here: ${failed}.`;
+    await runSessionChoice(v, await vscode.window.showInformationMessage(`${name} runs on ${v.machine}, in the VS Code window of that Mac.${why}`, SWITCH_WINDOW));
   }
 
-  /** What the buttons shared by both prompts do. */
+  /** What the buttons shared by the prompts do. */
   async function runSessionChoice(v: SessionView, choice: string | undefined): Promise<void> {
-    if (choice === "Open Transcript") {
+    if (choice === SWITCH_WINDOW) {
+      await vscode.commands.executeCommand("workbench.action.switchWindow");
+    } else if (choice === "Open Transcript") {
       openTranscript(v);
     } else if (choice === "Resume in Terminal") {
       resumeInTerminal(v);
@@ -330,7 +359,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
             "Open Transcript",
             "Copy ID",
           ]
-        : ["Open Transcript", "Resume in Terminal", "Copy ID"];
+        : ["Open Transcript", ...(v.capabilities.resume ? ["Resume in Terminal"] : []), "Copy ID"];
     const choice = await vscode.window.showInformationMessage(
       `Session "${truncate(v.title, 60)}" has no open tab or terminal in this window.`,
       ...choices,
@@ -350,6 +379,11 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
 
   function resumeInTerminal(arg: SessionView, opts: { show?: boolean } = {}): void {
     const v = asView(arg);
+    const mac = v?.provider === "claude" ? (v.runsOn ?? livesOn(v.sessionId)) : undefined; // asked now: the session can have moved since the row was drawn
+    if (v && mac) {
+      vscode.window.showWarningMessage(`"${truncate(v.title, 60)}" runs on ${mac}. Open its tab instead: a terminal here would run the same conversation twice.`);
+      return;
+    }
     if (!v || !v.capabilities.resume) {
       vscode.window.showWarningMessage("This provider cannot resume the selected session.");
       return;
@@ -389,5 +423,5 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     );
   }
 
-  return { locate, clicks: clicks.counts, jumpToSession, promptRunsOnOtherMac, resumeInTerminal, openTranscript, claudeBinary };
+  return { locate, clicks: clicks.counts, jumpToSession, resumeInTerminal, openTranscript, claudeBinary };
 }

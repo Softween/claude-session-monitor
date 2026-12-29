@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
+- **A click on a session of another Mac opens its tab in this window.** Its row only offered to switch windows. With remote-tab installed (a separate tool, like macpair) the tab now opens here and the process stays on its Mac. When the session may not move right now, for example in the middle of a turn, the message says why and still offers the other window.
+- **A session that runs on another Mac with its tab here has one row, with that Mac's name.** The state comes from Claude Code's own record of it. The panel never resumes such a session in a terminal, does not count its tokens as this Mac's, and leaves its usage limit to the Mac it runs on.
 - **A lost remote connection leaves no rows behind.** When an SSH window loses its connection for good, VS Code opens it again and keeps the old extension host for hours. That one went on reporting the tabs it had, so the other computers listed sessions with no tab. It now stops reporting once its editor no longer answers.
 - **Another Mac's empty tabs are not in the list.** A Mac's own panel leaves out a tab nobody wrote in, but the panels of the linked Macs showed it as your turn, under a made-up name. They now show the same sessions as that Mac does.
 - **No Codex setup hint where Codex was never used.** On a computer with Codex installed but no conversation in it, the panel kept asking to install and review its hooks. The hint now waits for the first conversation.

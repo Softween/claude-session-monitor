@@ -40,6 +40,7 @@ differences instead of flattening them into misleading data.
   join the list, every row names its computer (orange: the one this window runs on) and a strip filters by computer. Every
   window writes the sessions open in any window of its Mac to
   `~/.claude/session-monitor/panel/rows.json` for the other Macs. Without macpair there is no such file and no strip.
+  With remote-tab, a click on such a row opens the session's tab in this window while its process stays on its Mac.
 - **Provider-aware actions** — switch provider from the title bar, jump to matching
   tabs, move an idle session here from another window, open transcripts when
   available, or resume a selected session in a terminal.

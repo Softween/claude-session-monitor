@@ -336,6 +336,7 @@ describe("ContinuityServer", () => {
       read,
       write,
       liveSessions: () => win.state.live,
+      livesOn: () => undefined,
       windowFocused: () => false,
       idleMs: async () => 0,
       remote: false,
@@ -377,6 +378,14 @@ describe("ContinuityServer", () => {
     expect(s.win.calls).toEqual(["close c1"]);
     expect(beatFile().served.c1).toMatchObject({ sid: SID, result: "closed", detail: "" });
     expect(s.win.state.live).toEqual([]);
+  });
+
+  it("keeps the tab of a session that lives on another Mac and has no process here", async () => {
+    const s = server({ livesOn: () => "m3" });
+    writeRequests(closeRequest("c1"));
+    await cycles(s.srv, 20_000);
+    expect(s.win.calls).toEqual([]);
+    expect(beatFile().served.c1).toMatchObject({ result: "kept", detail: "it runs on another Mac" });
   });
 
   it("closes only what is known to be the session's own tab, not the one left with its name", async () => {

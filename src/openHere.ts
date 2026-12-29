@@ -17,16 +17,20 @@ import type { LiveSession } from "./wakeTabs";
 
 const EXIT_WAIT_MS = 10_000; // Claude Code runs its SessionEnd hooks before it exits
 const EXIT_POLL_MS = 200;
+const ON_ANOTHER_MAC = "it runs on another Mac";
 
 export type Whereabouts =
   | { kind: "closed" } // no process runs it
   | { kind: "movable"; pids: number[]; asking: boolean } // idle, or `asking`: it waits for an answer
+  | { kind: "remote"; mac: string } // on another Mac: the process here only relays its tab (remoteTabs.ts), ending that moves nothing
   | { kind: "working" }; // in the middle of a turn, or its state is unknown
 
 /** Where session `sid` runs. `hookPidAlive`: the pid its hook recorded still runs, so without a record its state is unknown. */
 export function whereabouts(sid: string, live: readonly LiveSession[], hookPidAlive: boolean): Whereabouts {
   const own = live.filter((s) => s.sessionId === sid);
   if (own.length === 0) return hookPidAlive ? { kind: "working" } : { kind: "closed" };
+  const mac = own.find((s) => s.remote)?.remote;
+  if (mac) return { kind: "remote", mac };
   if (!own.every((s) => s.status === "idle" || s.status === "waiting")) return { kind: "working" };
   return { kind: "movable", pids: own.map((s) => s.pid), asking: own.some((s) => s.status === "waiting") };
 }
@@ -56,9 +60,12 @@ export async function moveHere(d: MoveDeps): Promise<string | undefined> {
   const now = d.now ?? Date.now;
   const at = d.locate();
   if (at.kind === "working") return "it started working again";
+  if (at.kind === "remote") return ON_ANOTHER_MAC;
   if (at.kind === "movable") {
     for (const pid of at.pids) if (!(await d.isClaude(pid))) return `process ${pid} could not be confirmed as Claude`;
-    if (d.locate().kind === "working") return "it started working again";
+    const still = d.locate().kind;
+    if (still === "working") return "it started working again";
+    if (still === "remote") return ON_ANOTHER_MAC;
     for (const pid of at.pids) if (d.alive(pid)) d.stop(pid);
     const until = now() + EXIT_WAIT_MS;
     while (at.pids.some((pid) => d.alive(pid))) {

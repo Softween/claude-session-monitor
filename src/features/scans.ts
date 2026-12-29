@@ -7,6 +7,7 @@ import { cleanupMonitorFiles, findRecentTranscripts, pruneLimitsHistory, scanTok
 import type { Kernel } from "../kernel/features";
 import type { Cycle } from "../kernel/scheduler";
 import { CODEX_MONITOR_DIR } from "../providers/codex";
+import { readOwners } from "../remoteTabs";
 
 export interface TranscriptScans {
   run(cycle: Cycle): Promise<void>;
@@ -54,7 +55,9 @@ export function transcriptScans(kernel: Kernel): TranscriptScans {
         try {
           const tx7 = await clock.wait(findRecentTranscripts(7 * 86400 * 1000, 400, now));
           if (disposed()) return;
-          tokenUsage = scanTokenUsage(tx7, now, { persist: allowed("sharedFiles") }); // observer mode reads the shared token-count cache, never writes it
+          const copies = await clock.wait(readOwners(tx7.map((t) => t.sessionId))); // tokens of another Mac
+          if (disposed()) return;
+          tokenUsage = scanTokenUsage(tx7.filter((t) => !copies.has(t.sessionId)), now, { persist: allowed("sharedFiles") }); // observer mode reads the shared token-count cache, never writes it
         } catch {
           /* ignore */
         }

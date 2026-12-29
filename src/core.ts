@@ -360,9 +360,9 @@ function cleanTitle(s: string | undefined): string | undefined {
 /** Which usage limit an error line names: the 5-hour one, the weekly one or one model's own ("Fable limit"). */
 function namedLimit(text: string): { kind: LimitKind; label: string } | null {
   // Claude Code wrote "session limit" until 2026-12, "5-hour limit" since.
-  if (/hit your (?:session|5-hour) limit/i.test(text)) return { kind: "session", label: "session limit" };
-  if (/hit your weekly limit/i.test(text)) return { kind: "weekly", label: "weekly limit" };
-  const model = text.match(/hit your ([A-Z][a-z]+(?: [\d.]+)?) limit/); // capitalized: a model family, known or new
+  if (/(?:hit|reached) your (?:session|5-hour) limit/i.test(text)) return { kind: "session", label: "session limit" };
+  if (/(?:hit|reached) your weekly limit/i.test(text)) return { kind: "weekly", label: "weekly limit" };
+  const model = text.match(/(?:hit|reached) your ([A-Z][a-z]+(?: [\d.]+)?) limit/); // capitalized: a model family, known or new
   return model ? { kind: "model", label: `${model[1]} limit` } : null;
 }
 

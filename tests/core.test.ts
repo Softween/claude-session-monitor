@@ -79,6 +79,8 @@ describe("classifyLimit", () => {
     expect([fable?.kind, fable?.label, fable?.resetText]).toEqual(["model", "Fable limit", "Dec 21 at 4pm"]);
     const next = classifyLimit("You've hit your Opus 5.6 limit · resets 6am (Europe/Istanbul)", 429); // a family or version not seen yet
     expect([next?.kind, next?.label, next?.resetText]).toEqual(["model", "Opus 5.6 limit", "6am"]);
+    const reached = classifyLimit("You've reached your Fable limit. Switch to another model to continue.", 429);
+    expect([reached?.kind, reached?.label, reached?.resetText]).toEqual(["model", "Fable limit", undefined]);
     expect(classifyLimit("You've hit your monthly spend limit · /usage-credits to raise it", 429)).toBeNull();
   });
   it("detects a rate limit", () => {

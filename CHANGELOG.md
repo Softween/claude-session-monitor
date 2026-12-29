@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
+- **Another Mac's empty tabs are not in the list.** A Mac's own panel leaves out a tab nobody wrote in, but the panels of the linked Macs showed it as your turn, under a made-up name. They now show the same sessions as that Mac does.
 - **No Codex setup hint where Codex was never used.** On a computer with Codex installed but no conversation in it, the panel kept asking to install and review its hooks. The hint now waits for the first conversation.
 - **A ⏳ session whose process ended or started again no longer looks as if it still waited.** What it waited for ended with that process. Unless the continuity daemon brings it on, the row reads "interrupted" in Your turn two minutes later instead of an old finish time.
 - **An empty conversation is not your turn.** A tab after `/clear`, or a new one nobody wrote in, kept its old name in Your turn for hours. It now leaves the list ten minutes after it was opened or cleared.

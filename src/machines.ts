@@ -10,7 +10,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { fmtClock } from "./closingBuckets";
-import { HOME, MONITOR_DIR } from "./core";
+import { HOME, MONITOR_DIR, type Move } from "./core";
 import { defaultCapabilities, sessionKey, type SessionBucket, type SessionView } from "./providers/types";
 import { plainText } from "./view";
 
@@ -38,6 +38,7 @@ export interface Peer {
   id: string;
   views: SessionView[]; // the other Mac's sessions, each with `machine` set
   listed: string[]; // keys of those its own panel lists right now
+  moves: [string, Move][]; // its sessions whose work goes on in a new tab: only that Mac has relay's mark
   note: string; // why there are none ("" while the link works)
 }
 
@@ -47,6 +48,7 @@ export interface Peers extends Pick<Peer, "views" | "note"> {
   others: string[];
   names: ReadonlyMap<string, string>; // of the others, by id
   listed: ReadonlySet<string>;
+  moves: ReadonlyMap<string, Move>; // by session id
 }
 
 type Raw = Record<string, unknown>;
@@ -123,6 +125,10 @@ function fromSession(s: unknown, machine: string, machineId: string): SessionVie
   );
 }
 
+function movesOf(sessions: unknown[]): [string, Move][] {
+  return sessions.flatMap((s) => (isObject(s) && str(s.sid) && num(s.moved) !== undefined ? [[s.sid as string, { ts: s.moved as number, handedOver: s.handedOver === true }] as [string, Move]] : []));
+}
+
 function parseSnap(text: string): Raw {
   try {
     const snap: unknown = JSON.parse(text);
@@ -139,7 +145,7 @@ export function parsePeer(text: string, nowSec: number): Peer | null {
   if (ts === undefined || !Array.isArray(snap.sessions) || nowSec - ts > GONE_SEC) return null;
   const other = plainText(str(snap.label) ?? str(snap.machine) ?? "other Mac").slice(0, 40);
   const id = str(snap.machine) ?? "";
-  if (nowSec - ts > FRESH_SEC) return { other, id, views: [], listed: [], note: `${other}: no data since ${fmtClock(ts * 1000)}, macpair has no connection` };
+  if (nowSec - ts > FRESH_SEC) return { other, id, views: [], listed: [], moves: [], note: `${other}: no data since ${fmtClock(ts * 1000)}, macpair has no connection` };
 
   const panel = isObject(snap.panel) && snap.panel.v === ROWS_VERSION && Array.isArray(snap.panel.rows) ? { ts: num(snap.panel.ts) ?? 0, rows: snap.panel.rows } : undefined;
   const rows = (panel?.rows ?? []).map((r) => fromRow(r, other, id)).filter((v): v is SessionView => !!v);
@@ -147,7 +153,7 @@ export function parsePeer(text: string, nowSec: number): Peer | null {
   const writes = !!panel && nowSec - panel.ts <= FRESH_SEC;
   // While that Mac's panel writes its rows, a session it leaves out (an empty tab, an old one) stays out here too.
   const rest = writes ? [] : snap.sessions.map((s) => fromSession(s, other, id)).filter((v): v is SessionView => !!v && !listed.has(v.key));
-  return { other, id, views: [...rows, ...rest], listed: writes ? [...listed] : [], note: "" };
+  return { other, id, views: [...rows, ...rest], listed: writes ? [...listed] : [], moves: movesOf(snap.sessions), note: "" };
 }
 
 /** Reads the snapshots of the other Macs and writes this window's rows, both off the main thread. */
@@ -173,6 +179,7 @@ export class MachineLink {
       others: peers.map((p) => p.other),
       names: new Map(peers.map((p) => [p.id, p.other])),
       listed: new Set(peers.flatMap((p) => p.listed)),
+      moves: new Map(peers.flatMap((p) => p.moves)),
       views: peers.flatMap((p) => p.views),
       note: peers.map((p) => p.note).filter(Boolean).join(" · "),
     };

@@ -18,6 +18,7 @@ import {
   parseTranscriptTail,
   readHookStatuses,
   readMoves,
+  type Move,
   sessionCandidates,
   type CollectOpts,
   type HookCache,
@@ -33,6 +34,7 @@ const SLICE_MS = 8;
 /** collectSessions' options, less the state and reads the collector owns. */
 export type CollectInput = Omit<CollectOpts, "hookStatuses" | "moved" | "remote" | "txCache" | "effortSettings" | "readTx" | "exists"> & {
   remoteTabs?: readonly LiveSession[]; // the running sessions with `remote`
+  movesElsewhere?: ReadonlyMap<string, Move>; // what the other Macs say of theirs, by session id
 };
 
 export interface CollectorFiles {
@@ -77,11 +79,13 @@ export class SessionCollector {
         slice = performance.now();
       }
     }
+    const remote = remoteSessions(opts.remoteTabs ?? [], owners);
+    const elsewhere = [...(opts.movesElsewhere ?? [])].filter(([sid]) => remote.has(sid));
     return collectSessions({
       ...opts,
       hookStatuses: hooks,
-      moved,
-      remote: remoteSessions(opts.remoteTabs ?? [], owners),
+      moved: new Map([...moved, ...elsewhere]),
+      remote,
       txCache: this.txCache,
       effortSettings: parseEffortSettings(settings),
       readTx: (p, prev) => parseTranscriptTail(p, prev, stats.get(p) ?? null),

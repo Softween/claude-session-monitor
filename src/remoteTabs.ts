@@ -50,6 +50,15 @@ export function livesOn(sid: string, dir = OWNERS_DIR): string | undefined {
   }
 }
 
+/** An owner file says that session `sid` lives here: this Mac took it over from another, whose list may not know yet. */
+export function livesHere(sid: string, dir = OWNERS_DIR): boolean {
+  try {
+    return SESSION_ID.test(sid) && (JSON.parse(fs.readFileSync(path.join(dir, `${sid}.json`), "utf8")) as { here?: unknown }).here === true;
+  } catch {
+    return false;
+  }
+}
+
 /** The sessions among `ids` that live on another Mac, each with that Mac's id. */
 export async function readOwners(ids: Iterable<string>, dir = OWNERS_DIR): Promise<Map<string, string>> {
   const names = new Set(await fs.promises.readdir(dir).catch((): string[] => []));
@@ -120,15 +129,19 @@ function records(dir: string, ext: string): Record<string, unknown>[] {
 /** What has a session open on this Mac beside what its live record says: a tab whose CLI sleeps, or a holder that serves its tab on another Mac. */
 export type Hold = "asleep" | "served";
 
-/** The sessions held that way, by id. */
+const HOLDER_COMMAND: Record<Hold, string> = { asleep: "prompt-split", served: "remote-tab hold" };
+
+/** The sessions held that way, by id. The file of a holder that was killed stays, and its pid goes to another process later: the command tells. */
 export function readHolds(): Map<string, Hold> {
-  const holds = new Map<string, Hold>();
-  const add = (rows: Record<string, unknown>[], sid: string, pid: string, hold: Hold): void => {
-    for (const r of rows) if (typeof r[sid] === "string" && pidAlive(r[pid] as number) === true) holds.set(r[sid], hold);
-  };
-  add(records(ASLEEP_DIR, ".asleep"), "session_id", "wrapper_pid", "asleep");
-  add(records(HOLDERS_DIR, ".lock"), "sid", "pid", "served");
-  return holds;
+  const found = [
+    ...records(ASLEEP_DIR, ".asleep").map((r) => ({ sid: r.session_id as string, pid: r.wrapper_pid as number, hold: "asleep" as Hold })),
+    ...records(HOLDERS_DIR, ".lock").map((r) => ({ sid: r.sid as string, pid: r.pid as number, hold: "served" as Hold })),
+  ].filter((h) => pidAlive(h.pid) === true);
+  if (!found.length) return new Map();
+  const ps = spawnSync("ps", ["-ww", "-o", "pid=,command=", "-p", found.map((h) => h.pid).join()], { encoding: "utf8", timeout: 3000 });
+  const lines = (ps.stdout ?? "").split("\n").map((line) => line.trim());
+  const holds = (h: (typeof found)[number]): boolean => ps.status === null || lines.some((l) => l.startsWith(`${h.pid} `) && l.includes(HOLDER_COMMAND[h.hold])); // null: ps gave no answer
+  return new Map(found.filter(holds).map((h) => [h.sid, h.hold]));
 }
 
 /** A remote-tab of any window is bringing the session to this Mac right now; also when that cannot be told. No file says so until it arrived. */

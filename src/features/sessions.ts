@@ -19,7 +19,7 @@ import { MachineLink, type Peers } from "../machines";
 import { projectOf, readProjectRules } from "../projects";
 import { CockpitStateReader, cockpitStateFile, mergeCockpitSessions } from "../providers/cockpit";
 import { mergeProviderSessions } from "../providers/registry";
-import { RelayTranscripts } from "../remoteTabs";
+import { RelayTranscripts, livesHere } from "../remoteTabs";
 import type { SessionView } from "../providers/types";
 import type { StageGuard } from "../safeStage";
 import { SessionAccounts } from "../sessionAccounts";
@@ -175,7 +175,8 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
       .map((v) => ({ ...v, project: v.project ?? projectOf(projectRules, { cwd: v.cwd, title: v.title }) }));
     if (!away.length) return allViews;
     const there = new Set(away.map((v) => v.key));
-    return mergeProviderSessions(away, allViews.filter((v) => !(v.runsOn || v.bucket === "ended") || !there.has(v.key))); // any other session two Macs know (moved over) shows once, where it was active last
+    const copy = (v: SessionView): boolean => !!v.runsOn || (v.bucket === "ended" && !livesHere(v.sessionId));
+    return mergeProviderSessions(away, allViews.filter((v) => !there.has(v.key) || !copy(v))); // any other session two Macs know (moved over) shows once, where it was active last
   }
 
   async function collect(cycle: Cycle): Promise<FoundSessions | undefined> {

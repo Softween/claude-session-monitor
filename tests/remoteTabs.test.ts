@@ -264,6 +264,8 @@ describe("the list", () => {
     const { shown, listedOn } = await list();
     expect(shown.map((v) => [v.machine, v.sub])).toEqual([["desk", "your turn"]]);
     expect([listedOn(row().key), listedOn("claude:other")]).toEqual(["desk", undefined]);
+    owner(SID, { mac: "rack", here: true }); // this Mac took it over, the other one does not know yet
+    expect((await list()).shown.map((v) => [v.machine, v.bucket])).toEqual([[undefined, "ended"]]);
   });
 
   it("shows this Mac's row while its tab waits here without a process", async () => {
@@ -340,6 +342,17 @@ const opener = ({ arrived = () => false, there }: { arrived?: () => boolean; the
     held: () => new Map(),
     listedOn: () => there,
   });
+/** Runs `test` while a process with that command line does. */
+async function during(command: string, test: (pid: number) => unknown): Promise<void> {
+  const p = spawn("/bin/sh", ["-c", "sleep 30; :", command]);
+  try {
+    await test(p.pid!);
+  } finally {
+    p.kill();
+  }
+}
+const WRAPPER = "/x/bin/prompt-split /x/claude";
+const HOLD = "/x/bin/remote-tab hold k";
 const ASLEEP = claude("state", "prompt-split", "inject", "1.asleep");
 const HOLDER = path.join(path.dirname(OWNERS_DIR), "holders", "k.lock");
 
@@ -416,6 +429,9 @@ describe("a click on a row of another Mac", () => {
     await vi.waitFor(() => expect(calls()).toHaveLength(1));
     showTabs("another", TITLE);
     there = true;
+    await o.jumpToSession(away()); // a tab from before the move: its next message would start the session on this Mac
+    expect(editor.ran).toEqual([]);
+    owner(SID);
     await o.jumpToSession(away());
     expect(editor.ran.at(-1)).toEqual(["workbench.action.openEditorAtIndex", 1]);
     await moved;
@@ -449,18 +465,17 @@ describe("a session of another Mac never gets a second process", () => {
     expect(editor.terminals).toBe(1);
   });
 
-  it("no terminal resumes one that something on this Mac still has open", () => {
+  it("no terminal resumes one that something on this Mac still has open", async () => {
     const o = opener();
     owner(SID, { mac: "rack", here: true });
-    for (const [file, doc] of [
-      [claude("sessions", `${process.pid}.json`), { pid: process.pid, sessionId: SID }],
-      [ASLEEP, { wrapper_pid: process.pid, session_id: SID }],
-      [HOLDER, { pid: process.pid, sid: SID }],
-    ] as const) {
+    const refused = (file: string, doc: object): void => {
       put(file, doc);
       expect(o.resumeInTerminal(row())).toContain("is still open");
       fs.rmSync(file);
-    }
+    };
+    refused(claude("sessions", `${process.pid}.json`), { pid: process.pid, sessionId: SID });
+    await during(WRAPPER, (pid) => refused(ASLEEP, { wrapper_pid: pid, session_id: SID }));
+    await during(HOLD, (pid) => refused(HOLDER, { pid, sid: SID }));
     expect(o.resumeInTerminal(row({ pid: process.pid }))).toContain("is still open"); // the process its hook recorded
     put(ASLEEP, { wrapper_pid: 999_999, session_id: SID }); // that tab was closed
     put(HOLDER, "{");
@@ -468,24 +483,37 @@ describe("a session of another Mac never gets a second process", () => {
     expect(editor.terminals).toBe(1);
   });
 
+  it("a marker whose pid went to another process locks nobody out", async () => {
+    put(ASLEEP, { wrapper_pid: process.pid, session_id: SID });
+    put(HOLDER, { pid: process.pid, sid: SID });
+    expect(await opener().locate(row())).toEqual({ kind: "closed" });
+    expect(opener().resumeInTerminal(row())).toBeUndefined();
+  });
+
   it("no terminal resumes the copy of one that another Mac lists as open", () => {
     const o = opener({ there: "desk" });
     expect(o.resumeInTerminal(row())).toContain("runs on desk");
     expect(editor.terminals).toBe(0);
     expect(o.resumeInTerminal(row(), { moved: true })).toBeUndefined(); // its process here was just stopped for this
+    owner(SID, { mac: "rack", here: true }); // this Mac took it over, the other one does not know yet
+    expect(opener({ there: "desk" }).resumeInTerminal(row())).toBeUndefined();
   });
 
   it.each([
-    ["asleep in another window", "asleep until its next message", ["Switch Window", "Open Transcript", "Copy ID"], () => put(ASLEEP, { wrapper_pid: process.pid, session_id: SID })],
-    ["served for a tab on another Mac", "in the window of another Mac", ["Open Transcript", "Copy ID"], () => (record(SID, { remote: undefined }), put(HOLDER, { pid: process.pid, cli: process.pid, sid: SID }))],
-  ])("a click on one that is %s opens no second tab and stops nothing", async (_name, said, buttons, held) => {
-    held(); // by this test's process: a stop would end the test
-    editor.answer = "Open Here";
-    expect(await opener().locate(row({ title: "Another name" }))).toEqual({ kind: "elsewhere" });
-    await opener().jumpToSession(row());
-    expect(editor.asked).toEqual([[expect.stringContaining(said), ...buttons]]);
-    expect([editor.ran, editor.warned]).toEqual([[], []]);
-  });
+    ["asleep in another window", "asleep until its next message", ["Switch Window", "Open Transcript", "Copy ID"], WRAPPER, (pid: number) => put(ASLEEP, { wrapper_pid: pid, session_id: SID })],
+    [
+      "served for a tab on another Mac", "in the window of another Mac", ["Open Transcript", "Copy ID"], HOLD,
+      (pid: number) => (record(SID, { remote: undefined }), put(HOLDER, { pid, cli: process.pid, sid: SID })), // its CLI is this test's process: a stop would end the test
+    ],
+  ])("a click on one that is %s opens no second tab and stops nothing", (_name, said, buttons, command, hold) =>
+    during(command, async (pid) => {
+      hold(pid);
+      editor.answer = "Open Here";
+      expect(await opener().locate(row({ title: "Another name" }))).toEqual({ kind: "elsewhere" });
+      await opener().jumpToSession(row());
+      expect(editor.asked).toEqual([[expect.stringContaining(said), ...buttons]]);
+      expect([editor.ran, editor.warned]).toEqual([[], []]);
+    }));
 
   it("the relay's process is never taken for Claude's by a kill", async () => {
     const relay = spawn("/bin/sh", ["-c", "sleep 30; :", "/x/bin/remote-tab front /x/anthropic.claude-code-1/resources/native-binary/claude --resume"]);

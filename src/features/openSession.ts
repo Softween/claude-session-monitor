@@ -16,7 +16,7 @@ import { moveHere, startedIn, whereabouts, type Whereabouts } from "../openHere"
 import { focusIfCockpit } from "../providers/cockpit";
 import { defaultCapabilities, providerLabel, sessionKey, type AgentProvider, type SessionView } from "../providers/types";
 import { runTool } from "../remote";
-import { livesOn, onItsWay, openFromMac, readHolds, type Hold } from "../remoteTabs";
+import { livesHere, livesOn, onItsWay, openFromMac, readHolds, type Hold } from "../remoteTabs";
 import { labelsMatch, labelsMatchStrict, plainText, truncate } from "../view";
 import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids, type LiveSession } from "../wakeTabs";
 
@@ -34,13 +34,14 @@ export type Target =
 /** The running sessions and, once asked for, the parent of every process. */
 export interface MachineLook {
   live: LiveSession[];
-  holds: ReadonlyMap<string, Hold>;
+  holds(): ReadonlyMap<string, Hold>;
   parents(): ReturnType<typeof readParentPids>;
 }
 
 export function machineLook(): MachineLook {
   let parents: ReturnType<typeof readParentPids> | undefined;
-  return { live: readLiveSessions(), holds: readHolds(), parents: () => (parents ??= readParentPids()) };
+  let holds: ReadonlyMap<string, Hold> | undefined;
+  return { live: readLiveSessions(), holds: () => (holds ??= readHolds()), parents: () => (parents ??= readParentPids()) };
 }
 
 export interface LocateOptions {
@@ -99,7 +100,7 @@ function writeTabDebug(dbg: unknown): void {
 
 /** Where a Claude session runs now (openHere.ts). */
 function locateSession(v: SessionView, { live, holds }: Pick<MachineLook, "live" | "holds"> = machineLook()): Whereabouts {
-  return whereabouts(v.sessionId, live, !!v.pid && pidAlive(v.pid) !== false, holds.get(v.sessionId));
+  return whereabouts(v.sessionId, live, !!v.pid && pidAlive(v.pid) !== false, holds().get(v.sessionId));
 }
 
 /** The session was started in this window's folder, so Claude Code can open it in a tab here. */
@@ -173,8 +174,8 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     return undefined;
   }
 
-  /** It is on its way here and has no tab yet. */
-  const underWay = (v: SessionView): boolean => opening.has(v.key) && !claudeTabs(deps.tabSessions).some((t) => t.sid === v.sessionId);
+  /** It is on its way here and has no tab yet. One from before the move counts only once the owner file is there: until then a start from it would run here. */
+  const underWay = (v: SessionView): boolean => opening.has(v.key) && !(livesOn(v.sessionId) && claudeTabs(deps.tabSessions).some((t) => t.sid === v.sessionId));
   function noteUnderWay(v: SessionView): void {
     const min = Math.floor((Date.now() - (opening.get(v.key) ?? Date.now())) / 60_000);
     vscode.window.setStatusBarMessage(`${nameOf(v)} is still on its way to this window${min ? `, for ${min} min now` : ""}…`, 5000);
@@ -409,7 +410,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     const v = asView(arg);
     if (v?.provider === "claude") {
       // Asked now: the session can have moved since the row was drawn.
-      const mac = v.runsOn ?? livesOn(v.sessionId) ?? (opts.moved ? undefined : deps.listedOn(v.key));
+      const mac = v.runsOn ?? livesOn(v.sessionId) ?? (opts.moved || livesHere(v.sessionId) ? undefined : deps.listedOn(v.key));
       if (mac) return refuse(`${nameOf(v)} runs on ${mac}. Open its tab instead: a terminal here would run the same conversation twice.`);
       const reused = !!deps.terminals.resumed.liveTerminalFor(v.sessionId);
       if (!reused && (locateSession(v).kind !== "closed" || opening.has(v.key) || onItsWay(v.sessionId))) return refuse(`${nameOf(v)} is still open in a tab or terminal: a second one would run the same conversation twice.`);

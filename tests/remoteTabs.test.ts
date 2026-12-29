@@ -490,13 +490,14 @@ describe("a session of another Mac never gets a second process", () => {
     expect(opener().resumeInTerminal(row())).toBeUndefined();
   });
 
-  it("no terminal resumes the copy of one that another Mac lists as open", () => {
+  it("no terminal resumes the copy of one that another Mac lists as open", async () => {
     const o = opener({ there: "desk" });
     expect(o.resumeInTerminal(row())).toContain("runs on desk");
     expect(editor.terminals).toBe(0);
     expect(o.resumeInTerminal(row(), { moved: true })).toBeUndefined(); // its process here was just stopped for this
-    owner(SID, { mac: "rack", here: true }); // this Mac took it over, the other one does not know yet
-    expect(opener({ there: "desk" }).resumeInTerminal(row())).toBeUndefined();
+    owner(SID, { mac: "rack", here: true }); // one of the two Macs does not know yet that the other took it over: which one cannot be told here
+    expect(opener({ there: "desk" }).resumeInTerminal(row())).toContain("runs on desk");
+    expect(await opener({ there: "desk" }).locate(row())).toEqual({ kind: "closed" }); // its tab opens, that start asks for the owner
   });
 
   it.each([

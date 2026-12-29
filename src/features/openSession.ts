@@ -16,7 +16,7 @@ import { moveHere, startedIn, whereabouts, type Whereabouts } from "../openHere"
 import { focusIfCockpit } from "../providers/cockpit";
 import { defaultCapabilities, providerLabel, sessionKey, type AgentProvider, type SessionView } from "../providers/types";
 import { runTool } from "../remote";
-import { livesHere, livesOn, onItsWay, openFromMac, readHolds, type Hold } from "../remoteTabs";
+import { livesOn, onItsWay, openFromMac, readHolds, type Hold } from "../remoteTabs";
 import { labelsMatch, labelsMatchStrict, plainText, truncate } from "../view";
 import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids, type LiveSession } from "../wakeTabs";
 
@@ -410,7 +410,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     const v = asView(arg);
     if (v?.provider === "claude") {
       // Asked now: the session can have moved since the row was drawn.
-      const mac = v.runsOn ?? livesOn(v.sessionId) ?? (opts.moved || livesHere(v.sessionId) ? undefined : deps.listedOn(v.key));
+      const mac = v.runsOn ?? livesOn(v.sessionId) ?? (opts.moved ? undefined : deps.listedOn(v.key));
       if (mac) return refuse(`${nameOf(v)} runs on ${mac}. Open its tab instead: a terminal here would run the same conversation twice.`);
       const reused = !!deps.terminals.resumed.liveTerminalFor(v.sessionId);
       if (!reused && (locateSession(v).kind !== "closed" || opening.has(v.key) || onItsWay(v.sessionId))) return refuse(`${nameOf(v)} is still open in a tab or terminal: a second one would run the same conversation twice.`);

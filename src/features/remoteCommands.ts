@@ -27,7 +27,7 @@ export interface RemoteCommandDeps {
   rows(): readonly SessionView[]; // this Mac's sessions
   terminals: SessionTerminals;
   claudeBinary(): Promise<string | undefined>; // the claude executable's absolute path
-  resumeInBackground(v: SessionView): void; // opens the session's resume terminal without showing it
+  resumeInBackground(v: SessionView): string | undefined; // opens the session's resume terminal without showing it; why not
   refresh(): void;
   switchAccount(account: string): Promise<CommandOutcome>;
   autoResume: {
@@ -54,6 +54,7 @@ export function remoteCommands(
       case "resume": {
         const v = find();
         if (!v) return { ok: false, message: `unknown session ${cmd.sessionId}` };
+        if (v.runsOn) return { ok: false, message: `the session runs on ${v.runsOn}` };
         if (!v.capabilities.resume) return { ok: false, message: "this provider cannot resume the session" };
         // An open session gets the word "resume" written into its own terminal
         // (no tab switch, no focus change), the live terminal this window resumed
@@ -79,7 +80,8 @@ export function remoteCommands(
           return { ok: false, message: "claude executable not found on this Mac; remote resume refused" };
         }
         if (signal.aborted) return { ok: false, message: TIMED_OUT };
-        deps.resumeInBackground(v);
+        const refused = deps.resumeInBackground(v);
+        if (refused) return { ok: false, message: refused };
         return { ok: true, message: `resume terminal opened in the background for "${truncate(v.title, 40)}"` };
       }
       case "kill": {
@@ -138,6 +140,7 @@ export function remoteCommands(
         if (v.provider !== "claude") return { ok: false, message: "auto-resume is supported for Claude sessions only" };
         if (typeof cmd.enabled !== "boolean") return { ok: false, message: "enabled (true or false) is required" };
         if (groupOf(v) !== "limited") return { ok: false, message: "the session is not stopped by a limit" };
+        if (v.runsOn) return { ok: false, message: `the session runs on ${v.runsOn}, under the limit of the account there` };
         if (!sweepCovers(v)) return { ok: false, message: `auto-resume runs after the 5-hour reset; this session is stopped by the ${v.sub}` };
         await deps.autoResume.set(v, cmd.enabled);
         const sweepAt = deps.autoResume.sweepAt();

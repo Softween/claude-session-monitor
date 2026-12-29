@@ -6,6 +6,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { BurnStore, parseBurnLine, summarize, type BurnLine, type BurnRecord, type BurnSummary } from "./burn";
+import { readOwners } from "./remoteTabs";
 
 const DEFAULT_HORIZON_MS = 5.5 * 3_600_000;
 const WALK_INTERVAL_MS = 60_000; // full discovery walk at most this often
@@ -50,6 +51,7 @@ async function statOf(file: string): Promise<fs.Stats | null> {
 
 export class BurnTracker {
   private readonly projectsDir: string;
+  private readonly ownersDir: string | undefined; // default: remote-tab's
   private readonly horizonMs: number;
   private readonly now: () => number;
   private readonly store = new BurnStore();
@@ -59,8 +61,9 @@ export class BurnTracker {
   private lastWalk = -Infinity;
   private inflight: Promise<boolean> | undefined;
 
-  constructor(opts: { projectsDir: string; horizonMs?: number; now?: () => number }) {
+  constructor(opts: { projectsDir: string; ownersDir?: string; horizonMs?: number; now?: () => number }) {
     this.projectsDir = opts.projectsDir;
+    this.ownersDir = opts.ownersDir;
     this.horizonMs = opts.horizonMs ?? DEFAULT_HORIZON_MS;
     this.now = opts.now ?? (() => Date.now());
   }
@@ -106,6 +109,9 @@ export class BurnTracker {
     } else {
       await this.relistHot(now, horizonStart);
     }
+    // The transcript of a session that lives on another Mac is a copy: its tokens count there.
+    const copies = await readOwners(new Set([...this.files.values()].map((t) => t.sessionId)), this.ownersDir);
+    for (const t of [...this.files.values()]) if (copies.has(t.sessionId)) this.files.delete(t.file);
     let changed = false;
     for (const t of [...this.files.values()]) {
       if (await this.readAppended(t, horizonStart)) changed = true;

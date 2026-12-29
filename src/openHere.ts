@@ -13,19 +13,31 @@
  * No `vscode` import: runtime.ts injects the editor side (MoveDeps).
  */
 import * as path from "path";
+import type { Hold } from "./remoteTabs";
 import type { LiveSession } from "./wakeTabs";
 
 const EXIT_WAIT_MS = 10_000; // Claude Code runs its SessionEnd hooks before it exits
 const EXIT_POLL_MS = 200;
+const STAYS: Record<"working" | "remote" | Hold, string> = {
+  working: "it started working again",
+  remote: "it runs on another Mac",
+  asleep: "a tab in another window has it open, asleep",
+  served: "its tab is in the window of another Mac",
+};
 
 export type Whereabouts =
   | { kind: "closed" } // no process runs it
   | { kind: "movable"; pids: number[]; asking: boolean } // idle, or `asking`: it waits for an answer
+  | { kind: "remote"; mac: string } // on another Mac: the process here only relays its tab (remoteTabs.ts), ending that moves nothing
+  | { kind: "held"; by: Hold } // a tab that no process here shows would go on with it as well
   | { kind: "working" }; // in the middle of a turn, or its state is unknown
 
 /** Where session `sid` runs. `hookPidAlive`: the pid its hook recorded still runs, so without a record its state is unknown. */
-export function whereabouts(sid: string, live: readonly LiveSession[], hookPidAlive: boolean): Whereabouts {
+export function whereabouts(sid: string, live: readonly LiveSession[], hookPidAlive: boolean, hold?: Hold): Whereabouts {
   const own = live.filter((s) => s.sessionId === sid);
+  const mac = own.find((s) => s.remote)?.remote;
+  if (mac) return { kind: "remote", mac };
+  if (hold) return { kind: "held", by: hold };
   if (own.length === 0) return hookPidAlive ? { kind: "working" } : { kind: "closed" };
   if (!own.every((s) => s.status === "idle" || s.status === "waiting")) return { kind: "working" };
   return { kind: "movable", pids: own.map((s) => s.pid), asking: own.some((s) => s.status === "waiting") };
@@ -51,14 +63,22 @@ export interface MoveDeps {
   now?(): number;
 }
 
+/** Why a session found there is not moved; undefined when it may be. */
+const staysThere = (at: Whereabouts): string | undefined =>
+  at.kind === "held" ? STAYS[at.by] : at.kind === "working" || at.kind === "remote" ? STAYS[at.kind] : undefined;
+
 /** Stops the session's process and opens the session here; the reason when it was not opened. */
 export async function moveHere(d: MoveDeps): Promise<string | undefined> {
   const now = d.now ?? Date.now;
   const at = d.locate();
-  if (at.kind === "working") return "it started working again";
+  const stays = staysThere(at);
+  if (stays) return stays;
   if (at.kind === "movable") {
     for (const pid of at.pids) if (!(await d.isClaude(pid))) return `process ${pid} could not be confirmed as Claude`;
-    if (d.locate().kind === "working") return "it started working again";
+    const still = d.locate();
+    const staysNow = staysThere(still);
+    if (staysNow) return staysNow;
+    if (still.kind !== "movable" || still.pids.join() !== at.pids.join()) return "its process changed meanwhile"; // the pid can be on another conversation by now
     for (const pid of at.pids) if (d.alive(pid)) d.stop(pid);
     const until = now() + EXIT_WAIT_MS;
     while (at.pids.some((pid) => d.alive(pid))) {

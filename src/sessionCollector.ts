@@ -25,16 +25,21 @@ import {
   type TxInfo,
 } from "./core";
 import { BusyClock } from "./health";
+import { readOwners, remoteSessions } from "./remoteTabs";
+import type { LiveSession } from "./wakeTabs";
 
 const SLICE_MS = 8;
 
 /** collectSessions' options, less the state and reads the collector owns. */
-export type CollectInput = Omit<CollectOpts, "hookStatuses" | "moved" | "txCache" | "effortSettings" | "readTx" | "exists">;
+export type CollectInput = Omit<CollectOpts, "hookStatuses" | "moved" | "remote" | "txCache" | "effortSettings" | "readTx" | "exists"> & {
+  remoteTabs?: readonly LiveSession[]; // the running sessions with `remote`
+};
 
 export interface CollectorFiles {
   monitorDir: string;
   settings: string;
   movedDir?: string; // default: relay's
+  ownersDir?: string; // default: remote-tab's
 }
 
 export class SessionCollector {
@@ -50,10 +55,11 @@ export class SessionCollector {
     );
     const candidates = sessionCandidates(hooks, opts.extraTranscripts);
     const paths = [...new Set(candidates.values())].filter((p): p is string => !!p);
-    const [statted, moved] = await clock.wait(
+    const [statted, moved, owners] = await clock.wait(
       Promise.all([
         Promise.all(paths.map(async (p) => [p, await fs.promises.stat(p).catch(() => null)] as const)),
         readMoves(candidates.keys(), this.files.movedDir),
+        readOwners(candidates.keys(), this.files.ownersDir),
       ]),
     );
     const stats = new Map(statted);
@@ -75,6 +81,7 @@ export class SessionCollector {
       ...opts,
       hookStatuses: hooks,
       moved,
+      remote: remoteSessions(opts.remoteTabs ?? [], owners),
       txCache: this.txCache,
       effortSettings: parseEffortSettings(settings),
       readTx: (p, prev) => parseTranscriptTail(p, prev, stats.get(p) ?? null),

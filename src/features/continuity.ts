@@ -9,6 +9,7 @@ import { ContinuityServer, continuityDir, readText, writeTextAtomic } from "../c
 import type { TabSessions } from "../editorRecord";
 import { claudeTabs, focusTabGroup, isClaudePanelTab, revealTab, windowFocused } from "../kernel/editorTabs";
 import type { Kernel, SwitchableFeature } from "../kernel/features";
+import { livesOn } from "../remoteTabs";
 import type { nodeProbes } from "../wakeTabs";
 
 export interface ContinuityFeatureDeps {
@@ -42,6 +43,7 @@ export function continuityFeature(kernel: Kernel, deps: ContinuityFeatureDeps): 
       read: readText,
       write: writeTextAtomic,
       windowFocused,
+      livesOn,
       othersBusy: deps.othersBusy,
       tabs: () => {
         const sids = new Map(claudeTabs(deps.tabSessions).map((t) => [t.tab, t.sid]));

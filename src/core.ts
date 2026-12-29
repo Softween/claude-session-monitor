@@ -28,6 +28,7 @@ import {
   type SessionHookStatus,
   type SessionView,
 } from "./providers/types";
+import type { RemoteSession } from "./remoteTabs";
 import { INTERRUPTED, MOVED, WATCH_FRESH_SEC, pendingTiming, timingNote } from "./closingBuckets";
 import { planNames } from "./works";
 
@@ -1187,6 +1188,7 @@ export interface CollectOpts {
   hasOpenTab?: (labels: string[], sessionId: string) => boolean; // the session has a Claude Code tab in this window, by its recorded id or one of these titles; each tab answers for one session
   runs?: (labels: string[], sessionId: string) => void; // called before any hasOpenTab, for each session with a live process: its own tab answers for no other
   openElsewhere?: ReadonlySet<string>; // ended sessions whose tab another window has (health.ts openTabs): listed as open, with `here`
+  remote?: ReadonlyMap<string, RemoteSession>; // the sessions that live on another Mac (remoteTabs.ts)
   hostedSessions?: ReadonlySet<string>; // session ids the Cockpit panel holds (providers/cockpit.ts): shown whatever their entrypoint, never "ended" while held
   onError?: (sessionId: string, error: unknown) => void; // a candidate that throws is dropped and reported here; the others still show
 }
@@ -1246,6 +1248,28 @@ function entrypointAllowed(ep: string | undefined, allowed: string[]): boolean {
   return allowed.includes(ep);
 }
 
+const COPY_LAG_SEC = 15; // the record tells of the end of a turn before the copied transcript does
+
+/**
+ * What the record of a tab whose session runs on another Mac says, as the hook record that is missing here. The record is
+ * kept current, so no transcript line is newer; but an error that ended the last turn (a limit) says more than "idle".
+ */
+function tabStatus(sessionId: string, tab: NonNullable<RemoteSession["tab"]>, tx: TxInfo | undefined, now: number): HookStatus | undefined {
+  const convTs = tx?.convTs ?? 0;
+  const since = (tab.statusMs ?? 0) / 1000;
+  if (tab.status === "idle") {
+    const cut = tx?.openTurn === true && now - since > COPY_LAG_SEC; // its process ended in the middle of the turn and started again
+    return { session_id: sessionId, state: "idle", ...(cut ? { event: "SessionStart" } : {}), ts: tx?.convKind === "api_error" ? 0 : convTs || since };
+  }
+  if (tab.status !== "busy" && tab.status !== "waiting") return undefined;
+  return { session_id: sessionId, state: tab.status === "busy" ? "working" : "waiting", ts: Math.max(since, convTs) };
+}
+
+/** A session that lives on another Mac: no process here is its own, and nothing but its tab may start it here. */
+function livingOn(mac: string, v: SessionView): SessionView {
+  return { ...v, runsOn: mac, pid: undefined, capabilities: { ...v.capabilities, resume: false, kill: false } };
+}
+
 /** Each session to show, with the transcript its hook record names, else the one the recent scan found. */
 export function sessionCandidates(hooks: Map<string, HookStatus>, extra: RecentTranscript[] = []): Map<string, string | undefined> {
   const candidates = new Map<string, string | undefined>();
@@ -1296,9 +1320,10 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
         tx = readTx(txPath, prev);
         txCache.set(txPath, tx);
       }
-      const hook = hooks.get(sid);
+      const remote = opts.remote?.get(sid);
+      const hook = remote?.tab ? tabStatus(sid, remote.tab, tx, now) : hooks.get(sid);
       // A conversation nobody wrote in yet (a new tab, one after /clear) counts as one without a transcript, from when it was opened: its process may start again.
-      const blank = tx?.convKind === "none" && tx.sizeBytes <= MAX_TAIL && (hook?.event === "SessionStart" || hook?.event === "SessionEnd");
+      const blank = tx?.convKind === "none" && tx.sizeBytes <= MAX_TAIL && (hook?.event === "SessionStart" || hook?.event === "SessionEnd" || remote?.tab?.status === "idle");
       const hasTranscript = !!(txPath && exists(txPath));
       // A session this window started in a terminal (a remote new session waiting for
       // its first prompt) is no probe and no phantom while that terminal's process runs.
@@ -1322,25 +1347,28 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // record has no pid and still says "ended" (no hook event since the resume).
       // A process that was killed wrote no SessionEnd: its record still says "working" or "idle".
       // One that ran without the hooks (other settings, hooks not installed) has no record at all.
-      const killed = !ownRunning && (hook ? hook.state !== "ended" && alive(hook.pid) === false : hasNoProcess(sid));
+      // The record of one that lives on another Mac and has no tab running here is from before it went there.
+      const left = remote && !remote.tab && alive(hook?.pid) !== true && hasNoProcess(sid);
+      const killed = !ownRunning && (left || (hook ? hook.state !== "ended" && alive(hook.pid) === false : hasNoProcess(sid)));
       const status =
         hook && hook.pid === undefined && resumedPid
           ? { ...hook, pid: resumedPid, state: hook.state === "ended" ? "idle" : hook.state }
           : killed
-            ? { ...hook, session_id: sid, pid: undefined, state: "ended", event: "SessionEnd", ts: Math.max(hook?.ts ?? 0, (tx?.convTs ?? 0) + 1) }
+            ? { ...(left ? undefined : hook), session_id: sid, pid: undefined, state: "ended", event: "SessionEnd", ts: Math.max(hook?.ts ?? 0, (tx?.convTs ?? 0) + 1) }
             : hook;
       const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers, moved: opts.moved };
-      const view = resolve(sid, status, tx, resolveOpts);
+      const viewOf = (s: HookStatus | undefined): SessionView => (remote ? livingOn(remote.mac, resolve(sid, s, tx, resolveOpts)) : resolve(sid, s, tx, resolveOpts));
+      const view = viewOf(status);
       // A window reload ends every tab's process (SessionEnd) and Claude Code starts it again only
       // when the tab is shown: while its tab is open the session is not closed but the user's turn, or
       // interrupted when the reload cut a turn.
       // The same holds while the Cockpit panel holds it (its CLI asleep or ended, the next message starts it).
       // A /clear end (reason "clear") is over: the same tab and process go on as a new session id.
       if (status && view.bucket === "ended" && status.state === "ended" && status.reason !== "clear") {
-        ended.push({ view, open: resolve(sid, { ...status, state: "idle" }, tx, resolveOpts), hosted });
+        ended.push({ view, open: viewOf({ ...status, state: "idle" }), hosted });
         continue;
       }
-      if (alive(status?.pid) === true) opts.runs?.(view.matchLabels, sid);
+      if (remote?.tab || alive(status?.pid) === true) opts.runs?.(view.matchLabels, sid);
       views.push(view);
     } catch (error) {
       opts.onError?.(sid, error); // a malformed record or transcript drops only its own session

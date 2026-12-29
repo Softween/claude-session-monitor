@@ -95,6 +95,10 @@ export class SessionTerminals {
             );
             return;
           }
+          if (/(?:^|[/\s])remote-tab front\s/.test(raw)) {
+            resolve(false); // the relay of a session on another Mac names the claude binary too
+            return;
+          }
           if (resumed) {
             resolve(isClaudeSessionCommand(raw, view.sessionId));
             return;

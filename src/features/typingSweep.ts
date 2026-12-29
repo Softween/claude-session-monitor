@@ -52,6 +52,9 @@ export function typingSweep(kernel: Kernel, deps: TypingSweepDeps): TypingSweep 
     if (msg) vscode.window.showInformationMessage(msg);
   };
 
+  /** The open sessions a sweep over all of them types into; one that lives on another Mac is left to that Mac. */
+  const sweepable = (): SessionView[] => deps.rows().filter((v) => v.provider === "claude" && !v.runsOn && v.capabilities.bulkInput && groupOf(v) !== "ended");
+
   /** Title candidates of every other listed session: a tab or terminal name they match too is ambiguous. */
   function rivalLabels(v: SessionView): string[] {
     return deps.rows().filter((o) => o.sessionId !== v.sessionId).flatMap((o) => matchCandidates(o));
@@ -303,13 +306,11 @@ export function typingSweep(kernel: Kernel, deps: TypingSweepDeps): TypingSweep 
         stopResume("Claude Sessions: resume sweep stopped."),
       "claudeSessionMonitor.resumeAll": () => {
         startResumeSweep(
-          deps.rows().filter((v) => v.provider === "claude" && v.capabilities.bulkInput && groupOf(v) !== "ended"),
+          sweepable(),
         );
       },
       "claudeSessionMonitor.setModelAll": async () => {
-        const queue = deps.rows().filter(
-          (v) => v.provider === "claude" && v.capabilities.bulkInput && groupOf(v) !== "ended",
-        );
+        const queue = sweepable();
         const items: { label: string; value: string }[] = [
           { label: "Opus 4.8", value: "opus" },
           { label: "Sonnet 5", value: "sonnet" },
@@ -343,7 +344,7 @@ export function typingSweep(kernel: Kernel, deps: TypingSweepDeps): TypingSweep 
       "claudeSessionMonitor.setEffortAll": async () => {
         if (!deps.mayWriteSettings()) return; // it writes ~/.claude/settings.json
         const queue = inThisWindow(
-          deps.rows().filter((v) => v.provider === "claude" && v.capabilities.bulkInput && groupOf(v) !== "ended"),
+          sweepable(),
         );
         const level = await vscode.window.showQuickPick(["low", "medium", "high", "xhigh", "max"], {
           placeHolder: "Reasoning effort to set for every open session",

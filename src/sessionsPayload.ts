@@ -11,7 +11,7 @@ import { backgroundByDue, fmtClock, timingNote, watchedLate, type WatchEntry } f
 import { formatReset, type TokenUsage } from "./core";
 import { tabOwner } from "./projects";
 import type { ProviderCounts } from "./providers/registry";
-import { providerLabel, type AgentProvider, type ClosingKind, type ProviderHealth, type SessionView } from "./providers/types";
+import { computerOf, providerLabel, type AgentProvider, type ClosingKind, type ProviderHealth, type SessionView } from "./providers/types";
 import { displayNames } from "./switchPanel";
 import { GROUPS, fmtTokensCompact, groupOf, isRedundantSub, shortEffort, shortModelName, sortByTokens, type GroupKey } from "./view";
 
@@ -140,7 +140,7 @@ export function buildSessionsPayload(
       providerLabel: providerLabel(v.provider),
       title: v.title,
       who: tabOwner(v.title),
-      machine: machines ? (v.machine ?? machines.names[0]) : "",
+      machine: machines ? computerOf(v, machines.names[0]) : "",
       account: accountName.get(v.account ?? "") ?? "",
       sub: isRedundantSub(v.sub) ? "" : v.sub,
       reset: v.resetText ? formatReset(v.resetText, nowSec) : "",

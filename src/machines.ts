@@ -12,6 +12,7 @@ import * as path from "path";
 import { fmtClock } from "./closingBuckets";
 import { HOME, MONITOR_DIR } from "./core";
 import { defaultCapabilities, sessionKey, type SessionBucket, type SessionView } from "./providers/types";
+import { plainText } from "./view";
 
 export const PEER_FILE = path.join(HOME, ".claude", "state", "macpair", "peer.json");
 export const ROWS_FILE = path.join(MONITOR_DIR, "panel", "rows.json"); // a folder of its own: files beside the hook records are read as sessions
@@ -34,14 +35,18 @@ export function sharedRow(v: SessionView): SharedRow {
 
 export interface Peer {
   other: string;
+  id: string;
   views: SessionView[]; // the other Mac's sessions, each with `machine` set
+  listed: string[]; // keys of those its own panel lists right now
   note: string; // why there are none ("" while the link works)
 }
 
 /** All other Macs together. */
-export interface Peers extends Omit<Peer, "other"> {
+export interface Peers extends Pick<Peer, "views" | "note"> {
   own: string; // the name of this Mac
   others: string[];
+  names: ReadonlyMap<string, string>; // of the others, by id
+  listed: ReadonlySet<string>;
 }
 
 type Raw = Record<string, unknown>;
@@ -53,7 +58,7 @@ const num = (x: unknown): number | undefined => (typeof x === "number" && Number
 const NO_ACTIONS = { focus: false, transcript: false, resume: false, kill: false, bulkInput: false };
 
 /** A row the other Mac's monitor wrote; undefined when a field it cannot do without is missing. */
-function fromRow(r: unknown, machine: string): SessionView | undefined {
+function fromRow(r: unknown, machine: string, machineId: string): SessionView | undefined {
   if (!isObject(r) || (r.provider !== "claude" && r.provider !== "codex") || !BUCKETS.has(r.bucket)) return undefined;
   const sessionId = str(r.sessionId);
   const title = str(r.title);
@@ -84,6 +89,7 @@ function fromRow(r: unknown, machine: string): SessionView | undefined {
     account: str(r.account),
     matchLabels: [],
     machine,
+    machineId,
   };
 }
 
@@ -95,7 +101,7 @@ const STATES: Record<string, { bucket: SessionBucket; sub: string }> = {
 };
 
 /** A session macpair itself lists: known by name, state and folder only (no monitor window wrote its row). */
-function fromSession(s: unknown, machine: string): SessionView | undefined {
+function fromSession(s: unknown, machine: string, machineId: string): SessionView | undefined {
   if (!isObject(s) || !str(s.sid)) return undefined;
   const cwd = str(s.cwd);
   const { bucket, sub } = STATES[String(s.status)] ?? { bucket: "unknown", sub: "unknown" };
@@ -113,6 +119,7 @@ function fromSession(s: unknown, machine: string): SessionView | undefined {
       cwdLabel: cwd && path.basename(cwd),
     },
     machine,
+    machineId,
   );
 }
 
@@ -130,15 +137,17 @@ export function parsePeer(text: string, nowSec: number): Peer | null {
   const snap = parseSnap(text);
   const ts = num(snap.ts);
   if (ts === undefined || !Array.isArray(snap.sessions) || nowSec - ts > GONE_SEC) return null;
-  const other = str(snap.label) ?? str(snap.machine) ?? "other Mac";
-  if (nowSec - ts > FRESH_SEC) return { other, views: [], note: `${other}: no data since ${fmtClock(ts * 1000)}, macpair has no connection` };
+  const other = plainText(str(snap.label) ?? str(snap.machine) ?? "other Mac").slice(0, 40);
+  const id = str(snap.machine) ?? "";
+  if (nowSec - ts > FRESH_SEC) return { other, id, views: [], listed: [], note: `${other}: no data since ${fmtClock(ts * 1000)}, macpair has no connection` };
 
   const panel = isObject(snap.panel) && snap.panel.v === ROWS_VERSION && Array.isArray(snap.panel.rows) ? { ts: num(snap.panel.ts) ?? 0, rows: snap.panel.rows } : undefined;
-  const rows = (panel?.rows ?? []).map((r) => fromRow(r, other)).filter((v): v is SessionView => !!v);
+  const rows = (panel?.rows ?? []).map((r) => fromRow(r, other, id)).filter((v): v is SessionView => !!v);
   const listed = new Set(rows.map((v) => v.key));
+  const writes = !!panel && nowSec - panel.ts <= FRESH_SEC;
   // While that Mac's panel writes its rows, a session it leaves out (an empty tab, an old one) stays out here too.
-  const rest = panel && nowSec - panel.ts <= FRESH_SEC ? [] : snap.sessions.map((s) => fromSession(s, other)).filter((v): v is SessionView => !!v && !listed.has(v.key));
-  return { other, views: [...rows, ...rest], note: "" };
+  const rest = writes ? [] : snap.sessions.map((s) => fromSession(s, other, id)).filter((v): v is SessionView => !!v && !listed.has(v.key));
+  return { other, id, views: [...rows, ...rest], listed: writes ? [...listed] : [], note: "" };
 }
 
 /** Reads the snapshots of the other Macs and writes this window's rows, both off the main thread. */
@@ -162,18 +171,20 @@ export class MachineLink {
     return {
       own: str(parseSnap(first).other_label) ?? "this Mac",
       others: peers.map((p) => p.other),
+      names: new Map(peers.map((p) => [p.id, p.other])),
+      listed: new Set(peers.flatMap((p) => p.listed)),
       views: peers.flatMap((p) => p.views),
       note: peers.map((p) => p.note).filter(Boolean).join(" · "),
     };
   }
 
-  /** The rows for the other Macs, at most every 10 s. Ended sessions stay out: they are history, not work. */
+  /** The rows for the other Macs, at most every 10 s. Ended sessions stay out: they are history, not work. So do those of another Mac: it reports them itself. */
   async write(views: readonly SessionView[], nowMs: number): Promise<void> {
     if (this.writing || nowMs - this.writtenMs < WRITE_EVERY_MS) return;
     this.writing = true;
     const tmp = `${this.rowsFile}.${process.pid}.tmp`;
     try {
-      const rows = views.filter((v) => v.bucket !== "ended" && !v.machine).map(sharedRow);
+      const rows = views.filter((v) => v.bucket !== "ended" && !v.machine && !v.runsOn).map(sharedRow);
       await fs.promises.mkdir(path.dirname(this.rowsFile), { recursive: true, mode: 0o700 });
       await fs.promises.writeFile(tmp, JSON.stringify({ v: ROWS_VERSION, ts: nowMs / 1000, rows }), { mode: 0o600 });
       await fs.promises.rename(tmp, this.rowsFile);

@@ -9,7 +9,7 @@ import { humanizeAge } from "../core";
 import type { Kernel, SwitchableFeature } from "../kernel/features";
 import { providerLabel, type SessionView } from "../providers/types";
 import type { StageGuard } from "../safeStage";
-import { fmtMb, groupOf, truncate, type GroupKey, type OfficialGauge } from "../view";
+import { fmtMb, groupOf, plainText, truncate, type GroupKey, type OfficialGauge } from "../view";
 
 export interface NotificationsFeatureDeps {
   stages: StageGuard; // each kind of alert fails alone
@@ -49,7 +49,7 @@ export function notificationsFeature(kernel: Kernel, deps: NotificationsFeatureD
         : level === "warn"
           ? vscode.window.showWarningMessage
           : vscode.window.showInformationMessage;
-    void fn(message, "Show", "Transcript").then((choice) => {
+    void fn(plainText(message), "Show", "Transcript").then((choice) => {
       showPanel(choice);
       if (choice === "Transcript") deps.openTranscript(v);
     });
@@ -100,7 +100,7 @@ export function notificationsFeature(kernel: Kernel, deps: NotificationsFeatureD
       }
       // A silent transcript with real CPU load means "still computing", not stuck.
       const r = deps.resources(v);
-      const cpuBusy = !!r && r.cpu >= 5;
+      const cpuBusy = !!v.runsOn || (!!r && r.cpu >= 5); // the load of another Mac is not known here
       const age = v.lastActivityMs ? now - v.lastActivityMs / 1000 : 0;
       if (!(age > mins * 60) || cpuBusy) {
         stuckNotified.delete(v.key);
@@ -117,7 +117,7 @@ export function notificationsFeature(kernel: Kernel, deps: NotificationsFeatureD
       if (stuckNotified.has(v.key)) continue;
       stuckNotified.add(v.key);
       const msg = `${truncate(v.title, 48)} · ${Math.round(age / 60)}m silent`;
-      void vscode.window.showWarningMessage(`⚠️ Possibly stuck: ${msg}`, "Show").then(showPanel);
+      void vscode.window.showWarningMessage(plainText(`⚠️ Possibly stuck: ${msg}`), "Show").then(showPanel);
       nativeNotify(`${providerLabel(v.provider)}: possibly stuck`, msg);
     }
     for (const id of [...stuckNotified]) if (!present.has(id)) stuckNotified.delete(id);

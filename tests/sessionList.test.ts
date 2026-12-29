@@ -34,7 +34,7 @@ function build() {
     return step("collect", on.found.map(live));
   });
   vi.spyOn(SessionAccounts.prototype, "read").mockImplementation(async () => step("accounts", new Map()));
-  vi.spyOn(MachineLink.prototype, "read").mockImplementation(async () => step("read peers", { own: "rack", others: ["desk"], views: [], note: "" } satisfies Peers));
+  vi.spyOn(MachineLink.prototype, "read").mockImplementation(async () => step("read peers", { own: "rack", others: ["desk"], names: new Map(), views: [], listed: new Set(), note: "" } satisfies Peers));
   vi.spyOn(MachineLink.prototype, "write").mockImplementation(async (views) => step(`write ${views.map((v) => v.sessionId).join()}`, undefined));
   const dismissals = new Dismissals({ get: (_key: string, fallback: unknown) => fallback, update: async () => {} } as never);
   vi.spyOn(dismissals, "list").mockImplementation((views) => step("dismissals", views));

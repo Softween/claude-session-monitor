@@ -1,0 +1,599 @@
+import { spawn } from "child_process";
+import * as fs from "fs";
+import * as path from "path";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const editor = vi.hoisted(() => {
+  class TabInputWebview {
+    constructor(readonly viewType: string) {}
+  }
+  return { TabInputWebview, groups: [] as any[], ran: [] as unknown[][], asked: [] as unknown[][], warned: [] as string[], terminals: 0, answer: undefined as string | undefined };
+});
+vi.mock("os", async (orig) => {
+  const real = await orig<typeof import("os")>();
+  return { ...real, homedir: () => `${real.tmpdir()}/csm-remote-tabs-test-home-${process.pid}` };
+});
+vi.mock("vscode", () => ({
+  TabInputWebview: editor.TabInputWebview,
+  ProgressLocation: { Window: 10 },
+  commands: { executeCommand: async (...args: unknown[]) => void editor.ran.push(args), getCommands: async () => [] },
+  workspace: { workspaceFolders: [{ uri: { fsPath: "/work" } }] },
+  window: {
+    terminals: [],
+    createTerminal: () => (editor.terminals++, { show() {}, processId: Promise.resolve(undefined) }),
+    onDidCloseTerminal: () => ({ dispose() {} }),
+    showInformationMessage: async (...args: unknown[]) => (editor.asked.push(args), editor.answer),
+    setStatusBarMessage: () => {},
+    showWarningMessage: (text: string) => void editor.warned.push(text),
+    withProgress: (_options: unknown, task: () => unknown) => task(),
+    tabGroups: {
+      get all() {
+        return editor.groups;
+      },
+      get activeTabGroup() {
+        return editor.groups[0];
+      },
+    },
+  },
+}));
+
+import { limitedToResume } from "../src/autoResume";
+import { BurnTracker } from "../src/burnTracker";
+import { MOVED } from "../src/closingBuckets";
+import { HOME } from "../src/core";
+import { Dismissals } from "../src/dismissals";
+import { TabSessions } from "../src/editorRecord";
+import { sessionOpener } from "../src/features/openSession";
+import { remoteCommands } from "../src/features/remoteCommands";
+import { transcriptScans } from "../src/features/scans";
+import { sessionList, type SessionListDeps } from "../src/features/sessions";
+import { BusyClock } from "../src/health";
+import type { Kernel } from "../src/kernel/features";
+import { SessionTerminals } from "../src/kernel/sessionTerminals";
+import { MachineLink } from "../src/machines";
+import { moveHere, whereabouts } from "../src/openHere";
+import { computerOf, defaultCapabilities, type SessionView } from "../src/providers/types";
+import { OWNERS_DIR, REMOTE_TAB, livesOn, openFromMac } from "../src/remoteTabs";
+import { stageGuard } from "../src/safeStage";
+import { nodeProbes, readLiveSessions } from "../src/wakeTabs";
+
+const SID = "11111111-1111-4111-8111-111111111111";
+const OTHER = "22222222-2222-4222-8222-222222222222";
+const TITLE = "WEBSHOP s2 - checkout and payments";
+const NOW = Math.floor(Date.now() / 1000);
+const iso = (sec: number): string => new Date(sec * 1000).toISOString();
+
+const put = (file: string, doc: unknown): void => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof doc === "string" ? doc : JSON.stringify(doc));
+};
+const claude = (...parts: string[]): string => path.join(HOME, ".claude", ...parts);
+const owner = (sid: string, doc: unknown = { mac: "main", here: false, epoch: 1, at: NOW }): void => put(path.join(OWNERS_DIR, `${sid}.json`), doc);
+/** The record of a process of this computer; `remote`: it relays the tab of a session on that Mac. */
+const record = (sid: string, over: Record<string, unknown> = {}, pid = process.pid): void =>
+  put(claude("sessions", `${pid}.json`), { pid, sessionId: sid, entrypoint: "claude-vscode", status: "idle", statusUpdatedAt: (NOW - 5) * 1000, remote: "main", ...over });
+
+const USER = { type: "user", entrypoint: "claude-vscode", cwd: "/work", message: { content: [{ type: "text", text: "go on" }] } };
+const DONE = {
+  type: "assistant",
+  requestId: "r1",
+  cwd: "/work",
+  message: { id: "m1", model: "claude-opus-4-8", content: [{ type: "text", text: "Done." }], stop_reason: "end_turn", usage: { input_tokens: 1000, output_tokens: 500 } },
+};
+const LIMIT = {
+  type: "assistant",
+  isApiErrorMessage: true,
+  apiErrorStatus: 429,
+  message: { model: "<synthetic>", content: [{ type: "text", text: "You've hit your session limit · resets 9pm" }] },
+};
+const transcript = (sid: string): string => claude("projects", "-work", `${sid}.jsonl`);
+const write = (sid: string, lines: object[] = [USER, DONE], ago = 60): void => {
+  const all = [{ type: "custom-title", customTitle: TITLE, sessionId: sid }, ...lines.map((l, i) => ({ sessionId: sid, timestamp: iso(NOW - ago + i), ...l }))];
+  put(transcript(sid), all.map((l) => `${JSON.stringify(l)}\n`).join(""));
+};
+
+/** The snapshot of the Mac "main", shown as "desk"; `rows`: its own panel lists them right now. */
+function peer(sessions: { sid: string; status: string }[], rows?: Record<string, unknown>[]): void {
+  const panel = rows ? { panel: { v: 1, ts: NOW, rows } } : {};
+  const snap = { v: 1, ts: NOW, machine: "main", label: "desk", sessions: sessions.map((s) => ({ name: TITLE, cwd: "/work", ...s })), ...panel };
+  put(claude("state", "macpair", "peer.json"), { ...snap, other_label: "rack" });
+  put(claude("state", "macpair", "peers", "main.json"), snap);
+}
+const panelRow = (sid: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  provider: "claude", sessionId: sid, title: TITLE, bucket: "working", sub: "working", lastActivityMs: NOW * 1000, account: "ann@example.com", ...over,
+});
+
+const showTabs = (...labels: string[]): void => {
+  const tabs = labels.map((label) => ({ label, input: new editor.TabInputWebview("mainThreadWebview-claudeVSCodePanel") }));
+  editor.groups = [{ viewColumn: 1, isActive: true, tabs }];
+};
+
+const kernel = {
+  host: { workspaceCwd: () => undefined, configuration: () => ({ get: (_key: string, fallback: unknown) => fallback }) },
+  config: { claudeEnabled: () => true, codexEnabled: () => false, enabledProviders: () => ["claude"], continuity: () => false },
+  ctx: { subscriptions: [] },
+  allowed: () => false,
+  log: () => {},
+} as unknown as Kernel;
+
+/** One refresh of the real list over the files of this test's home folder; `sids`: what the scan for recent transcripts found. */
+async function list(sids = [SID]) {
+  const failed: unknown[] = [];
+  const sessions = sessionList(kernel, {
+    stages: { ...stageGuard(() => {}), fail: (_stage: string, e: unknown) => void failed.push(e) },
+    accounts: { file: { accounts: [] } },
+    terminals: { resumed: { livePids: () => new Map() } },
+    dismissals: new Dismissals({ get: (_key: string, fallback: unknown) => fallback, update: async () => {} } as never),
+    tabSessions: new TabSessions<any>({ tabs: () => undefined, mtimeMs: 1 }),
+    recent: () => sids.map((sessionId) => ({ sessionId, path: transcript(sessionId), mtimeMs: Date.now() })),
+    workspaceOnly: () => false,
+    openElsewhere: () => new Set(),
+    attached: () => true,
+    openTabsChanged: () => {},
+  } as unknown as SessionListDeps);
+  const found = (await sessions.collect({ now: Date.now() / 1000, clock: new BusyClock(), disposed: () => false } as never))!;
+  expect(failed).toEqual([]);
+  return { ...found, rows: sessions.rows(), listedOn: sessions.listedOn };
+}
+
+beforeEach(() => {
+  fs.rmSync(HOME, { recursive: true, force: true });
+  fs.mkdirSync(OWNERS_DIR, { recursive: true }); // remote-tab is installed
+  Object.assign(editor, { groups: [], ran: [], asked: [], warned: [], terminals: 0, answer: undefined });
+});
+afterAll(() => fs.rmSync(HOME, { recursive: true, force: true }));
+afterEach(() => void vi.restoreAllMocks());
+
+describe("the list", () => {
+  it("shows a session with its tab here once, with the state and the name of the Mac that runs it", async () => {
+    write(SID);
+    owner(SID);
+    record(SID, { status: "busy" });
+    peer([{ sid: SID, status: "idle" }], [panelRow(SID, { bucket: "attention", sub: "your turn", lastActivityMs: (NOW + 50) * 1000 })]);
+    const { shown, rows, shared } = await list();
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ sessionId: SID, title: TITLE, bucket: "working", runsOn: "desk", account: "ann@example.com", capabilities: { resume: false, kill: false, transcript: true } });
+    expect(shown[0].machine).toBeUndefined();
+    expect(shown[0].pid).toBeUndefined();
+    expect(shown[0].tooltip).toContain("computer: desk");
+    expect(computerOf(shown[0], "rack")).toBe("desk");
+    expect(rows[0].runsOn).toBe("desk"); // what a click and the automations read
+    expect(shared).toEqual([]); // the panel there reports it to the phone
+  });
+
+  it.each([
+    ["busy", [USER, DONE], "working", "working"],
+    ["idle", [USER, DONE], "attention", "your turn"],
+    ["idle", [USER], "attention", "your turn"], // the record is ahead of the copied transcript
+    ["waiting", [USER], "attention", "waiting for you"],
+    ["idle", [USER, LIMIT], "limited", "session limit"],
+    ["busy", [USER, LIMIT], "working", "working"], // it was sent on, the copy has not got the line yet
+    [undefined, [USER, DONE], "attention", "your turn"], // a CLI that records no state
+  ])("reads the state %s, case %#", async (status, lines, bucket, sub) => {
+    write(SID, lines);
+    record(SID, { status });
+    expect((await list()).shown.map((v) => [v.bucket, v.sub])).toEqual([[bucket, sub]]);
+  });
+
+  it("calls a session interrupted whose process started again in the middle of a turn", async () => {
+    write(SID, [USER]);
+    record(SID, { statusUpdatedAt: (NOW - 40) * 1000 });
+    expect((await list()).shown.map((v) => v.sub)).toEqual(["interrupted"]);
+  });
+
+  it("lists a session whose tab is here also when the scan for recent transcripts does not name it", async () => {
+    write(SID);
+    owner(SID);
+    record(SID);
+    peer([{ sid: SID, status: "idle" }], [panelRow(SID)]);
+    const { shown, rows } = await list([]);
+    expect(shown.map((v) => [v.sessionId, v.machine, v.runsOn])).toEqual([[SID, undefined, "desk"]]);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("shows the other Mac's row until the transcript of a new tab has come over", async () => {
+    record(SID, { status: "busy" });
+    peer([{ sid: SID, status: "busy" }]);
+    expect((await list([])).shown.map((v) => [v.machine, v.sub])).toEqual([["desk", "working"]]);
+    record(SID);
+    expect((await list([])).shown).toEqual([]); // idle and nothing written: an empty tab
+    peer([{ sid: SID, status: "idle" }], [panelRow(SID, { bucket: "attention", sub: "your turn" })]);
+    expect((await list([])).shown.map((v) => [v.machine, v.sub])).toEqual([["desk", "your turn"]]); // its own Mac's panel knows better: only the copy is missing
+  });
+
+  it.each([
+    ["ended", undefined],
+    ["idle", undefined],
+    ["working", 999_999],
+  ])("a hook record from before the move (%s) does not bring it back without a tab", async (state, pid) => {
+    write(SID, [USER, DONE], 5);
+    owner(SID);
+    record(OTHER, { remote: undefined });
+    put(claude("session-monitor", `${SID}.json`), { session_id: SID, provider: "claude", state, event: "Stop", ts: NOW - 3000, cwd: "/work", transcript_path: transcript(SID), pid });
+    expect((await list()).rows).toEqual([]);
+    showTabs(TITLE);
+    expect((await list()).rows.map((v) => [v.runsOn, v.sub])).toEqual([["main", "your turn"]]);
+  });
+
+  it("shows it at work while its tab waits here to be shown and the turn goes on over there", async () => {
+    write(SID, [USER]);
+    owner(SID);
+    record(OTHER, { remote: undefined });
+    showTabs(TITLE);
+    peer([{ sid: SID, status: "busy" }], [panelRow(SID)]);
+    const { shown, rows } = await list();
+    expect(shown.map((v) => [v.machine, v.runsOn, v.sub])).toEqual([[undefined, "desk", "working"]]);
+    expect(rows[0]).toMatchObject({ sub: "working", capabilities: { resume: false } });
+    peer([{ sid: SID, status: "idle" }]);
+    expect((await list()).shown.map((v) => v.sub)).toEqual(["interrupted"]);
+  });
+
+  it("says that the session went on in a new tab, which only the panel of its own Mac knows", async () => {
+    write(SID);
+    owner(SID);
+    record(SID);
+    peer([{ sid: SID, status: "idle" }], [panelRow(SID, { bucket: "attention", sub: MOVED })]);
+    expect((await list()).shown.map((v) => [v.runsOn, v.machine, v.sub])).toEqual([["desk", undefined, MOVED]]);
+  });
+
+  it("keeps it from the other Macs and gives it to the phone while no panel there lists it", async () => {
+    write(SID);
+    record(SID);
+    peer([{ sid: SID, status: "idle" }]);
+    const { shared, shown } = await list();
+    expect(shared.map((v) => v.sessionId)).toEqual([SID]);
+    expect(shown.map((v) => [v.sessionId, v.machine])).toEqual([[SID, undefined]]);
+    const file = path.join(HOME, "rows.json");
+    await new MachineLink(path.join(HOME, "peer.json"), file).write(shared, Date.now());
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).rows).toEqual([]);
+  });
+
+  it("shows the row of its own Mac when there is only a copy here", async () => {
+    write(SID, [USER, DONE], 5);
+    owner(SID);
+    peer([{ sid: SID, status: "busy" }], [panelRow(SID, { lastActivityMs: (NOW - 100) * 1000 })]);
+    expect((await list()).shown.map((v) => [v.machine, v.machineId, v.bucket])).toEqual([["desk", "main", "working"]]);
+  });
+
+  it("shows the row of the Mac that runs it instead of the ended copy of a move that broke off", async () => {
+    vi.spyOn(kernel.host, "configuration").mockReturnValue({ get: (key: string, fallback: unknown) => (key === "showEnded" ? true : fallback) } as never);
+    write(SID, [USER, DONE], 5);
+    record(OTHER, { remote: undefined });
+    expect((await list()).shown.map((v) => v.bucket)).toEqual(["ended"]);
+    peer([{ sid: SID, status: "idle" }], [panelRow(SID, { bucket: "attention", sub: "your turn", lastActivityMs: (NOW - 100) * 1000 })]);
+    const { shown, listedOn } = await list();
+    expect(shown.map((v) => [v.machine, v.sub])).toEqual([["desk", "your turn"]]);
+    expect([listedOn(row().key), listedOn("claude:other")]).toEqual(["desk", undefined]);
+    owner(SID, { mac: "rack", here: true }); // this Mac took it over, the other one does not know yet
+    expect((await list()).shown.map((v) => [v.machine, v.bucket])).toEqual([[undefined, "ended"]]);
+  });
+
+  it("shows this Mac's row while its tab waits here without a process", async () => {
+    write(SID);
+    record(OTHER, { remote: undefined });
+    owner(SID);
+    showTabs(TITLE);
+    peer([{ sid: SID, status: "idle" }]);
+    const { shown } = await list();
+    expect(shown.map((v) => [v.machine, v.runsOn, v.sub])).toEqual([[undefined, "desk", "your turn"]]);
+    expect(shown[0].capabilities.resume).toBe(false);
+  });
+
+  it("leaves out an empty tab, also when macpair lists it", async () => {
+    write(SID, [{ type: "system", subtype: "init" }], 3600);
+    record(SID);
+    peer([{ sid: SID, status: "idle" }]);
+    expect((await list()).shown).toEqual([]);
+  });
+
+  it("does not take the tab of a running session for that of a closed one with its name", async () => {
+    write(SID);
+    write(OTHER);
+    record(SID);
+    showTabs(TITLE);
+    expect((await list([OTHER, SID])).shown.map((v) => v.sessionId)).toEqual([SID]);
+  });
+
+  it("changes nothing for a session that came back to this Mac", async () => {
+    write(SID);
+    owner(SID, { mac: "rack", here: true, epoch: 3, at: NOW });
+    record(SID, { remote: undefined });
+    peer([{ sid: SID, status: "busy" }], [panelRow(SID)]);
+    const { rows, shown } = await list();
+    expect(rows[0].capabilities.resume).toBe(true);
+    expect(rows[0].runsOn).toBeUndefined();
+    expect(shown.map((v) => v.machine)).toEqual(["desk"]); // two Macs know it: where it was active last
+  });
+
+  it("offers no resume for a session whose owner file it cannot read", async () => {
+    write(SID);
+    record(SID, { remote: undefined });
+    owner(SID, "{");
+    expect((await list()).rows.map((v) => [v.runsOn, v.capabilities.resume])).toEqual([["another Mac", false]]);
+  });
+});
+
+it("an owner file that cannot be read may name another Mac", () => {
+  expect(livesOn(SID)).toBeUndefined();
+  owner(SID);
+  expect(livesOn(SID)).toBe("main");
+  owner(SID, { mac: "rack", here: true });
+  expect(livesOn(SID)).toBeUndefined();
+  for (const broken of ["", "{", "null", "[]"]) {
+    owner(SID, broken);
+    expect(livesOn(SID)).toBe("another Mac");
+  }
+  expect(livesOn("../../settings")).toBeUndefined();
+});
+
+const row = (over: Partial<SessionView> = {}): SessionView =>
+  ({
+    key: `claude:${SID}`, provider: "claude", sessionId: SID, title: TITLE, bucket: "attention", sub: "your turn", matchLabels: [TITLE],
+    transcriptPath: transcript(SID), capabilities: defaultCapabilities("claude"), ...over,
+  }) as SessionView;
+const guest = (over: Partial<SessionView> = {}): SessionView => row({ runsOn: "desk", capabilities: defaultCapabilities("claude", { resume: false }), ...over });
+const away = (over: Partial<SessionView> = {}): SessionView => row({ machine: "desk", machineId: "main", capabilities: defaultCapabilities("claude", { resume: false }), ...over });
+
+/** `arrived`: the session's tab is in this window by now; `there`: the Mac whose list has the session. */
+const opener = ({ arrived = () => false, there }: { arrived?: () => boolean; there?: string } = {}) =>
+  sessionOpener(kernel, {
+    terminals: new SessionTerminals(),
+    tabSessions: new TabSessions<any>({ tabs: () => (arrived() ? [{ label: TITLE, sid: SID }] : undefined), mtimeMs: 1 }),
+    held: () => new Map(),
+    listedOn: () => there,
+  });
+/** Runs `test` while a process with that command line does. */
+async function during(command: string, test: (pid: number) => unknown): Promise<void> {
+  const p = spawn("/bin/sh", ["-c", "sleep 30; :", command]);
+  try {
+    await test(p.pid!);
+  } finally {
+    p.kill();
+  }
+}
+const WRAPPER = "/x/bin/prompt-split /x/claude";
+const HOLD = "/x/bin/remote-tab hold k";
+const ASLEEP = claude("state", "prompt-split", "inject", "1.asleep");
+const HOLDER = path.join(path.dirname(OWNERS_DIR), "holders", "k.lock");
+
+/** A remote-tab that notes each call, then runs `body`; the calls so far. */
+function tool(body = "exit 0"): () => string[] {
+  put(REMOTE_TAB, `#!/bin/sh\necho "$@" >> "${HOME}/calls"\n${body}\n`);
+  fs.chmodSync(REMOTE_TAB, 0o755);
+  return () => (fs.existsSync(`${HOME}/calls`) ? fs.readFileSync(`${HOME}/calls`, "utf8").trim().split("\n") : []);
+}
+
+describe("a click on a row of another Mac", () => {
+  it("has its tab opened here, once however often it is clicked meanwhile", async () => {
+    const calls = tool("sleep 0.3");
+    const o = opener();
+    expect(await o.locate(away())).toEqual({ kind: "away" });
+    await Promise.all([o.jumpToSession(away()), o.jumpToSession(away()), o.jumpToSession(away())]);
+    expect(calls()).toEqual([`open ${SID} main`]);
+    expect([editor.asked, editor.ran]).toEqual([[], []]);
+  });
+
+  it("says why it may not come and offers the window it is in", async () => {
+    tool("echo 'remote-tab: it is working in the window there' >&2; exit 1");
+    editor.answer = "Switch Window";
+    const o = opener();
+    await o.jumpToSession(away());
+    expect(editor.asked).toEqual([[`"${TITLE}" runs on desk, in the VS Code window of that Mac. It was not opened here: it is working in the window there.`, "Switch Window"]]);
+    expect(editor.ran).toEqual([["workbench.action.switchWindow"]]);
+    await o.jumpToSession(away()); // a refused one can be tried again
+    expect(editor.asked).toHaveLength(2);
+  });
+
+  it.each([
+    ["without the tool", false, away()],
+    ["for Codex", true, away({ provider: "codex" })],
+    ["for a Mac without an id", true, away({ machineId: "" })],
+    ["for a Mac id that reads as an option", true, away({ machineId: "--help" })],
+    ["for a session id of another form", true, away({ sessionId: "$(id)" })],
+  ])("%s it only offers the other window", async (_name, installed, v) => {
+    if (installed) tool();
+    await opener().jumpToSession(v);
+    expect(editor.asked).toEqual([[`"${TITLE}" runs on desk, in the VS Code window of that Mac.`, "Switch Window"]]);
+    expect(fs.existsSync(`${HOME}/calls`)).toBe(false);
+  });
+
+  it("starts nothing else for the session while it is on its way", async () => {
+    tool("sleep 0.3");
+    const o = opener();
+    const moved = o.jumpToSession(away());
+    await vi.waitFor(() => expect(fs.existsSync(`${HOME}/calls`)).toBe(true));
+    await o.jumpToSession(row()); // its copy is listed here before the owner file is
+    expect(o.resumeInTerminal(row())).toContain("is still open");
+    await moved;
+    expect([editor.ran, editor.terminals]).toEqual([[], 0]);
+  });
+
+  it("starts nothing in another window either, which knows of it only by the running tool", async () => {
+    const calls = tool("sleep 1");
+    const moved = opener().jumpToSession(away());
+    await vi.waitFor(() => expect(calls()).toHaveLength(1));
+    const other = opener();
+    expect(other.resumeInTerminal(row())).toContain("is still open");
+    await other.jumpToSession(row({ title: "Another name" })); // listed there as closed
+    await other.jumpToSession(away());
+    expect([editor.ran, editor.terminals, calls().length]).toEqual([[], 0, 1]);
+    await moved;
+    expect(other.resumeInTerminal(row())).toBeUndefined();
+  });
+
+  it("shows the tab once it is there, also while the tool still runs", async () => {
+    const calls = tool("sleep 0.6");
+    let there = false;
+    const o = opener({ arrived: () => there });
+    const moved = o.jumpToSession(away());
+    await vi.waitFor(() => expect(calls()).toHaveLength(1));
+    showTabs("another", TITLE);
+    there = true;
+    await o.jumpToSession(away()); // a tab from before the move: its next message would start the session on this Mac
+    expect(editor.ran).toEqual([]);
+    owner(SID);
+    await o.jumpToSession(away());
+    expect(editor.ran.at(-1)).toEqual(["workbench.action.openEditorAtIndex", 1]);
+    await moved;
+    expect(calls()).toHaveLength(1);
+  });
+
+  it("is not cut off for what the tool prints", async () => {
+    tool(`head -c 3000000 /dev/zero | tr '\\0' 'x' >&2; echo done > "${HOME}/end"`);
+    expect(await openFromMac(SID, "main")).toBeUndefined();
+    expect(fs.existsSync(`${HOME}/end`)).toBe(true);
+  });
+
+  it("draws no link from what another Mac says", async () => {
+    tool("printf 'remote-tab: [see](command:workbench.action.quit)\\n' >&2; exit 1");
+    expect(await openFromMac(SID, "main")).toBe("[see] (command:workbench.action.quit)");
+    await opener().jumpToSession(away({ title: "[a](command:b)" }));
+    expect(editor.asked[0][0]).not.toContain("](");
+  });
+});
+
+describe("a session of another Mac never gets a second process", () => {
+  it("no terminal resumes it, also when the row is older than its move", () => {
+    const o = opener();
+    o.resumeInTerminal(guest());
+    owner(SID);
+    o.resumeInTerminal(row());
+    expect(editor.terminals).toBe(0);
+    expect(editor.warned).toEqual([expect.stringContaining("runs on desk"), expect.stringContaining("runs on main")]);
+    owner(SID, { mac: "rack", here: true });
+    o.resumeInTerminal(row());
+    expect(editor.terminals).toBe(1);
+  });
+
+  it("no terminal resumes one that something on this Mac still has open", async () => {
+    const o = opener();
+    owner(SID, { mac: "rack", here: true });
+    const refused = (file: string, doc: object): void => {
+      put(file, doc);
+      expect(o.resumeInTerminal(row())).toContain("is still open");
+      fs.rmSync(file);
+    };
+    refused(claude("sessions", `${process.pid}.json`), { pid: process.pid, sessionId: SID });
+    await during(WRAPPER, (pid) => refused(ASLEEP, { wrapper_pid: pid, session_id: SID }));
+    await during(HOLD, (pid) => refused(HOLDER, { pid, sid: SID }));
+    expect(o.resumeInTerminal(row({ pid: process.pid }))).toContain("is still open"); // the process its hook recorded
+    put(ASLEEP, { wrapper_pid: 999_999, session_id: SID }); // that tab was closed
+    put(HOLDER, "{");
+    expect(o.resumeInTerminal(row())).toBeUndefined();
+    expect(editor.terminals).toBe(1);
+  });
+
+  it("a marker whose pid went to another process locks nobody out", async () => {
+    put(ASLEEP, { wrapper_pid: process.pid, session_id: SID });
+    put(HOLDER, { pid: process.pid, sid: SID });
+    expect(await opener().locate(row())).toEqual({ kind: "closed" });
+    expect(opener().resumeInTerminal(row())).toBeUndefined();
+  });
+
+  it("no terminal resumes the copy of one that another Mac lists as open", async () => {
+    const o = opener({ there: "desk" });
+    expect(o.resumeInTerminal(row())).toContain("runs on desk");
+    expect(editor.terminals).toBe(0);
+    expect(o.resumeInTerminal(row(), { moved: true })).toBeUndefined(); // its process here was just stopped for this
+    owner(SID, { mac: "rack", here: true }); // one of the two Macs does not know yet that the other took it over: which one cannot be told here
+    expect(opener({ there: "desk" }).resumeInTerminal(row())).toContain("runs on desk");
+    expect(await opener({ there: "desk" }).locate(row())).toEqual({ kind: "closed" }); // its tab opens, that start asks for the owner
+  });
+
+  it.each([
+    ["asleep in another window", "asleep until its next message", ["Switch Window", "Open Transcript", "Copy ID"], WRAPPER, (pid: number) => put(ASLEEP, { wrapper_pid: pid, session_id: SID })],
+    [
+      "served for a tab on another Mac", "in the window of another Mac", ["Open Transcript", "Copy ID"], HOLD,
+      (pid: number) => (record(SID, { remote: undefined }), put(HOLDER, { pid, cli: process.pid, sid: SID })), // its CLI is this test's process: a stop would end the test
+    ],
+  ])("a click on one that is %s opens no second tab and stops nothing", (_name, said, buttons, command, hold) =>
+    during(command, async (pid) => {
+      hold(pid);
+      editor.answer = "Open Here";
+      expect(await opener().locate(row({ title: "Another name" }))).toEqual({ kind: "elsewhere" });
+      await opener().jumpToSession(row());
+      expect(editor.asked).toEqual([[expect.stringContaining(said), ...buttons]]);
+      expect([editor.ran, editor.warned]).toEqual([[], []]);
+    }));
+
+  it("the relay's process is never taken for Claude's by a kill", async () => {
+    const relay = spawn("/bin/sh", ["-c", "sleep 30; :", "/x/bin/remote-tab front /x/anthropic.claude-code-1/resources/native-binary/claude --resume"]);
+    try {
+      const killable = row({ capabilities: defaultCapabilities("claude", { kill: true }) });
+      expect(await new SessionTerminals().verifyKillTarget(killable, relay.pid)).toBe(false);
+    } finally {
+      relay.kill();
+    }
+  });
+
+  it("a click on one whose tab is in another window ends nothing there", async () => {
+    record(SID); // of this test's process: a stop would end the test
+    editor.answer = "Open Here";
+    await opener().jumpToSession(guest());
+    expect(editor.asked).toEqual([[`Session "${TITLE}" runs on desk and has its tab in another window of this computer.`, "Switch Window", "Open Transcript", "Copy ID"]]);
+    expect(editor.ran).toEqual([]);
+    const live = readLiveSessions();
+    expect(whereabouts(SID, live, false)).toEqual({ kind: "remote", mac: "main" });
+    // It went to the other Mac between the question and the stop.
+    const seen = [whereabouts(SID, [{ ...live[0], remote: undefined }], false), whereabouts(SID, live, false)];
+    const stop = vi.fn();
+    expect(await moveHere({ locate: () => seen.shift()!, isClaude: async () => true, stop, alive: () => true, open: async () => {}, sleep: async () => {} })).toBe("it runs on another Mac");
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("a click finds its tab in this window by the relay's process, and opens a tab for one without", async () => {
+    const relay = spawn("sleep", ["30"]);
+    try {
+      record(SID, {}, relay.pid);
+      expect(await opener().locate(guest())).toEqual({ kind: "process" });
+    } finally {
+      relay.kill();
+    }
+    fs.rmSync(claude("sessions"), { recursive: true });
+    await opener().jumpToSession(guest());
+    expect(editor.ran.at(-1)?.slice(0, 2)).toEqual(["claude-vscode.editor.open", SID]);
+    await opener().jumpToSession(guest({ transcriptPath: "/p/-other/x.jsonl" }));
+    expect(editor.asked.at(-1)).toEqual([expect.stringContaining("has no open tab"), "Open Transcript", "Copy ID"]);
+  });
+
+  it("the phone cannot resume it nor put it into the auto-resume", async () => {
+    const untouched = vi.fn();
+    const deps = { rows: () => [guest({ bucket: "limited", sub: "session limit" })], resumeInBackground: untouched, autoResume: { set: untouched, sweepAt: () => 0 } };
+    const run = remoteCommands(kernel, deps as never, {} as never, { sendToSessionTerminal: untouched, typeIntoSession: untouched } as never);
+    const send = (cmd: object) => run({ sessionId: SID, ...cmd } as never, new AbortController().signal, Date.now() + 60_000);
+    expect(await send({ type: "resume" })).toEqual({ ok: false, message: "the session runs on desk" });
+    expect(await send({ type: "autoResume", enabled: true })).toMatchObject({ ok: false, message: expect.stringContaining("runs on desk") });
+    expect(untouched).not.toHaveBeenCalled();
+  });
+
+  it("the phone hears why a resume was refused at the last moment", async () => {
+    const o = opener();
+    owner(SID);
+    const deps = { rows: () => [row()], claudeBinary: async () => "/bin/claude", resumeInBackground: (v: SessionView) => o.resumeInTerminal(v, { show: false }) };
+    const run = remoteCommands(kernel, deps as never, {} as never, { sendToSessionTerminal: async () => ({ ok: false, skip: true }) } as never);
+    const said = await run({ sessionId: SID, type: "resume" } as never, new AbortController().signal, Date.now() + 60_000);
+    expect(said).toMatchObject({ ok: false, message: expect.stringContaining("runs on main") });
+    expect(editor.terminals).toBe(0);
+  });
+
+  it("its limit is left to its own Mac: no resume prompt, no tab wake", () => {
+    const limited = { bucket: "limited", sub: "session limit" } as const;
+    expect(limitedToResume([row(limited), guest(limited)], {}, true).map((v) => v.runsOn)).toEqual([undefined]);
+    write(SID, [USER, LIMIT]);
+    expect(nodeProbes().limitStop(SID)).toMatchObject({ apiError: true, status: 429 });
+    owner(SID);
+    expect(nodeProbes().limitStop(SID)).toBeUndefined();
+  });
+});
+
+it("the tokens of a copy are not this Mac's", async () => {
+  write(SID);
+  write(OTHER, [USER, { ...DONE, requestId: "r2", message: { ...DONE.message, id: "m2" } }]);
+  owner(SID);
+  const scans = transcriptScans(kernel);
+  await scans.run({ now: NOW + 70, clock: new BusyClock(), disposed: () => false } as never); // the first token scan waits a minute
+  expect(Object.keys(scans.tokens()?.bySession5h ?? {})).toEqual([OTHER]);
+  const burn = new BurnTracker({ projectsDir: claude("projects") });
+  await burn.refresh();
+  expect([burn.cwdOf(SID), burn.cwdOf(OTHER)]).toEqual([undefined, "/work"]);
+});

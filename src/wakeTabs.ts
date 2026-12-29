@@ -27,6 +27,7 @@ import * as path from "path";
 import { PROJECTS_DIR, lastAssistantStop, pidAlive, type AssistantStop } from "./core";
 import { loadRecords, type SessionRecord } from "./peerSend";
 import { IOREG, PS, SYSCTL, runTool } from "./remote";
+import { REMOTE_TAB_DIR, livesOn } from "./remoteTabs";
 import { labelsMatchStrict, parsePsOutput } from "./view";
 import type { WakeGate } from "./automationGate";
 
@@ -70,7 +71,9 @@ export interface LiveSession {
   sessionId: string;
   pid: number;
   entrypoint?: string;
-  status?: string; // Claude Code's own "busy" | "idle"; absent on a CLI that records none
+  status?: string; // Claude Code's own "busy" | "idle" | "waiting"; absent on a CLI that records none
+  statusMs?: number; // since when
+  remote?: string; // the id of the Mac that runs it: the process here only relays its tab (remoteTabs.ts)
 }
 
 export interface WakeStore {
@@ -509,7 +512,7 @@ export class TabWaker<M> {
 
 /** Running Claude processes: ~/.claude/sessions/<pid>.json records whose pid is alive. */
 export function readLiveSessions(dir = SESSIONS_DIR, alive: (pid: number) => boolean | undefined = pidAlive): LiveSession[] {
-  let recs: Array<SessionRecord & { entrypoint?: unknown; status?: unknown }>;
+  let recs: SessionRecord[];
   try {
     recs = loadRecords(dir);
   } catch {
@@ -517,12 +520,35 @@ export function readLiveSessions(dir = SESSIONS_DIR, alive: (pid: number) => boo
   }
   return recs
     .filter((r) => typeof r.sessionId === "string" && r.sessionId !== "" && alive(r.pid) === true)
-    .map((r) => ({
-      sessionId: r.sessionId as string,
-      pid: r.pid,
-      entrypoint: typeof r.entrypoint === "string" ? r.entrypoint : undefined,
-      status: typeof r.status === "string" ? r.status : undefined,
-    }));
+    .map(asLive);
+}
+
+function asLive(r: SessionRecord & { entrypoint?: unknown; statusUpdatedAt?: unknown; remote?: unknown }): LiveSession {
+  return {
+    sessionId: r.sessionId as string,
+    pid: r.pid,
+    entrypoint: typeof r.entrypoint === "string" ? r.entrypoint : undefined,
+    status: typeof r.status === "string" ? r.status : undefined,
+    statusMs: typeof r.statusUpdatedAt === "number" ? r.statusUpdatedAt : undefined,
+    remote: typeof r.remote === "string" && r.remote ? r.remote : undefined,
+  };
+}
+
+/** Those of them that relay the tab of a session on another Mac, for every refresh: read off the main thread, and not at all without remote-tab. */
+export async function readRelays(dir = SESSIONS_DIR, state = REMOTE_TAB_DIR): Promise<LiveSession[]> {
+  if (!(await fs.promises.stat(state).catch(() => null))) return [];
+  const names = (await fs.promises.readdir(dir).catch((): string[] => [])).filter((n) => /^\d+\.json$/.test(n));
+  const read = async (name: string): Promise<LiveSession[]> => {
+    const text = await fs.promises.readFile(path.join(dir, name), "utf8").catch(() => "");
+    if (!text.includes('"remote"')) return [];
+    try {
+      const live = asLive(JSON.parse(text) as SessionRecord);
+      return live.remote && live.sessionId && `${live.pid}.json` === name && pidAlive(live.pid) === true ? [live] : [];
+    } catch {
+      return []; // being written
+    }
+  };
+  return (await Promise.all(names.map(read))).flat();
 }
 
 /** The ids of those sessions; undefined, not known, without such records or while one of a running process cannot be read (it is being written). */
@@ -596,6 +622,7 @@ export function nodeProbes(run: typeof runTool = runTool): MachineDeps {
     parentPids: () => readParentPids(run),
     limitStop: (sid) => {
       if (isMoved(sid)) return undefined; // its work goes on in another tab: waking the old one only reopens it
+      if (livesOn(sid)) return undefined; // the limit is that of the other Mac's account
       const file = transcripts.get(sid) ?? findTranscript(sid);
       if (file) transcripts.set(sid, file);
       return file ? lastAssistantStop(file) : undefined;

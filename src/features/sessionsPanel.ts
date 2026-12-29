@@ -6,7 +6,7 @@ import type { Commands } from "../kernel/router";
 import type { TokenUsage } from "../core";
 import { OTHER_PROJECT } from "../projects";
 import { countProviders, filterProvider } from "../providers/registry";
-import { providerLabel, type AgentProvider, type ProviderHealth, type SessionView } from "../providers/types";
+import { computerOf, providerLabel, type AgentProvider, type ProviderHealth, type SessionView } from "../providers/types";
 import { buildSessionsPayload, type MachineStrip, type ProjectStrip, type SessionsPayload } from "../sessionsPayload";
 import { NEEDS_YOU, groupOf } from "../view";
 import { ViewPoster } from "../viewPost";
@@ -101,7 +101,7 @@ export function sessionsPanel(kernel: Kernel, deps: SessionsPanelDeps): Sessions
     }
     const away = found.shown.find((session) => session.key === sessionId && session.machine);
     if (away) {
-      if (action === "open") void deps.opener.promptRunsOnOtherMac(away);
+      if (action === "open") void deps.opener.jumpToSession(away);
       return;
     }
     const v = deps.rows().find((session) => session.key === sessionId);
@@ -137,8 +137,8 @@ export function sessionsPanel(kernel: Kernel, deps: SessionsPanelDeps): Sessions
       const { own, others } = peer;
       const names = [own, ...others];
       const filter = names.includes(machineFilter) ? machineFilter : "all";
-      machineStrip = { names, counts: Object.fromEntries(names.map((n) => [n, views.filter((v) => (v.machine ?? own) === n).length])), filter };
-      if (filter !== "all") views = views.filter((v) => (v.machine ?? own) === filter);
+      machineStrip = { names, counts: Object.fromEntries(names.map((n) => [n, views.filter((v) => computerOf(v, own) === n).length])), filter };
+      if (filter !== "all") views = views.filter((v) => computerOf(v, own) === filter);
     }
     projectStrip = null;
     if (projectRules.length) {

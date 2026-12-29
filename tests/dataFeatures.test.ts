@@ -467,10 +467,17 @@ describe("notifications", () => {
     expect(toasts()).toEqual([expect.stringContaining('limited: "a"'), expect.stringContaining('waiting: "b"')]);
   });
 
+  it("draw no link from a title", () => {
+    const { features: { notifications } } = build();
+    const views = (group: "busy" | "limited"): SessionView[] => [row("a", group, { title: "[x](command:y)" })];
+    for (const group of ["busy", "limited"] as const) void notifications.refresh?.({ now: 1, allViews: views(group) });
+    expect(toasts()).toEqual([expect.stringContaining("[x] (command:y)")]);
+  });
+
   it("call a session stuck once it goes silent, not when it was found that way or while its processes work", () => {
     const { features: { notifications }, load } = build();
     const old = { lastActivityMs: Date.now() - 6 * 60_000 };
-    const views = (over: object) => [row("found", "busy", old), row("busy", "busy", over), row("silent", "busy", over)];
+    const views = (over: object) => [row("found", "busy", old), row("busy", "busy", over), { ...row("remote", "busy", over), runsOn: "desk" }, row("silent", "busy", over)];
     load.set("busy", { cpu: 50, rssMb: 100 });
     void notifications.refresh?.({ now: 1, allViews: views({}) });
     for (const now of [2, 3]) void notifications.refresh?.({ now, allViews: views(old) });

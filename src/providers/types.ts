@@ -94,6 +94,10 @@ export interface SessionView {
   account?: string;
   /** The computer it runs on, when that is not this one (machines.ts): it is shown here, but only that Mac can open or stop it. */
   machine?: string;
+  /** Set with `machine`: that computer's id in macpair and remote-tab. */
+  machineId?: string;
+  /** The computer its process runs on while the session is one of this computer's list: its tab is here, or a copy of it (remoteTabs.ts). Only that tab may start it here. */
+  runsOn?: string;
   /** Set when only another window of this computer has its tab: what this window's own list shows for it (null: nothing). */
   here?: SessionView | null;
   /** Plan folder names (docs/workspace/plans/<name>/) its tool calls named, oldest first (works.ts). */
@@ -129,6 +133,11 @@ export interface ProviderHealth {
 
 export function sessionKey(provider: AgentProvider, sessionId: string): string {
   return `${provider}:${sessionId}`;
+}
+
+/** The computer a row belongs to; `own` is the name of this one. */
+export function computerOf(v: Pick<SessionView, "machine" | "runsOn">, own: string): string {
+  return v.machine ?? v.runsOn ?? own;
 }
 
 export function providerLabel(provider: AgentProvider): string {

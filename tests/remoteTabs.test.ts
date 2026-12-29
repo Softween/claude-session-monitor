@@ -39,6 +39,7 @@ vi.mock("vscode", () => ({
 
 import { limitedToResume } from "../src/autoResume";
 import { BurnTracker } from "../src/burnTracker";
+import { MOVED } from "../src/closingBuckets";
 import { HOME } from "../src/core";
 import { Dismissals } from "../src/dismissals";
 import { TabSessions } from "../src/editorRecord";
@@ -223,6 +224,14 @@ describe("the list", () => {
     expect(rows[0]).toMatchObject({ sub: "working", capabilities: { resume: false } });
     peer([{ sid: SID, status: "idle" }]);
     expect((await list()).shown.map((v) => v.sub)).toEqual(["interrupted"]);
+  });
+
+  it("says that the session went on in a new tab, which only the panel of its own Mac knows", async () => {
+    write(SID);
+    owner(SID);
+    record(SID);
+    peer([{ sid: SID, status: "idle" }], [panelRow(SID, { bucket: "attention", sub: MOVED })]);
+    expect((await list()).shown.map((v) => [v.runsOn, v.machine, v.sub])).toEqual([["desk", undefined, MOVED]]);
   });
 
   it("keeps it from the other Macs and gives it to the phone while no panel there lists it", async () => {
@@ -453,6 +462,16 @@ describe("a session of another Mac never gets a second process", () => {
     expect(await send({ type: "resume" })).toEqual({ ok: false, message: "the session runs on desk" });
     expect(await send({ type: "autoResume", enabled: true })).toMatchObject({ ok: false, message: expect.stringContaining("runs on desk") });
     expect(untouched).not.toHaveBeenCalled();
+  });
+
+  it("the phone hears why a resume was refused at the last moment", async () => {
+    const o = opener();
+    owner(SID);
+    const deps = { rows: () => [row()], claudeBinary: async () => "/bin/claude", resumeInBackground: (v: SessionView) => o.resumeInTerminal(v, { show: false }) };
+    const run = remoteCommands(kernel, deps as never, {} as never, { sendToSessionTerminal: async () => ({ ok: false, skip: true }) } as never);
+    const said = await run({ sessionId: SID, type: "resume" } as never, new AbortController().signal, Date.now() + 60_000);
+    expect(said).toMatchObject({ ok: false, message: expect.stringContaining("runs on main") });
+    expect(editor.terminals).toBe(0);
   });
 
   it("its limit is left to its own Mac: no resume prompt, no tab wake", () => {

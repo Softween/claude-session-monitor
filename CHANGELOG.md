@@ -22,6 +22,7 @@ All notable changes to this project are documented here. The format follows
 - **Sleeping tabs are woken sooner after a memory shortage.** The wait between two tries grew to 10 minutes, although the shortage was long over; it now ends at 2 minutes.
 - **Stopping a turn from the phone also spares a subagent that a skill or a message has just started.** After such a call only a command whose whole text matches is ended.
 - **Usage Limits: rows that looked wrong are clear now.** With two Codex logins each row names its own, instead of "Codex" twice. A Business plan reads "Biz", not "Busin". An exhausted account reads "full" with the time until it is back, which a long name no longer cuts off. A limit without a value shows "–" and its tooltip says why; a session limit is left out while the weekly one is full.
+- **The active account's usage no longer stands still in a Remote-SSH window.** Such a window cannot read the keychain, so the active login was not polled at all and kept its last percentages for hours, while the other accounts were up to date. It is now read with the login claude-switch keeps for that account, which is never renewed there. In a narrow row the age of an old reading now shows instead of the word "active", which the green dot says too.
 - **Project names from Turkish tab names are spelled right.** "ARAÇLARI" became "araçlari" in the project filter; it is "araçları" now.
 
 ## 2.66.0

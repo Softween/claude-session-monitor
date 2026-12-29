@@ -413,6 +413,7 @@ describe("Usage Limits webview", () => {
     const row = (id: string) => h.root.innerHTML.split('data-testid="csm-account-row"').find((r) => r.includes(`title="Claude · ${id}@x.com"`)) ?? "";
     expect(row("hot")).toContain('<span class="cold num" title="');
     expect(row("hot")).toContain(">12m ago</span>");
+    expect(row("hot").indexOf("12m ago")).toBeLessThan(row("hot").indexOf(">active</span>")); // a narrow row keeps the first of the two; the dot says active too
     expect(row("hot")).toContain("</span> ~83%");
     expect(row("hot")).toMatch(/<span class="p num" style="color:[^"]*">~83%<\/span>/);
     expect(row("live")).not.toContain("ago</span>");
@@ -420,6 +421,7 @@ describe("Usage Limits webview", () => {
     expect(row("calm")).not.toContain("ago</span>");
     expect(row("calm")).not.toContain("~");
     expect(row("cold")).toContain(">15m ago</span>");
+    expect(row("cold").indexOf(">ready</span>")).toBeLessThan(row("cold").indexOf("15m ago"));
     expect(row("cold")).toContain("</span> ~40%");
   });
 

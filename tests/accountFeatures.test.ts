@@ -7,6 +7,7 @@ const rec = vi.hoisted(() => ({
   keychain: "" as string, // the Claude Code login item; "" = none
   onKeychainRead: undefined as (() => void) | undefined,
   keychainHangs: false,
+  keychainClosed: false, // `security` exits 36, as in a Remote-SSH window
   notes: [] as string[], // every message shown
 }));
 
@@ -20,6 +21,7 @@ vi.mock("child_process", async (orig) => ({
   execFile: (_file: string, args: string[], _opts: unknown, done: (error: Error | null, stdout: string, stderr: string) => void) => {
     if (args[0] === "add-generic-password") rec.keychain = Buffer.from(args[args.indexOf("-X") + 1], "hex").toString("utf8");
     else rec.onKeychainRead?.();
+    if (rec.keychainClosed) return done(Object.assign(new Error("security failed"), { code: 36 }), "", "");
     done(rec.keychain && !rec.keychainHangs ? null : Object.assign(new Error("not found"), { killed: rec.keychainHangs }), rec.keychain, "");
   },
 }));
@@ -58,6 +60,15 @@ const writeRegistry = (activeId: string, ...ids: string[]) =>
 function signIn(id: string, token: string): void {
   rec.keychain = JSON.stringify({ claudeAiOauth: blob(token) });
   fs.writeFileSync(path.join(HOME, ".claude.json"), JSON.stringify({ oauthAccount: identOf(id) }));
+}
+
+/** claude-switch on this computer, with its copy of a login. */
+function switchKeeps(id: string, token: string, expiresAt = Date.now() + HOUR, owner = id): void {
+  const dir = path.join(HOME, ".claude", "state", "claude-switch", "vault");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(HOME, ".claude", "bin"), { recursive: true });
+  fs.writeFileSync(path.join(HOME, ".claude", "bin", "claude-switch"), "");
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ claudeAiOauth: blob(token, expiresAt), oauthAccount: identOf(owner) }));
 }
 
 /** The account features wired as runtime.ts does it, over a made-up server and login store. */
@@ -142,6 +153,7 @@ afterEach(() => {
   rec.keychain = "";
   rec.onKeychainRead = undefined;
   rec.keychainHangs = false;
+  rec.keychainClosed = false;
   rec.notes.length = 0;
   fs.rmSync(HOME, { recursive: true, force: true });
 });
@@ -223,6 +235,87 @@ describe("usage polls and stored logins", () => {
     expect(w.asked).toEqual(["usage a1", "usage b1"]);
     expect(registry().activeId).toBe(B);
     expect(w.accounts.activeUsage()!.gauges[0].pct).toBe(20);
+  });
+
+  it("a keychain closed to this window: the active login is polled with claude-switch's copy, which is never renewed or stored", async () => {
+    const w = build();
+    rec.keychainClosed = true;
+    w.used.set("a1", 42).set("a2", 69);
+    switchKeeps(B, "b1");
+    await w.usage.pollUsage(true);
+    expect(w.asked).toEqual([]); // no copy of the active login: nothing is asked, least of all with another account's
+    switchKeeps(A, "a1", Date.now() - 1);
+    await w.usage.pollUsage(true);
+    expect(w.asked).toEqual([]); // expired: Claude Code renews it, not this window
+    switchKeeps(A, "a2");
+    await w.usage.pollUsage(true);
+    await w.capture.capture(true);
+    later(31_000);
+    await w.usage.pollUsage(false);
+    expect(w.asked).toEqual(["usage a2", "usage a2"]);
+    expect(readJson(officialUsageFileFor(A))).toMatchObject({ gauges: [{ key: "session", pct: 69 }, { key: "weekly", pct: 69 }], ts: Date.now() / 1000 });
+    expect(w.card(A)).toMatchObject({ active: true, gauges: [{ key: "session", pct: 69 }, { key: "weekly", pct: 69 }] });
+    expect(registry().activeId).toBe(A);
+    expect([...w.secrets.keys()]).toEqual([]);
+  });
+
+  it("claude-switch's copy is left alone while the keychain is open, and when it is another account's login", async () => {
+    const w = build();
+    w.used.set("a1", 42);
+    switchKeeps(A, "a1");
+    rec.keychain = ""; // signed out here
+    await w.usage.pollUsage(true);
+    expect(await w.vault.claimCredentials(A)).toEqual({ why: "no keychain token" });
+    rec.keychainClosed = true;
+    switchKeeps(A, "a1", undefined, B);
+    await w.usage.pollUsage(true);
+    expect(w.asked).toEqual([]);
+  });
+
+  it("claude-switch's copy: a refused one is not sent again until it is renewed or the user refreshes", async () => {
+    const w = build();
+    rec.keychainClosed = true;
+    switchKeeps(A, "a1");
+    const poll = async (force = false) => {
+      later(31_000);
+      await w.usage.pollUsage(force);
+      return w.asked.length;
+    };
+    expect(await poll()).toBe(1);
+    expect(await poll()).toBe(1);
+    expect(await poll(true)).toBe(2);
+    expect(await poll()).toBe(2);
+    w.used.set("a2", 69);
+    switchKeeps(A, "a2");
+    expect(await poll()).toBe(3);
+    expect(w.asked.at(-1)).toBe("usage a2");
+    expect(w.accounts.fails.has(A)).toBe(false);
+  });
+
+  it("claude-switch's copy: a refusal is noted on the account that was asked for, and a broken token is not logged", async () => {
+    const w = build();
+    rec.keychainClosed = true;
+    signIn(B, "b1"); // this window still takes A for the active one
+    switchKeeps(B, "b1");
+    await w.usage.pollUsage(true);
+    expect([...w.accounts.fails.keys()]).toEqual([B]);
+    vi.stubGlobal("fetch", async (_url: string, init: { headers: Record<string, string> }) => Promise.reject(new TypeError(`Headers.append: "${init.headers.Authorization}" is an invalid header value.`)));
+    switchKeeps(B, "se\ncret");
+    await w.usage.pollUsage(true);
+    expect(w.logs.join()).toContain("usage: fetch error TypeError: Headers.append");
+    expect(w.logs.join()).not.toContain("cret");
+  });
+
+  it("claude-switch's copy: a login that changes during the request gets no reading of the previous one", async () => {
+    const w = build();
+    rec.keychainClosed = true;
+    w.used.set("a1", 90).set("b1", 20);
+    switchKeeps(A, "a1");
+    switchKeeps(B, "b1");
+    w.during.set("usage a1", () => signIn(B, "b1")); // ~/.claude.json names B; this window has not noticed yet
+    await w.usage.pollUsage(true);
+    expect(fs.existsSync(officialUsageFileFor(B))).toBe(false);
+    expect(readJson(officialUsageFileFor(A)).gauges[0].pct).toBe(90);
   });
 
   it("a poll that raced a switch keeps its reading but does not undo the switch", async () => {
@@ -712,6 +805,17 @@ describe("credentials for a reset claim", () => {
       fs.utimesSync(path.join(HOME, ".claude.json"), 1, 1);
     };
     expect(await w.vault.claimCredentials(A)).toEqual({ why: "the active login changed meanwhile" });
+  });
+
+  it("come from claude-switch's copy for the active login when the keychain is closed to this window", async () => {
+    const w = build();
+    rec.keychainClosed = true;
+    expect(await w.vault.claimCredentials(A)).toEqual({ why: "no stored token" });
+    switchKeeps(A, "a1");
+    expect(await w.vault.claimCredentials(A)).toEqual({ token: "a1", orgUuid: "org-a", why: "" });
+    switchKeeps(A, "a1", Date.now());
+    expect((await w.vault.claimCredentials(A)).token).toBeUndefined();
+    expect(w.asked).toEqual([]);
   });
 
   it("come from the stored login for another account, never renewed for it", async () => {

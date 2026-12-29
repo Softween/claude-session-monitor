@@ -122,7 +122,7 @@ export function limitsHtml(): string {
   .chdr { container-type:inline-size; }
   .chdr .ctitle { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .chdr .chip { flex:none; }
-  /* State beside the name: it only gets the room the name leaves. The age wraps out of sight first, then the chip text is cut. */
+  /* State beside the name: it only gets the room the name leaves. What comes second wraps out of sight first, then the first is cut. */
   .chst { flex:1 1 0; min-width:0; height:16px; overflow:hidden; display:flex; flex-wrap:wrap; column-gap:6px; }
   .chst .chip { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
   .chdr .cold { flex:none; font-size:10px; color: var(--vscode-charts-yellow, #cca700); white-space:nowrap; }
@@ -382,13 +382,14 @@ function collapsibleCard(card){
   const h = card.hdr, open = expandedOf(card), age = readingAge(card), old = readingOld(card, age);
   const email = card.email || card.label.replace(/^(Claude|Codex) · /,'');
   const box = skipBox(card, email);
+  const ageTag = old ? '<span class="cold num" title="time since the last successful usage read">'+fmtAge(age)+' ago</span>' : '';
+  const plain = h.chip==='active' && !h.loginNeeded && !h.exhausted; // the green dot says it too: a narrow row keeps the age instead
   let out = '<div class="card ccard'+(card.active?' act':'')+(h.chip==='ready'?' rdy':'')+'" data-testid="csm-account-row"><div class="chrow"><div class="chdr'+(h.excluded?' excl':'')+'" role="button" tabindex="0" data-toggle="'+esc(card.id)+'" aria-expanded="'+open+'" title="'+esc(card.label)+'">'
     + '<span class="chev">'+(open?'▾':'▸')+'</span>'
     + planTag(card)
     + '<span class="ctitle">'+(h.rank?'<span class="swrank num">#'+h.rank+'</span> ':'')+esc(h.name)+(h.mythos?' <span class="mythos" title="Mythos available on this account" data-testid="csm-account-mythos">✦</span>':'')+'</span>'
     + (h.chip==='active' ? '<span class="adot" title="active login"></span>' : '')
-    + '<span class="chst">' + chipHtml(h)
-    + (old ? '<span class="cold num" title="time since the last successful usage read">'+fmtAge(age)+' ago</span>' : '') + '</span>'
+    + '<span class="chst">' + (plain ? ageTag + chipHtml(h) : chipHtml(h) + ageTag) + '</span>'
     + '<span class="cgauges num" data-testid="csm-account-gauges">'+gaugeCells(h, old)+'</span>'
     + '</div>' + (box || '<span class="skipnil"></span>') + '</div>';
   if(open){

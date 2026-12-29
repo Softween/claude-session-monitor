@@ -250,8 +250,8 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
 
   /**
    * Token and organization for a reset claim (resets.ts), never refreshed here: the keychain for the active login (read
-   * fresh, with the login re-checked after the read), else the claude-switch vault (decidePassiveSource;
-   * the extension's own vault when the CLI has no file for it).
+   * fresh, with the login re-checked after the read), else, also when the keychain is closed to this window, the
+   * claude-switch vault (decidePassiveSource; the extension's own vault when the CLI has no file for it).
    */
   async function claimCredentials(id: string): Promise<{ token?: string; orgUuid?: string; why: string }> {
     const activeIdent = async (): Promise<ActiveIdentity | undefined> => {
@@ -264,9 +264,9 @@ export function loginVault(kernel: Kernel, deps: LoginVaultDeps): LoginVault {
     if (ident?.id === id) {
       const creds = await login.credentials();
       if ((await activeIdent())?.id !== id) return { why: "the active login changed meanwhile" };
-      if (!creds) return { why: "no keychain token" };
-      if (expired(creds.expiresAt)) return { why: "token expired · Claude Code refreshes it" };
-      return { token: creds.token, orgUuid: orgOf(ident.block), why: "" };
+      if (creds && expired(creds.expiresAt)) return { why: "token expired · Claude Code refreshes it" };
+      if (creds) return { token: creds.token, orgUuid: orgOf(ident.block), why: "" };
+      if (!login.closed()) return { why: "no keychain token" };
     }
     const cli = await readCliVault(id, log);
     const own = await readOwnLogin(id, cli?.claudeAiOauth);

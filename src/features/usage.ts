@@ -48,6 +48,7 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
   let usageFetchInflight = false;
   let othersInflight = false;
   let lastOthersCheck = 0;
+  let refusedCopy: string | undefined; // fingerprint of a switchCopy() token that got 401/403
 
   async function fetchOfficialUsage(req: { url: string; headers: Record<string, string> }): Promise<UsageFetch> {
     try {
@@ -68,9 +69,26 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
       }
       return { ok: true, usage: { gauges, ts: Date.now() / 1000 }, resets: parseCedarEmber(p) };
     } catch (e) {
-      log("usage: fetch error " + String(e));
+      log("usage: fetch error " + String(e).split("Bearer")[0]); // it quotes a token that makes no valid header
       return { ok: false };
     }
+  }
+
+  /**
+   * claude-switch's copy of the active login, for a window the keychain is closed to. A refused one is not sent again:
+   * claude-switch copies the login anew once Claude Code renewed it. Never renewed here: Claude Code owns that refresh
+   * token. The copy has no `oauth`, so the capture does not store it.
+   */
+  async function switchCopy(): Promise<{ ident: ActiveIdentity; creds: ClaudeCredentials } | undefined> {
+    if (!login.closed() || !switchInstalled()) return undefined;
+    const mtimeMs = await login.identityMtimeMs();
+    const ident = mtimeMs === undefined ? undefined : await login.identityAt(mtimeMs);
+    const kept = ident && (await readCliVault(ident.id, log));
+    const oauth = kept?.claudeAiOauth;
+    if (!ident || kept?.oauthAccount?.accountUuid !== ident.id) return undefined;
+    if (!oauth?.accessToken || Date.now() > (oauth.expiresAt ?? 0) || tokenFingerprint(oauth.accessToken) === refusedCopy) return undefined;
+    const tier = claudePlanTier(oauth.rateLimitTier, oauth.subscriptionType, kept.oauthAccount.seatTier);
+    return { ident, creds: { token: oauth.accessToken, expiresAt: oauth.expiresAt, tier } };
   }
 
   /**
@@ -109,6 +127,7 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
     }
     if (force) {
       login.forgetCredentials(); // re-read keychain: the account may have changed
+      refusedCopy = undefined;
       usageNote = "refreshing usage from Anthropic…";
     }
     const fresh = !force && !!snap && now - snap.ts < usageEverySec;
@@ -123,19 +142,23 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
     writeOfficialSnapshot({ ...(snap ?? { gauges: [], ts: 0 }), attemptTs: now });
     if (force) deps.changed(); // show the "refreshing…" note right away
     try {
-      const creds = await login.credentialsCached();
+      const own = await login.credentialsCached();
+      const copy = own ? undefined : await switchCopy();
+      const creds = own ?? copy?.creds;
       if (!creds) {
         log(`usage: no keychain token (${login.failure()})`);
         if (force)
           usageNote = "not signed in to Claude Code on this Mac (no keychain credentials) — log in, then refresh";
         return;
       }
+      const askedId = copy?.ident.id ?? activeId;
       const r = await fetchOfficialUsage(deps.usageRequest(creds.token));
       moved = !!activeId && accounts.file.activeId !== activeId;
       if (moved) return; // the previous login's answer
       if (!r.ok && (r.status === 401 || r.status === 403)) {
         login.forgetCredentials(); // token rotated -> re-read keychain
-        if (activeId) accounts.fails.set(activeId, { kind: "auth", httpStatus: r.status });
+        if (copy) refusedCopy = tokenFingerprint(creds.token);
+        if (askedId) accounts.fails.set(askedId, { kind: "auth", httpStatus: r.status });
       }
       const nowSec = Date.now() / 1000;
       const cur = readOfficialSnapshot() ?? { gauges: [], ts: 0 };
@@ -143,7 +166,7 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
         // Record which account this usage belongs to: registry entry, per-account
         // snapshot, and (when enabled) the token vault that lets the extension
         // keep refreshing this account after the user logs into another one.
-        const ident = (await login.identityOf(creds.token)) ?? { id: "default", email: "this account" };
+        const ident = copy?.ident ?? (await login.identityOf(creds.token)) ?? { id: "default", email: "this account" };
         accounts.live = r.usage;
         accounts.liveAcct = ident.id;
         usageNote = null;
@@ -173,7 +196,7 @@ export function usageFeature(kernel: Kernel, deps: UsageFeatureDeps): UsageFeatu
         const next = after429(cur, nowSec, r.retryAfterSec, ACTIVE_429_CAP_SEC);
         writeOfficialSnapshot(next);
         usageNote = RATE_LIMITED_NOTE;
-        if (activeId) accounts.fails.set(activeId, { kind: "rate_limited", httpStatus: 429, until: next.backoffUntil });
+        if (askedId) accounts.fails.set(askedId, { kind: "rate_limited", httpStatus: 429, until: next.backoffUntil });
         log(`usage backoff ${next.backoffSec}s (429 #${next.streak429}, retry-after ${r.retryAfterSec ?? "-"})`);
       } else if (force) {
         // Manual refresh with no token / network / gauges: say so honestly.

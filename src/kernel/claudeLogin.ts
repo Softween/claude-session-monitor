@@ -28,6 +28,7 @@ export interface ClaudeLogin {
   keepCredentials(creds: ClaudeCredentials, nowSec: number): void; // a fresh read made elsewhere
   forgetCredentials(): void; // the next cached read goes to the keychain
   failure(): string; // why the last keychain read failed (exit code of `security`, or "timeout"), for the log
+  closed(): boolean; // the last keychain read was refused to this window (errSecInteractionNotAllowed, as over Remote-SSH)
   identity(): Promise<ActiveIdentity | undefined>; // parses ~/.claude.json (uncached: callers decide how often)
   identityAt(mtimeMs: number): Promise<ActiveIdentity | undefined>; // memoized on the file's mtime
   identityOf(token: string): Promise<ActiveIdentity | undefined>; // memoized on the token
@@ -126,6 +127,7 @@ export function claudeLogin(): ClaudeLogin {
     keepCredentials: (creds, nowSec) => void (cached = { creds, ts: nowSec }),
     forgetCredentials: () => void (cached = undefined),
     failure: () => keychainFailure,
+    closed: () => keychainFailure === "security exit 36",
     identity: readIdentityFile,
     identityAt,
     identityOf: async (token) => {

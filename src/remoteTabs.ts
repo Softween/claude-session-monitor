@@ -11,7 +11,7 @@
  *
  * No `vscode` import.
  */
-import { execFile } from "child_process";
+import { execFile, spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { HOME, PROJECTS_DIR, pidAlive, type RecentTranscript } from "./core";
@@ -117,21 +117,35 @@ function records(dir: string, ext: string): Record<string, unknown>[] {
   }
 }
 
-/** Something on this Mac has the session open, although its row may show no process: a running CLI or relay, a tab whose CLI sleeps, or a holder. */
-export function heldOpen(sid: string, live: readonly LiveSession[]): boolean {
-  if (live.some((s) => s.sessionId === sid)) return true;
-  const runs = (pid: unknown): boolean => pidAlive(pid as number) === true;
-  return records(ASLEEP_DIR, ".asleep").some((r) => r.session_id === sid && runs(r.wrapper_pid)) || records(HOLDERS_DIR, ".lock").some((r) => r.sid === sid && runs(r.pid));
+/** What has a session open on this Mac beside what its live record says: a tab whose CLI sleeps, or a holder that serves its tab on another Mac. */
+export type Hold = "asleep" | "served";
+
+/** The sessions held that way, by id. */
+export function readHolds(): Map<string, Hold> {
+  const holds = new Map<string, Hold>();
+  const add = (rows: Record<string, unknown>[], sid: string, pid: string, hold: Hold): void => {
+    for (const r of rows) if (typeof r[sid] === "string" && pidAlive(r[pid] as number) === true) holds.set(r[sid], hold);
+  };
+  add(records(ASLEEP_DIR, ".asleep"), "session_id", "wrapper_pid", "asleep");
+  add(records(HOLDERS_DIR, ".lock"), "sid", "pid", "served");
+  return holds;
+}
+
+/** A remote-tab of any window is bringing the session to this Mac right now; also when that cannot be told. No file says so until it arrived. */
+export function onItsWay(sid: string): boolean {
+  if (!SESSION_ID.test(sid) || !fs.existsSync(REMOTE_TAB)) return false;
+  return spawnSync("pgrep", ["-f", `remote-tab open ${sid}`], { timeout: 3000 }).status !== 1; // 1: no such process
 }
 
 /**
  * Opens a session of another Mac in a tab of this one's window; its process stays there. Why not ("" without a reason to
- * show), undefined once it is open. It is never stopped halfway: that Mac may have let go of the session already.
+ * show), undefined once it is open. It is never stopped halfway, neither for its time nor for its output: that Mac may
+ * have let go of the session already.
  */
 export function openFromMac(sid: string, machineId: string | undefined, tool = REMOTE_TAB): Promise<string | undefined> {
   if (!machineId || !MACHINE_ID.test(machineId) || !SESSION_ID.test(sid) || !fs.existsSync(tool)) return Promise.resolve("");
   return new Promise((resolve) => {
-    execFile(tool, ["open", sid, machineId], { encoding: "utf8" }, (error, _out, stderr) => {
+    execFile(tool, ["open", sid, machineId], { encoding: "utf8", maxBuffer: Infinity }, (error, _out, stderr) => {
       if (!error) return resolve(undefined);
       const said = stderr.trim().split("\n").at(-1) ?? "";
       resolve(plainText(said.replace(/^remote-tab: /, "").slice(0, 200)) || "remote-tab failed");

@@ -43,7 +43,7 @@ function open(labels: string[], record?: { label: string; sid?: string }[]) {
   const tabs = labels.map((label) => ({ label, input: new editor.TabInputWebview("mainThreadWebview-claudeVSCodePanel") }));
   editor.groups = [{ viewColumn: 1, isActive: true, activeTab: tabs[0], tabs }];
   const kernel = { log: () => {}, allowed: () => false, ctx: { subscriptions: [] } } as any;
-  const opener = sessionOpener(kernel, { terminals: new SessionTerminals(), tabSessions: new TabSessions<any>({ tabs: () => record, mtimeMs: 1 }), held: () => new Map() });
+  const opener = sessionOpener(kernel, { terminals: new SessionTerminals(), tabSessions: new TabSessions<any>({ tabs: () => record, mtimeMs: 1 }), held: () => new Map(), listedOn: () => undefined });
   const at = async (v: SessionView) => {
     const t = await opener.locate(v);
     return t.kind === "tab" ? { index: tabs.indexOf(t.tab as any), by: t.by } : t.kind;

@@ -92,7 +92,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
 
   // The two views and the status bar.
   const inTabs = tabSessions(kernel.host.storage && path.join(kernel.host.storage, "state.vscdb"), ctx.subscriptions);
-  const opener = sessionOpener(kernel, { terminals, tabSessions: inTabs, held: () => sessions.held() });
+  const opener = sessionOpener(kernel, { terminals, tabSessions: inTabs, held: () => sessions.held(), listedOn: (key) => sessions.listedOn(key) });
   const scans = transcriptScans(kernel);
   const codex = codexFeature(kernel, { workspaceOnly: () => sessionsView.workspaceOnly(), changed: () => scheduler.request() });
   const resources = resourcesFeature(kernel, () => {

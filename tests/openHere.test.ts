@@ -21,6 +21,26 @@ describe("whereabouts", () => {
   });
 });
 
+describe("a session that a tab elsewhere would go on with", () => {
+  it("is held, also while its own process is idle, but one of another Mac stays that Mac's", () => {
+    for (const by of ["asleep", "served"] as const) {
+      expect(whereabouts(SID, [], false, by)).toEqual({ kind: "held", by });
+      expect(whereabouts(SID, [live("idle")], true, by)).toEqual({ kind: "held", by });
+    }
+    expect(whereabouts(SID, [{ ...live("idle"), remote: "main" }], false, "asleep")).toEqual({ kind: "remote", mac: "main" });
+  });
+  it("is neither stopped nor opened a second time, also when it fell asleep after the question", async () => {
+    const movable: Whereabouts = { kind: "movable", pids: [10], asking: false };
+    const asleep: Whereabouts = { kind: "held", by: "asleep" };
+    const served: Whereabouts = { kind: "held", by: "served" };
+    for (const [states, why] of [[[asleep], "a tab in another window has it open, asleep"], [[movable, asleep], "a tab in another window has it open, asleep"], [[served], "its tab is in the window of another Mac"]] as const) {
+      const { deps, calls } = harness({}, [...states]);
+      expect(await moveHere(deps)).toBe(why);
+      expect(calls).toEqual([]);
+    }
+  });
+});
+
 describe("startedIn", () => {
   const file = `/Users/me/.claude/projects/-Users-me-Dev-my-repo/${SID}.jsonl`;
   it("matches the folder the transcript is filed under", () => {

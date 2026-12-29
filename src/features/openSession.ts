@@ -16,7 +16,7 @@ import { moveHere, startedIn, whereabouts, type Whereabouts } from "../openHere"
 import { focusIfCockpit } from "../providers/cockpit";
 import { defaultCapabilities, providerLabel, sessionKey, type AgentProvider, type SessionView } from "../providers/types";
 import { runTool } from "../remote";
-import { heldOpen, livesOn, openFromMac } from "../remoteTabs";
+import { livesOn, onItsWay, openFromMac, readHolds, type Hold } from "../remoteTabs";
 import { labelsMatch, labelsMatchStrict, plainText, truncate } from "../view";
 import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids, type LiveSession } from "../wakeTabs";
 
@@ -34,12 +34,13 @@ export type Target =
 /** The running sessions and, once asked for, the parent of every process. */
 export interface MachineLook {
   live: LiveSession[];
+  holds: ReadonlyMap<string, Hold>;
   parents(): ReturnType<typeof readParentPids>;
 }
 
 export function machineLook(): MachineLook {
   let parents: ReturnType<typeof readParentPids> | undefined;
-  return { live: readLiveSessions(), parents: () => (parents ??= readParentPids()) };
+  return { live: readLiveSessions(), holds: readHolds(), parents: () => (parents ??= readParentPids()) };
 }
 
 export interface LocateOptions {
@@ -52,13 +53,19 @@ export interface OpenerDeps {
   terminals: SessionTerminals;
   tabSessions: TabSessions<vscode.Tab>;
   held(): ReadonlyMap<string, ClaudeTab>; // the tab the list counted for each session (sessions.ts)
+  listedOn(key: string): string | undefined; // the other Mac whose list has that session right now
+}
+
+export interface ResumeOptions {
+  show?: boolean;
+  moved?: boolean; // its process on this Mac was just stopped for it, so this is where it lives
 }
 
 export interface SessionOpener {
   locate(v: SessionView, opts?: LocateOptions): Promise<Target>;
   clicks: Readonly<ClickCounts>; // since this window started
   jumpToSession(v: SessionView): Promise<void>;
-  resumeInTerminal(arg: SessionView, opts?: { show?: boolean }): string | undefined; // why not
+  resumeInTerminal(arg: SessionView, opts?: ResumeOptions): string | undefined; // why not
   openTranscript(arg?: SessionView): void;
   claudeBinary: Promise<string | undefined>; // the claude CLI's absolute path
 }
@@ -91,8 +98,8 @@ function writeTabDebug(dbg: unknown): void {
 }
 
 /** Where a Claude session runs now (openHere.ts). */
-function locateSession(v: SessionView, live = readLiveSessions()): Whereabouts {
-  return whereabouts(v.sessionId, live, !!v.pid && pidAlive(v.pid) !== false);
+function locateSession(v: SessionView, { live, holds }: Pick<MachineLook, "live" | "holds"> = machineLook()): Whereabouts {
+  return whereabouts(v.sessionId, live, !!v.pid && pidAlive(v.pid) !== false, holds.get(v.sessionId));
 }
 
 /** The session was started in this window's folder, so Claude Code can open it in a tab here. */
@@ -122,7 +129,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     return p;
   });
 
-  const opening = new Set<string>(); // sessions of another Mac on their way into a tab here
+  const opening = new Map<string, number>(); // sessions of another Mac on their way into a tab here, since when
   let over = false; // this build no longer runs the window
   kernel.ctx.subscriptions.push({ dispose: () => void (over = true) });
   const sidOf = (tab: unknown): string | undefined => (over ? undefined : claudeTabs(deps.tabSessions).find((t) => t.tab === tab)?.sid);
@@ -166,9 +173,16 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     return undefined;
   }
 
+  /** It is on its way here and has no tab yet. */
+  const underWay = (v: SessionView): boolean => opening.has(v.key) && !claudeTabs(deps.tabSessions).some((t) => t.sid === v.sessionId);
+  function noteUnderWay(v: SessionView): void {
+    const min = Math.floor((Date.now() - (opening.get(v.key) ?? Date.now())) / 60_000);
+    vscode.window.setStatusBarMessage(`${nameOf(v)} is still on its way to this window${min ? `, for ${min} min now` : ""}…`, 5000);
+  }
+
   /** Where a click on `v` leads, showing nothing: the click goes there, and the row check (rowCheck.ts) asks the same for every row. */
   async function locate(v: SessionView, opts: LocateOptions = {}): Promise<Target> {
-    if (v.machine) return { kind: "away" };
+    if (v.machine && (!opening.has(v.key) || underWay(v))) return { kind: "away" };
     if (v.host === "cockpit") return { kind: "cockpit" };
     const machine = opts.machine ?? machineLook();
     if (!opts.notByProcess && (await runsHere(v, machine))) return { kind: "process" };
@@ -177,12 +191,12 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     const terminal = await deps.terminals.find(v, [], [], opts.trace, opts.machine?.parents);
     if (terminal) return { kind: "terminal", terminal };
     if (v.provider !== "claude") return { kind: "ask" };
-    if (locateSession(v, machine.live).kind !== "closed") return { kind: "elsewhere" };
+    if (locateSession(v, machine).kind !== "closed") return { kind: "elsewhere" };
     return { kind: opensInTab(v) ? "closed" : "ask" };
   }
 
   async function jumpToSession(v: SessionView): Promise<void> {
-    if (opening.has(v.key)) return void vscode.window.setStatusBarMessage(`${nameOf(v)} is still on its way to this window…`, 3000);
+    if (underWay(v)) return noteUnderWay(v);
     // A session the Cockpit panel hosts has no Claude Code tab: only the panel shows it (providers/cockpit.ts).
     if (await focusIfCockpit(v, { warn: (m) => void vscode.window.showWarningMessage(m), log: (m) => log(m, "cockpit") })) return;
     const dbg: any = {
@@ -248,6 +262,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
         return;
       }
       if (target.kind === "closed") {
+        if (onItsWay(v.sessionId)) return noteUnderWay(v); // another window asked for it
         try {
           await openInTab(v);
           return shown(`${OPEN_COMMAND} (session ran nowhere)`);
@@ -274,6 +289,12 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
       const text = `${name} runs on ${v.runsOn ?? at.mac} and has its tab in another window of this computer.`;
       return runSessionChoice(v, await vscode.window.showInformationMessage(text, SWITCH_WINDOW, "Open Transcript", "Copy ID"));
     }
+    if (at.kind === "held") {
+      const text = at.by === "asleep"
+        ? `${name} is open in another window, asleep until its next message. Go on with it there, or close that tab first: two tabs would run the same conversation twice.`
+        : `${name} runs here for its tab in the window of another Mac. Go on with it there.`;
+      return runSessionChoice(v, await vscode.window.showInformationMessage(text, ...(at.by === "asleep" ? [SWITCH_WINDOW] : []), "Open Transcript", "Copy ID"));
+    }
     const movable = at.kind === "movable";
     const text = !movable
       ? `${name} is working in another window or terminal. You can open it here once its turn ends.`
@@ -292,13 +313,13 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
         alive: (pid) => pidAlive(pid) !== false,
         open: async () => {
           if (opensInTab(v)) return openInTab(v);
-          const refused = resumeInTerminal(v);
+          const refused = resumeInTerminal({ ...v, pid: undefined }, { moved: true });
           if (refused) throw new Error(refused);
         },
         sleep,
       });
     } catch (e) {
-      failed = String(e);
+      failed = e instanceof Error ? e.message : String(e);
     }
     log(`open here ${v.sessionId.slice(0, 8)}: ${failed ?? "moved to this window"}`);
     if (failed) vscode.window.showWarningMessage(`${name} was not opened here: ${failed}.`);
@@ -306,11 +327,11 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
 
   /** A click on a row of another Mac: its tab comes into this window (remoteTabs.ts); when it may not, it is in a window connected to that Mac. */
   async function openAway(v: SessionView): Promise<void> {
-    if (opening.has(v.key)) return;
+    if (opening.has(v.key) || (v.provider === "claude" && onItsWay(v.sessionId))) return noteUnderWay(v);
     const name = nameOf(v);
     let failed: string | undefined = "";
     if (v.provider === "claude") {
-      opening.add(v.key);
+      opening.set(v.key, Date.now());
       try {
         const progress = { location: vscode.ProgressLocation.Window, title: `Opening ${name} from ${v.machine}…` };
         failed = await vscode.window.withProgress(progress, () => openFromMac(v.sessionId, v.machineId));
@@ -383,14 +404,15 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     }
   }
 
-  function resumeInTerminal(arg: SessionView, opts: { show?: boolean } = {}): string | undefined {
+  function resumeInTerminal(arg: SessionView, opts: ResumeOptions = {}): string | undefined {
     const refuse = (why: string): string => (void vscode.window.showWarningMessage(why), why);
     const v = asView(arg);
     if (v?.provider === "claude") {
-      const mac = v.runsOn ?? livesOn(v.sessionId); // asked now: the session can have moved since the row was drawn
+      // Asked now: the session can have moved since the row was drawn.
+      const mac = v.runsOn ?? livesOn(v.sessionId) ?? (opts.moved ? undefined : deps.listedOn(v.key));
       if (mac) return refuse(`${nameOf(v)} runs on ${mac}. Open its tab instead: a terminal here would run the same conversation twice.`);
-      const open = opening.has(v.key) || (!deps.terminals.resumed.liveTerminalFor(v.sessionId) && heldOpen(v.sessionId, readLiveSessions()));
-      if (open) return refuse(`${nameOf(v)} is still open in a tab or terminal: a second one would run the same conversation twice.`);
+      const reused = !!deps.terminals.resumed.liveTerminalFor(v.sessionId);
+      if (!reused && (locateSession(v).kind !== "closed" || opening.has(v.key) || onItsWay(v.sessionId))) return refuse(`${nameOf(v)} is still open in a tab or terminal: a second one would run the same conversation twice.`);
     }
     if (!v || !v.capabilities.resume) return refuse("This provider cannot resume the selected session.");
     const codexExecutable =

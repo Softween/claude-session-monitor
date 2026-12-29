@@ -58,6 +58,7 @@ export interface SessionList {
   rows(): SessionView[];
   openTabs(): string[]; // ended sessions this window lists as open because it has their tab: the other windows read them in its health file
   held(): ReadonlyMap<string, ClaudeTab>; // the tab each listed session has in this window, by session id
+  listedOn(key: string): string | undefined; // the other Mac whose list has that session, none of them ended
   forget(): void; // the next refresh reads every session anew
 }
 
@@ -74,7 +75,8 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
   let openTabs: string[] = [];
   let held: ReadonlyMap<string, ClaudeTab> = new Map();
   const relayTranscripts = new RelayTranscripts();
-  let remoteTabs: ReadonlySet<string> = new Set(); // sessions of another Mac with a running tab on this one, for which this one's list speaks
+  let remoteTabs: ReadonlyMap<string, boolean> = new Map(); // sessions of another Mac with a running tab on this one; true: its transcript is here, so this one's list speaks for it
+  let others: ReadonlyMap<string, string | undefined> = new Map(); // the sessions the other Macs list, by key, with that Mac's name
   let lastSessLog = 0;
 
   /** This Mac's Claude sessions; undefined when collecting them failed. */
@@ -85,8 +87,8 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
       const tabsHere: string[] = [];
       const relays = await clock.wait(readRelays());
       const copies = await clock.wait(relayTranscripts.find(relays.map((s) => s.sessionId)));
-      // One at work whose transcript has not come over yet keeps the other Mac's row; an idle one without is a tab nobody wrote in.
-      remoteTabs = new Set(relays.filter((s) => s.status === "idle" || copies.some((t) => t.sessionId === s.sessionId)).map((s) => s.sessionId));
+      const copied = new Set(copies.map((t) => t.sessionId));
+      remoteTabs = new Map(relays.filter((s) => s.status === "idle" || copied.has(s.sessionId)).map((s) => [s.sessionId, copied.has(s.sessionId)]));
       const cockpit = await clock.wait(cockpitState.read()); // the sessions the Cockpit panel holds (providers/cockpit.ts)
       const collected = await collector.collect({
         now,
@@ -166,12 +168,14 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     // A session that lives on another Mac has a row from there and one here. While its tab is here that one counts, also when it
     // is left out (an empty tab, one the user removed); when only a copy is here, the other.
     const guests = new Set(allViews.filter((v) => v.runsOn && held.has(v.sessionId)).map((v) => v.sessionId));
+    // An idle tab without a transcript is one nobody wrote in, unless the panel of its own Mac, which leaves such tabs out, lists it.
+    const empty = (v: SessionView): boolean => remoteTabs.get(v.sessionId) === false && !peer?.listed.has(v.key);
     const away = (peer?.views ?? [])
-      .filter((v) => enabledProviders().includes(v.provider) && !remoteTabs.has(v.sessionId) && !guests.has(v.sessionId))
+      .filter((v) => enabledProviders().includes(v.provider) && !remoteTabs.get(v.sessionId) && !empty(v) && !guests.has(v.sessionId))
       .map((v) => ({ ...v, project: v.project ?? projectOf(projectRules, { cwd: v.cwd, title: v.title }) }));
     if (!away.length) return allViews;
     const there = new Set(away.map((v) => v.key));
-    return mergeProviderSessions(away, allViews.filter((v) => !v.runsOn || !there.has(v.key))); // any other session two Macs know (moved over) shows once, where it was active last
+    return mergeProviderSessions(away, allViews.filter((v) => !(v.runsOn || v.bucket === "ended") || !there.has(v.key))); // any other session two Macs know (moved over) shows once, where it was active last
   }
 
   async function collect(cycle: Cycle): Promise<FoundSessions | undefined> {
@@ -199,6 +203,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     rows = allViews;
     const peer = claudeEnabled() && !wsOnly ? await clock.wait(machineLink.read(now)) : null;
     if (disposed()) return undefined;
+    others = new Map(peer?.views.map((v) => [v.key, v.machine]));
     allViews = rows = allViews.map((v) => named(v, peer));
     const found = { now, allViews, shared: shared.filter((v) => !v.runsOn || !peer?.listed.has(v.key)), peer, watch, projectRules }; // what its own Mac's panel reports leaves from there
     const shown = withPeers(found);
@@ -209,5 +214,5 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     return { ...found, shown };
   }
 
-  return { collect, rows: () => rows, openTabs: () => openTabs, held: () => held, forget: () => collector.forget() };
+  return { collect, rows: () => rows, openTabs: () => openTabs, held: () => held, listedOn: (key) => others.get(key), forget: () => collector.forget() };
 }

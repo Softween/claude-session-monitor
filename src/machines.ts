@@ -133,10 +133,11 @@ export function parsePeer(text: string, nowSec: number): Peer | null {
   const other = str(snap.label) ?? str(snap.machine) ?? "other Mac";
   if (nowSec - ts > FRESH_SEC) return { other, views: [], note: `${other}: no data since ${fmtClock(ts * 1000)}, macpair has no connection` };
 
-  const panel = isObject(snap.panel) && snap.panel.v === ROWS_VERSION && Array.isArray(snap.panel.rows) ? snap.panel.rows : [];
-  const rows = panel.map((r) => fromRow(r, other)).filter((v): v is SessionView => !!v);
+  const panel = isObject(snap.panel) && snap.panel.v === ROWS_VERSION && Array.isArray(snap.panel.rows) ? { ts: num(snap.panel.ts) ?? 0, rows: snap.panel.rows } : undefined;
+  const rows = (panel?.rows ?? []).map((r) => fromRow(r, other)).filter((v): v is SessionView => !!v);
   const listed = new Set(rows.map((v) => v.key));
-  const rest = snap.sessions.map((s) => fromSession(s, other)).filter((v): v is SessionView => !!v && !listed.has(v.key));
+  // While that Mac's panel writes its rows, a session it leaves out (an empty tab, an old one) stays out here too.
+  const rest = panel && nowSec - panel.ts <= FRESH_SEC ? [] : snap.sessions.map((s) => fromSession(s, other)).filter((v): v is SessionView => !!v && !listed.has(v.key));
   return { other, views: [...rows, ...rest], note: "" };
 }
 

@@ -40,6 +40,13 @@ describe("parsePeer", () => {
     expect(p.views[0].tooltip).toContain("computer: desk");
   });
 
+  it("leaves out what the other Mac's own panel leaves out, while that panel still writes", () => {
+    const empty = session({ sid: "b2", name: "repos-86", status: "idle" }); // a tab nobody wrote in
+    const ids = (ts: number): string[] => parsePeer(snap({ sessions: [session(), empty], panel: { v: 1, ts, rows: [sharedRow(view())] } }), NOW)!.views.map((v) => v.sessionId);
+    expect(ids(NOW - 8)).not.toContain("b2");
+    expect(ids(NOW - 600)).toContain("b2");
+  });
+
   it("falls back to macpair's own list for a session no monitor window wrote", () => {
     const p = parsePeer(snap({ sessions: [session(), session({ sid: "b2", name: "", status: "idle" }), session({ sid: "c3", status: "?" }), session({ sid: "d4", status: "waiting" }), { name: "no id" }] }), NOW)!;
     expect(p.views.map((v) => [v.title, v.bucket, v.sub])).toEqual([

@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
+- **No Codex setup hint where Codex was never used.** On a computer with Codex installed but no conversation in it, the panel kept asking to install and review its hooks. The hint now waits for the first conversation.
 - **A ⏳ session whose process ended or started again no longer looks as if it still waited.** What it waited for ended with that process. Unless the continuity daemon brings it on, the row reads "interrupted" in Your turn two minutes later instead of an old finish time.
 - **An empty conversation is not your turn.** A tab after `/clear`, or a new one nobody wrote in, kept its old name in Your turn for hours. It now leaves the list ten minutes after it was opened or cleared.
 - **A session stopped by a usage limit stays "limited" when a notification arrives.** Claude Code only records such a message and starts no turn, but its prompt hook runs, and the row changed to "working".

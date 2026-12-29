@@ -674,7 +674,8 @@ export class CodexAppServerClient {
       if (usage && usageFailures) {
         usage.note = "Some Codex account usage fields are temporarily unavailable.";
       }
-      const health = hookHealth(hooksList, opts.now);
+      // Without a conversation there is nothing the hooks could tell: Codex may be installed here and never used.
+      const health: ProviderHealth = threads.length ? hookHealth(hooksList, opts.now) : { provider: "codex", state: "ready", updatedAt: opts.now };
       const snapshot = { sessions, usage, health };
       this.lastGood = snapshot;
       return snapshot;

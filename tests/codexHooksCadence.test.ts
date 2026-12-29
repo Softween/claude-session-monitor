@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerClient, type CodexRefreshOptions } from "../src/providers/codex";
 
-/** A client whose RPC calls are answered here; `hooks` answers hooks/list. */
-function clientWith(hooks: () => Promise<unknown>): { client: CodexAppServerClient; asked: () => number } {
+const THREAD = { id: "t1", cwd: "/repo", createdAt: 0, updatedAt: 0, status: { type: "idle" }, preview: "hi", source: "cli" };
+
+/** A client whose RPC calls are answered here; `hooks` answers hooks/list, `threads` thread/list. */
+function clientWith(hooks: () => Promise<unknown>, threads: unknown[] = [THREAD]): { client: CodexAppServerClient; asked: () => number } {
   const client = new CodexAppServerClient("codex-not-started");
   const request = vi
     .spyOn(client as unknown as { request(method: string): Promise<unknown> }, "request")
-    .mockImplementation((method) => (method === "hooks/list" ? hooks() : Promise.resolve(method === "thread/list" ? { data: [] } : null)));
+    .mockImplementation((method) => (method === "hooks/list" ? hooks() : Promise.resolve(method === "thread/list" ? { data: threads } : null)));
   return { client, asked: () => request.mock.calls.filter(([method]) => method === "hooks/list").length };
 }
 
@@ -54,5 +56,11 @@ describe("hooks/list cadence", () => {
     expect(asked()).toBe(2);
     await client.refresh(at(360));
     expect(asked()).toBe(3);
+  });
+
+  it("gives no setup hint where Codex has no conversation", async () => {
+    const missing = () => Promise.resolve({ data: [] });
+    expect((await clientWith(missing, []).client.refresh(at(0))).health.state).toBe("ready");
+    expect((await clientWith(missing).client.refresh(at(0))).health.state).toBe("setup-required");
   });
 });

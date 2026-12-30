@@ -7,7 +7,7 @@ const editor = vi.hoisted(() => {
   class TabInputWebview {
     constructor(readonly viewType: string) {}
   }
-  return { TabInputWebview, tabs: [] as any[], stays: false, asked: [] as unknown[][], answers: [] as (string | undefined)[] };
+  return { TabInputWebview, tabs: [] as any[], stays: false, breaks: false, asked: [] as unknown[][], answers: [] as (string | undefined)[] };
 });
 vi.mock("os", async (orig) => {
   const real = await orig<typeof import("os")>();
@@ -19,7 +19,10 @@ vi.mock("vscode", () => ({
   window: {
     showWarningMessage: async (...args: unknown[]) => (editor.asked.push(args), editor.answers.shift()),
     showInformationMessage: async () => undefined,
-    withProgress: (_options: unknown, task: () => unknown) => task(),
+    withProgress: async (_options: unknown, task: () => unknown) => {
+      if (editor.breaks) throw new Error("no progress");
+      return task();
+    },
     tabGroups: {
       get all() {
         return [{ viewColumn: 1, isActive: true, activeTab: editor.tabs[0], tabs: editor.tabs }];
@@ -39,7 +42,7 @@ import { sessionCloser } from "../src/features/closeSession";
 import type { Kernel } from "../src/kernel/features";
 import { sessionCommands, type SessionCommandDeps } from "../src/features/sessionCommands";
 import type { SessionView } from "../src/providers/types";
-import { CLOSE_DIR, REMOTE_TAB } from "../src/remoteTabs";
+import { CLOSE_DIR, OWNERS_DIR, REMOTE_TAB } from "../src/remoteTabs";
 
 const SID = "44444444-4444-4444-8444-444444444444"; // no other test file has it: onItsWay() looks at every process of the computer
 const OTHER = "55555555-5555-4555-8555-555555555555";
@@ -49,6 +52,8 @@ const put = (file: string, doc: unknown): void => {
   fs.writeFileSync(file, typeof doc === "string" ? doc : JSON.stringify(doc));
 };
 const request = (sid = SID): string => path.join(CLOSE_DIR, `${sid}.json`);
+/** What the relay of the tab last heard of the CLI on m3. */
+const heard = (over: object = {}): void => put(path.join(OWNERS_DIR, `${SID}.json`), { mac: "m3", here: false, epoch: 1, at: Date.now() / 1000 - 25, idle: true, ...over });
 /** What remote-tab writes. */
 const ask = (over: object = {}, sid = SID): void => put(request(sid), { sid, ts: Date.now() / 1000, ...over });
 const live = (sid: string, status: string, over: object = {}): void => put(path.join(HOME, ".claude", "sessions", `${process.pid}.json`), { pid: process.pid, sessionId: sid, status, ...over });
@@ -84,7 +89,7 @@ function build({ settled = true } = {}) {
 
 beforeEach(() => {
   fs.rmSync(HOME, { recursive: true, force: true });
-  Object.assign(editor, { stays: false, asked: [], answers: [] });
+  Object.assign(editor, { stays: false, breaks: false, asked: [], answers: [] });
 });
 afterAll(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
@@ -294,6 +299,7 @@ describe("the close button of a row of another Mac", () => {
     const calls = tool("sleep 5; exit 1");
     const w = build();
     live(SID, "idle", { remote: "m3" });
+    heard();
     await w.closer.closeAway(guest({ wakeAhead: false }));
     expect([open().length, calls(), w.row, w.dismissed, editor.asked]).toEqual([2, [], ["gone 3"], [`claude:${SID}`], []]);
   });
@@ -311,9 +317,42 @@ describe("the close button of a row of another Mac", () => {
     const calls = tool("echo 'remote-tab: no' >&2; exit 1");
     const w = build();
     if (status) live(SID, status, { remote: "m3" });
+    heard();
     if (recorded) w.settle(recorded as RecordedTab[]);
     await w.closer.closeAway(guest({ wakeAhead: false, ...over }));
     expect([open().length, calls(), w.row]).toEqual([3, [`close ${SID} m3`], ["gone 3", "back 3"]]);
+  });
+
+  it.each([
+    ["with work behind it", { idle: false }],
+    ["whose user was told that it may go on", { idle: "told" }],
+    ["not heard of for a minute", { at: Date.now() / 1000 - 90 }],
+    ["that lives on another Mac by now", { mac: "main" }],
+  ])("asks that Mac first about an idle one %s", async (_name, over) => {
+    const calls = tool("echo 'remote-tab: no' >&2; exit 1");
+    const w = build();
+    live(SID, "idle", { remote: "m3" });
+    heard(over);
+    await w.closer.closeAway(guest({ wakeAhead: false }));
+    expect([open().length, calls()]).toEqual([3, [`close ${SID} m3`]]);
+  });
+
+  it("does not close the tab that went on with a new conversation, which the record does not tell yet", async () => {
+    const calls = tool("echo 'remote-tab: no' >&2; exit 1");
+    const w = build();
+    live(SID, "idle", { remote: "m3" });
+    heard();
+    editor.tabs[0].label = "Claude Code"; // /clear, and the session was opened again in another tab
+    await w.closer.closeAway(guest({ wakeAhead: false }));
+    expect([open().length, calls()]).toEqual([3, [`close ${SID} m3`]]);
+  });
+
+  it("brings the row back when asking broke", async () => {
+    tool();
+    const w = build();
+    editor.breaks = true;
+    await w.closer.closeAway(away());
+    expect([w.row, editor.asked]).toEqual([["gone 3", "back 3"], [[`${NAME} was not closed on m3: Error: no progress.`]]]);
   });
 
   it("closes a tab of this window at remote-tab's request when that Mac was asked first", async () => {

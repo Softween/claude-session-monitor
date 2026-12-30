@@ -13,7 +13,7 @@ import type { TabSessions } from "../editorRecord";
 import { claudeTabs } from "../kernel/editorTabs";
 import type { Feature, Kernel } from "../kernel/features";
 import type { SessionView } from "../providers/types";
-import { closeOnMac, dropCloseRequest, onItsWay, readCloseRequests, readHolds, type CloseRequest, type Failure } from "../remoteTabs";
+import { closeOnMac, dropCloseRequest, idleOn, onItsWay, readCloseRequests, readHolds, type CloseRequest, type Failure } from "../remoteTabs";
 import { groupOf } from "../view";
 import { readLiveSessions } from "../wakeTabs";
 import { nameOf } from "./openSession";
@@ -67,9 +67,15 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
   }
 
   /** The tab here relays an idle CLI, which ends with it, and nothing that this Mac can know of would be lost. */
-  function nothingToLose(v: SessionView): boolean {
+  function nothingToLose(v: SessionView, ms: number): boolean {
     const relayed = readLiveSessions().some((s) => s.sessionId === v.sessionId && s.remote && s.status === "idle");
-    return relayed && groupOf(v) === "done" && v.wakeAhead === false && !tabsOf(v.sessionId).some((tab) => deps.tabSessions.drafted(tab));
+    return relayed && groupOf(v) === "done" && idleOn(v.sessionId, v.machineId, ms / 1000) && v.wakeAhead === false && !deps.tabSessions.drafted(v.sessionId);
+  }
+
+  async function closeOrAsk(v: SessionView, mac: string, force: boolean): Promise<Failure | undefined> {
+    const now = Date.now();
+    if (!force && nothingToLose(v, now) && (await closeTab(v.sessionId, now))) return undefined;
+    return end(v, mac, force);
   }
 
   async function end(v: SessionView, mac: string, force: boolean): Promise<Failure | undefined> {
@@ -86,9 +92,11 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
     deps.hide(v, true);
     let failed: Failure | undefined;
     try {
-      failed = !force && nothingToLose(v) && (await closeTab(v.sessionId)) ? undefined : await end(v, mac, force);
+      failed = await closeOrAsk(v, mac, force);
       log(`close on ${mac} ${v.sessionId.slice(0, 8)}: ${failed?.why ?? "closed"}`);
       if (!failed) await deps.dismissals.dismiss([v.key], Date.now()).catch((e: unknown) => log(`the closed session's row stays: ${String(e)}`));
+    } catch (e) {
+      failed = { why: String(e), refused: false };
     } finally {
       closing.delete(v.key);
     }

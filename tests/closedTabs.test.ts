@@ -26,10 +26,12 @@ it("forgets a closed tab after ten minutes, counted from the end of the turn tha
   expect(shown(view("A", "attention", NOW + 6 * MIN), NOW + 15 * MIN)).toBe(true);
 });
 
-it("the row of one at work goes at once too, and is back when that has not ended after ten minutes", () => {
+it("the row of one at work goes at once too, and is back when that turn still goes on two minutes later", () => {
   const { shown } = closed([view("A", "working")]);
-  for (const at of [NOW, NOW + MIN, NOW + 10 * MIN]) expect(shown(view("A", "working", at), at)).toBe(false);
-  expect(shown(view("A", "working", NOW + 11 * MIN), NOW + 11 * MIN)).toBe(true);
+  for (const at of [NOW, NOW + MIN, NOW + 2 * MIN]) expect(shown(view("A", "working", at), at)).toBe(false);
+  expect(shown(view("A", "working", NOW + MIN), NOW + 5 * MIN)).toBe(false); // old word, on a slow line
+  expect(shown(view("A", "working", NOW + 5 * MIN), NOW + 5 * MIN)).toBe(true);
+  expect(shown(view("A", "attention", NOW + 6 * MIN), NOW + 6 * MIN)).toBe(true); // it was not closed: from now on it is listed as any other
 });
 
 it("a row can go before its tab does, and come back", () => {

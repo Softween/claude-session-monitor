@@ -28,6 +28,7 @@ export const REMOTE_TAB = path.join(HOME, ".claude", "bin", "remote-tab");
 export const CLOSE_DIR = path.join(REMOTE_TAB_DIR, "close");
 const CLOSE_FRESH_SEC = 120; // VS Code can take a minute to record which session a tab holds
 const CLOCK_SLACK_SEC = 5;
+const IDLE_FRESH_SEC = 60; // the relay writes it about every 20 s while the line stands
 const LOOK_AGAIN_MS = 10_000;
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const MACHINE_ID = /^[A-Za-z0-9][\w-]{0,63}$/;
@@ -52,6 +53,16 @@ export function livesOn(sid: string, dir = OWNERS_DIR): string | undefined {
     return macIn(fs.readFileSync(path.join(dir, `${sid}.json`), "utf8"));
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "ENOENT" ? undefined : UNKNOWN;
+  }
+}
+
+/** Its CLI on that Mac is idle with nothing at work behind it, as the relay of its tab last heard; false when that is not known. */
+export function idleOn(sid: string, machineId: string | undefined, nowSec: number, dir = OWNERS_DIR): boolean {
+  try {
+    const { mac, idle, at } = JSON.parse(fs.readFileSync(path.join(dir, `${sid}.json`), "utf8")) as { mac?: unknown; idle?: unknown; at?: unknown };
+    return SESSION_ID.test(sid) && !!machineId && mac === machineId && idle === true && typeof at === "number" && Math.abs(nowSec - at) <= IDLE_FRESH_SEC;
+  } catch {
+    return false;
   }
 }
 

@@ -1,7 +1,7 @@
 /**
  * closedTabs.ts - the sessions whose tab was just closed in this window, or whose row was. Such a row stood in the list until
  * the process had ended, and one of another Mac until word of that had come from there, up to minutes on a bad line. It
- * leaves at once now (an optimistic update), whatever the session does, and is back when that has not ended after KEEP_MS.
+ * leaves at once now (an optimistic update), whatever the session does, and is back when that turns out to go on.
  *
  * A tab that moves to another group is closed there and opened anew, so an entry goes again as soon as its session has a
  * tab or another process. Kept in memory only: after a reload nothing counts as closed. No `vscode` import.
@@ -9,6 +9,7 @@
 import type { SessionView } from "./providers/types";
 
 const KEEP_MS = 10 * 60_000; // by then the process has ended, or its row says what is known
+const STILL_MS = 2 * 60_000; // a turn that goes on for longer than this did not end with its tab: it uses the limit, so it is listed
 const SAME_MS = 500; // as for a dismissed session (dismissals.ts)
 
 /** The Claude Code tabs of the window at one refresh. */
@@ -63,10 +64,11 @@ export class ClosedTabs<T> {
     return v.provider === "claude" && v.bucket !== "ended" ? this.closed.get(v.sessionId) : undefined;
   }
 
-  /** `v` is the row of a closed tab. Something new in one that was idle then means that it goes on elsewhere. */
+  /** `v` is the row of a closed tab. Something new in one that was idle then means that it goes on; one at work has a moment to end. */
   hides(v: SessionView): boolean {
     const c = this.of(v);
-    return !!c && (c.working || v.lastActivityMs <= c.at + SAME_MS);
+    if (!c) return false;
+    return c.working ? v.bucket !== "working" || v.lastActivityMs <= c.at + STILL_MS : v.lastActivityMs <= c.at + SAME_MS;
   }
 
   /** `views`, one row a session, without those. */

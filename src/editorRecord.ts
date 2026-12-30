@@ -141,7 +141,6 @@ export class TabSessions<T extends object> {
   private changedMs = 0; // when the tabs last changed: opened, closed, moved or renamed
   private firstMs = new Map<T, number>(); // when each open tab was first seen
   private sure = new Set<T>(); // the tabs a record named that was written after they got their label
-  private drafts = new Set<T>(); // the tabs with an unsent message in the last record
   private seen: readonly RecordedTab[] | undefined;
 
   constructor(
@@ -182,7 +181,6 @@ export class TabSessions<T extends object> {
         const entries = pairTabs(tabs.map((t) => t.label), recorded);
         const known = this.confirmed ? this.sids : new Map<T, string | undefined>();
         this.sids = new Map(tabs.map((t, i) => [t.tab, entries[i] ? entries[i]?.sid : known.get(t.tab)]));
-        this.drafts = new Set(tabs.filter((t, i) => (entries[i] ? entries[i]?.draft : this.drafts.has(t.tab))).map((t) => t.tab));
         this.confirmed ||= watched;
         if (watched) tabs.forEach((t, i) => entries[i] && this.sure.add(t.tab));
       }
@@ -190,9 +188,9 @@ export class TabSessions<T extends object> {
     return tabs.map((t) => this.sids.get(t.tab));
   }
 
-  /** `tab` holds an unsent message, as far as VS Code has written that down. */
-  drafted(tab: T): boolean {
-    return this.drafts.has(tab);
+  /** A tab of the session may hold an unsent message. VS Code writes one down within a minute. */
+  drafted(sid: string): boolean {
+    return this.record.tabs()?.some((t) => t.sid === sid && t.draft) ?? true;
   }
 
   /**

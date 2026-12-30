@@ -789,7 +789,7 @@ it("the tokens of a copy are not this Mac's", async () => {
   write(OTHER, [USER, { ...DONE, requestId: "r2", message: { ...DONE.message, id: "m2" } }]);
   owner(SID);
   const scans = transcriptScans(kernel);
-  await scans.run({ now: NOW + 70, clock: new BusyClock(), disposed: () => false } as never); // the first token scan waits a minute
+  await scans.run({ now: Date.now() / 1000 + 70, clock: new BusyClock(), disposed: () => false } as never); // the first token scan waits a minute
   expect(Object.keys(scans.tokens()?.bySession5h ?? {})).toEqual([OTHER]);
   const burn = new BurnTracker({ projectsDir: claude("projects") });
   await burn.refresh();

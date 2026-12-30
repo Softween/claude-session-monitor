@@ -26,7 +26,7 @@ function mount() {
 const row = (over: object = {}) => ({
   id: "claude:a1", provider: "claude", providerLabel: "Claude", title: "WEBSHOP s1 - checkout <b>", who: "WEBSHOP s1", machine: "rack", tabOn: "", worksOn: "", account: "ann", sub: "", reset: "", tokens: "", share: 0,
   hog: false, model: "Opus 5.6", effort: "", lastMs: 0, dir: "shop", project: "webshop", projectIdx: 0, cpu: null, rssMb: null, cpuHog: false, stale: false,
-  closing: "", closingText: "", due: "", late: "", watch: "", ended: false, canTranscript: false, canKill: false, canResume: false, tip: "", ...over,
+  closing: "", closingText: "", due: "", late: "", watch: "", ended: false, canTranscript: false, canKill: false, canResume: false, closeOn: "", tip: "", ...over,
 });
 const payload = (rows: object[], over: object = {}) => ({
   type: "update", groups: [{ key: "working", label: "Working", count: rows.length, rows }], totalCpu: 12, totalRss: null, effort: "", filter: "",
@@ -62,6 +62,15 @@ describe("Sessions webview", () => {
     expect(h.root.innerHTML).toContain('data-testid="csm-row-machine">rack<span class="works" data-testid="csm-row-works"> → desk, &lt;b&gt;</span><span class="tabon"');
     h.send(payload([row()]));
     expect(h.root.innerHTML).not.toContain("csm-row-works");
+  });
+
+  it("has a button that closes a session of another Mac, an ended one only leaves the list", () => {
+    const h = mount();
+    h.send(payload([row({ machine: "desk", closeOn: "desk <b>", canResume: true })]));
+    expect(h.root.innerHTML).toContain('data-act="closeAway" data-testid="csm-row-close" title="Close on desk &lt;b&gt;: ends the session and its tab" aria-label="Close on desk &lt;b&gt;: ends the session and its tab">✕</button>');
+    expect(h.root.innerHTML).not.toContain('data-act="resume"');
+    h.send(payload([row(), row({ ended: true })]));
+    expect(h.root.innerHTML).not.toContain("csm-row-close");
   });
 
   it("filters by computer", () => {

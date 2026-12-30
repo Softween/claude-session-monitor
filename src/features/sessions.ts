@@ -182,7 +182,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     if (!v.runsOn) return v;
     const runsOn = peer?.names.get(v.runsOn) ?? v.runsOn;
     const there = peer?.views.find((p) => p.key === v.key);
-    const mine = { ...v, runsOn, account: there?.account ?? v.account, worksOn: there?.worksOn, tooltip: `${v.tooltip}\ncomputer: ${runsOn}` };
+    const mine = { ...v, runsOn, machineId: v.runsOn, account: there?.account ?? v.account, worksOn: there?.worksOn, tooltip: `${v.tooltip}\ncomputer: ${runsOn}` };
     const goesOn = there?.bucket === "working" && held.has(v.sessionId) && !remoteTabs.has(v.sessionId);
     if (!there || !(goesOn || there.sub === MOVED)) return mine;
     const { bucket, sub, stale, tooltip } = there;
@@ -200,10 +200,11 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     const guests = new Set(allViews.filter((v) => v.runsOn && held.has(v.sessionId)).map((v) => v.sessionId));
     // An idle tab without a transcript is one nobody wrote in, unless the panel of its own Mac, which leaves such tabs out, lists it.
     const empty = (v: SessionView): boolean => remoteTabs.get(v.sessionId) === false && !peer?.listed.has(v.key);
-    const away = (peer?.views ?? [])
+    const theirs = (peer?.views ?? [])
       .filter((v) => enabledProviders().includes(v.provider) && !remoteTabs.get(v.sessionId) && !empty(v) && !guests.has(v.sessionId))
       .map((v) => ({ ...v, project: v.project ?? projectOf(projectRules, { cwd: v.cwd, title: v.title }) }));
-    if (!away.length) return allViews;
+    if (!theirs.length) return allViews;
+    const away = deps.dismissals.list(theirs);
     const there = new Set(away.map((v) => v.key));
     const copy = (v: SessionView): boolean => !!v.runsOn || (v.bucket === "ended" && !livesHere(v.sessionId));
     return mergeProviderSessions(away, allViews.filter((v) => !there.has(v.key) || !copy(v))); // any other session two Macs know (moved over) shows once, where it was active last

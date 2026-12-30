@@ -60,6 +60,7 @@ vi.mock("child_process", async () => {
       if (typeof cb === "function") cb(new Error("mocked"), "", "");
       return { on() {} } as any;
     },
+    spawnSync: () => ({ status: 1, stdout: "", stderr: "" }), // nothing found
     spawn: (...args: any[]) => {
       rec.spawns.push(args);
       const custom = rec.spawnImpl?.(args);
@@ -4141,6 +4142,31 @@ describe("sessions of a second Mac (macpair)", () => {
     const shown = info.mock.calls.map((c) => c[0]);
     info.mockRestore();
     expect(shown).toEqual(['"GARDEN s1 - watering" runs on desk, in the VS Code window of that Mac.']);
+  });
+
+  it("closes a session of the other Mac with remote-tab, once however often it is clicked, and its row leaves the list", async () => {
+    const sid = "11111111-1111-4111-8111-111111111111";
+    seedPeer();
+    fs.writeFileSync(PEER, fs.readFileSync(PEER, "utf8").replace('"far"', `"${sid}"`).replace('"busy"', '"idle"'));
+    const panel = await open();
+    const row = () => rowsOf(panel.last()).find((r) => r.id === `claude:${sid}`);
+    expect(row()).toMatchObject({ machine: "desk", closeOn: "" }); // nothing could close it
+    const tool = `${HOME}/.claude/bin/remote-tab`;
+    fs.mkdirSync(path.dirname(tool), { recursive: true });
+    fs.writeFileSync(tool, "");
+    const calls: unknown[] = [];
+    rec.execFileImpl = (args) => args[0] === tool && (calls.push(args[1]), args.at(-1)(null, "", ""), true);
+    try {
+      await panel.refresh();
+      expect(row().closeOn).toBe("desk");
+      panel.send({ type: "closeAway", id: `claude:${sid}` });
+      panel.send({ type: "closeAway", id: `claude:${sid}` });
+      await vi.waitFor(() => expect(row()).toBeUndefined());
+      expect(calls).toEqual([["close", sid, "main"]]);
+    } finally {
+      rec.execFileImpl = undefined;
+      fs.rmSync(tool);
+    }
   });
 
   it("without macpair the payload has no computers and no rows are written", async () => {

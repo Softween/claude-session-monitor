@@ -120,17 +120,20 @@ interface ListOptions {
   sids?: string[]; // what the scan for recent transcripts found
   worksOn?: string[];
   record?: () => { label: string; sid?: string }[] | undefined; // what VS Code recorded of the tabs
+  dismissals?: Dismissals;
   over?: Partial<Kernel>;
 }
 
+const dismissed = (): Dismissals => new Dismissals({ get: (_key: string, fallback: unknown) => fallback, update: async () => {} } as never);
+
 /** The real list of one window over the files of this test's home folder. */
-function windowList({ sids = [SID], worksOn = [], record: recorded = () => undefined, over = {} }: ListOptions = {}) {
+function windowList({ sids = [SID], worksOn = [], record: recorded = () => undefined, dismissals = dismissed(), over = {} }: ListOptions = {}) {
   const failed: unknown[] = [];
   const sessions = sessionList({ ...kernel, ...over }, {
     stages: { ...stageGuard(() => {}), fail: (_stage: string, e: unknown) => void failed.push(e) },
     accounts: { file: { accounts: [] } },
     terminals: { resumed: { livePids: () => new Map() } },
-    dismissals: new Dismissals({ get: (_key: string, fallback: unknown) => fallback, update: async () => {} } as never),
+    dismissals,
     tabSessions: new TabSessions<any>({ tabs: recorded, mtimeMs: Infinity }),
     recent: () => sids.map((sessionId) => ({ sessionId, path: transcript(sessionId), mtimeMs: Date.now() })),
     workspaceOnly: () => false,
@@ -307,7 +310,7 @@ describe("the list", () => {
     showTabs(TITLE);
     peer([{ sid: SID, status: "idle" }]);
     const { shown } = await list();
-    expect(shown.map((v) => [v.machine, v.runsOn, v.sub])).toEqual([[undefined, "desk", "your turn"]]);
+    expect(shown.map((v) => [v.machine, v.runsOn, v.machineId, v.sub])).toEqual([[undefined, "desk", "main", "your turn"]]);
     expect(shown[0].capabilities.resume).toBe(false);
   });
 
@@ -343,6 +346,19 @@ describe("the list", () => {
     owner(SID, "{");
     expect((await list()).rows.map((v) => [v.runsOn, v.capabilities.resume])).toEqual([["another Mac", false]]);
   });
+});
+
+it("a dismissed session of another Mac stays away until it is active again", async () => {
+  const at = Date.now() - 30_000;
+  peer([], [panelRow(SID, { bucket: "attention", sub: "your turn", lastActivityMs: at - 1000 })]);
+  const dismissals = dismissed();
+  const w = windowList({ sids: [], dismissals });
+  const seen = async () => (await w.refresh()).shown.map((v) => v.machine);
+  expect(await seen()).toEqual(["desk"]);
+  await dismissals.dismiss([row().key], at);
+  expect(await seen()).toEqual([]);
+  peer([], [panelRow(SID, { lastActivityMs: at + 1000 })]);
+  expect(await seen()).toEqual(["desk"]);
 });
 
 describe("a tab that is closed here", () => {

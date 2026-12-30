@@ -143,6 +143,8 @@ function rowHtml(r, gkey){
   const acts = (r.canTranscript?'<button class="act" data-act="transcript" title="Open transcript" aria-label="Open transcript">▤</button>':'')
     + (r.ended
         ? '<button class="act" data-act="remove" title="Remove from list" aria-label="Remove from list">✕</button>'
+        : r.closeOn
+        ? '<button class="act" data-act="closeAway" data-testid="csm-row-close" title="Close on '+esc(r.closeOn)+': ends the session and its tab" aria-label="Close on '+esc(r.closeOn)+': ends the session and its tab">✕</button>'
         : (r.canKill
             ? '<button class="act" data-act="kill" title="Kill process (SIGTERM)" aria-label="Kill process">⊘</button>'
             : (r.canResume?'<button class="act" data-act="resume" title="Resume in terminal" aria-label="Resume in terminal">↻</button>':'')));

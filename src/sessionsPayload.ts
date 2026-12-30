@@ -49,6 +49,7 @@ interface SessionRow {
   canTranscript: boolean;
   canKill: boolean;
   canResume: boolean;
+  closeOn: string; // the other computer its close button ends it on ("" without that button)
   tip: string; // full tooltip (title, status, model, cwd, id, ...)
 }
 
@@ -100,6 +101,7 @@ export function buildSessionsPayload(
   projects: ProjectStrip | null = null,
   machines: MachineStrip | null = null,
   watch: ReadonlyMap<string, WatchEntry> | null = null,
+  remoteTab = false, // remote-tab is installed: it can close a Claude session of another Mac
 ): SessionsPayload {
   const nowSec = Date.now() / 1000;
   const emails = [...new Set([...accountEmails, ...views.flatMap((v) => (v.account ? [v.account] : []))])]; // the other Mac may know accounts this one does not
@@ -169,6 +171,7 @@ export function buildSessionsPayload(
       canTranscript: v.capabilities.transcript,
       canKill: v.capabilities.kill,
       canResume: v.capabilities.resume,
+      closeOn: remoteTab && v.provider === "claude" && g !== "ended" ? (v.machine ?? v.runsOn ?? "") : "",
       tip: v.tooltip + (v.account ? `\naccount: ${v.account}` : "") + resTip + tokTip,
     };
     const arr = grouped.get(g) ?? [];

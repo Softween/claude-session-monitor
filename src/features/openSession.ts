@@ -72,7 +72,7 @@ export interface SessionOpener {
   claudeBinary: Promise<string | undefined>; // the claude CLI's absolute path
 }
 
-const nameOf = (v: SessionView): string => `"${truncate(plainText(v.title), 60)}"`; // in a message
+export const nameOf = (v: SessionView): string => `"${truncate(plainText(v.title), 60)}"`; // in a message
 const SWITCH_WINDOW = "Switch Window";
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 

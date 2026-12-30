@@ -16,6 +16,7 @@ export interface SessionCommandDeps {
   opener: SessionOpener;
   terminals: SessionTerminals;
   dismissals: Dismissals;
+  closeTab(sid: string): Promise<boolean>; // the session's tab in this window
   forgetCollected(): void; // the next refresh reads every session anew
   refresh(): void;
 }
@@ -109,6 +110,7 @@ export function sessionCommands(deps: SessionCommandDeps): Commands {
       try {
         process.kill(v.pid, "SIGTERM");
         vscode.window.showInformationMessage(`Sent SIGTERM to pid ${v.pid}.`);
+        if (v.provider === "claude") await deps.closeTab(v.sessionId); // it would keep the row
       } catch (e) {
         vscode.window.showErrorMessage("Kill failed: " + String(e));
       }

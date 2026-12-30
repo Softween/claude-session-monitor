@@ -1,4 +1,5 @@
 /** The Sessions view: its filters, its badge and what a click on a row does. */
+import * as fs from "fs";
 import * as vscode from "vscode";
 import type { AccountState } from "../kernel/accountState";
 import type { Feature, Kernel } from "../kernel/features";
@@ -7,11 +8,13 @@ import type { TokenUsage } from "../core";
 import { OTHER_PROJECT } from "../projects";
 import { countProviders, filterProvider } from "../providers/registry";
 import { computerOf, providerLabel, type AgentProvider, type ProviderHealth, type SessionView } from "../providers/types";
+import { REMOTE_TAB } from "../remoteTabs";
 import { buildSessionsPayload, type MachineStrip, type ProjectStrip, type SessionsPayload } from "../sessionsPayload";
 import { NEEDS_YOU, groupOf } from "../view";
 import { ViewPoster } from "../viewPost";
 import { sessionsHtml } from "../webview/sessionsHtml";
 import type { BurnFeature } from "./burn";
+import type { SessionCloser } from "./closeSession";
 import type { SessionOpener } from "./openSession";
 import type { FoundSessions } from "./sessions";
 
@@ -19,6 +22,7 @@ export interface SessionsPanelDeps {
   rows(): SessionView[]; // this Mac's sessions
   accounts: AccountState;
   opener: SessionOpener;
+  closer: Pick<SessionCloser, "closeAway">;
   burn(): Pick<BurnFeature, "shares" | "hogId">;
   tokens(): TokenUsage | null;
   resources(v: SessionView): { cpu: number; rssMb: number } | undefined;
@@ -102,6 +106,7 @@ export function sessionsPanel(kernel: Kernel, deps: SessionsPanelDeps): Sessions
     const away = found.shown.find((session) => session.key === sessionId && session.machine);
     if (away) {
       if (action === "open") void deps.opener.jumpToSession(away);
+      else if (action === "closeAway") void deps.closer.closeAway(away);
       return;
     }
     const v = deps.rows().find((session) => session.key === sessionId);
@@ -109,6 +114,7 @@ export function sessionsPanel(kernel: Kernel, deps: SessionsPanelDeps): Sessions
     if (action === "open") void deps.opener.jumpToSession(v);
     else if (action === "transcript") deps.opener.openTranscript(v);
     else if (action === "resume") deps.opener.resumeInTerminal(v);
+    else if (action === "closeAway") void deps.closer.closeAway(v);
     else if (action === "kill") void vscode.commands.executeCommand("claudeSessionMonitor.killProcess", v);
     else if (action === "remove") void vscode.commands.executeCommand("claudeSessionMonitor.removeSession", v);
   }
@@ -200,6 +206,7 @@ export function sessionsPanel(kernel: Kernel, deps: SessionsPanelDeps): Sessions
         projectStrip,
         machineStrip,
         watch,
+        fs.existsSync(REMOTE_TAB),
       ),
     );
     let badge = 0;

@@ -27,6 +27,7 @@ export const REMOTE_TAB = path.join(HOME, ".claude", "bin", "remote-tab");
 /** <session>.json: remote-tab asks this Mac's windows to close that session's tab, because it was closed or taken over from the Mac the user sits at. */
 export const CLOSE_DIR = path.join(REMOTE_TAB_DIR, "close");
 const CLOSE_FRESH_SEC = 60; // later the session can have been opened again
+const CLOCK_SLACK_SEC = 5;
 const LOOK_AGAIN_MS = 10_000;
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const MACHINE_ID = /^[A-Za-z0-9][\w-]{0,63}$/;
@@ -199,12 +200,12 @@ export class ServedTabs {
 
 export interface CloseRequest {
   sid: string;
-  force: boolean; // also when the session is at work by now
+  force: boolean; // also when the session is at work in a window here by now
 }
 
 export const dropCloseRequest = (sid: string, dir = CLOSE_DIR): Promise<void> => fs.promises.rm(path.join(dir, `${sid}.json`), { force: true });
 
-/** The tabs this Mac's windows are asked to close. A file that is too old or damaged is removed, and nothing done for it. */
+/** The tabs this Mac's windows are asked to close. A file that is too old, from the future or not in order is removed, and nothing done for it. */
 export async function readCloseRequests(nowSec: number, dir = CLOSE_DIR): Promise<CloseRequest[]> {
   const files = await fs.promises.readdir(dir).catch((): string[] => []);
   const read = async (sid: string): Promise<CloseRequest[]> => {
@@ -212,15 +213,15 @@ export async function readCloseRequests(nowSec: number, dir = CLOSE_DIR): Promis
     if (text === undefined) return []; // another window was faster
     try {
       const { sid: named, ts, force } = JSON.parse(text) as { sid?: unknown; ts?: unknown; force?: unknown };
-      if (named === sid && typeof ts === "number" && Math.abs(nowSec - ts) <= CLOSE_FRESH_SEC) return [{ sid, force: force === true }];
+      const fresh = typeof ts === "number" && nowSec - ts <= CLOSE_FRESH_SEC && ts - nowSec <= CLOCK_SLACK_SEC;
+      if (named === sid && SESSION_ID.test(sid) && fresh) return [{ sid, force: force === true }];
     } catch {
       /* remote-tab writes it in one step: this is not from it */
     }
     await dropCloseRequest(sid, dir);
     return [];
   };
-  const sids = files.filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
-  return (await Promise.all(sids.filter((sid) => SESSION_ID.test(sid)).map(read))).flat();
+  return (await Promise.all(files.filter((name) => name.endsWith(".json")).map((name) => read(name.slice(0, -5))))).flat();
 }
 
 /** A remote-tab of any window is bringing the session to this Mac right now; also when that cannot be told. No file says so until it arrived. */
@@ -229,18 +230,31 @@ export function onItsWay(sid: string): boolean {
   return spawnSync("pgrep", ["-f", `remote-tab open ${sid}`], { timeout: 3000 }).status !== 1; // 1: no such process
 }
 
-/**
- * Opens a session of another Mac in a tab of this one's window; its process stays there. Why not ("" without a reason to
- * show), undefined once it is open. It is never stopped halfway, neither for its time nor for its output: that Mac may
- * have let go of the session already.
- */
-export function openFromMac(sid: string, machineId: string | undefined, tool = REMOTE_TAB): Promise<string | undefined> {
-  if (!machineId || !MACHINE_ID.test(machineId) || !SESSION_ID.test(sid) || !fs.existsSync(tool)) return Promise.resolve("");
+/** Why remote-tab did not do it. */
+export interface Failure {
+  why: string; // "" without a reason to show
+  refused: boolean; // the other Mac said no; false: it was not asked, or gave no answer
+}
+
+const NO_ANSWER = 75; // remote-tab's exit code then
+
+/** Runs remote-tab for session `sid` of another Mac. It is never stopped halfway, neither for its time nor for its output: that Mac may have let go of the session already. */
+function remoteTab(tool: string, word: "open" | "close", sid: string, machineId: string | undefined, ...more: string[]): Promise<Failure | undefined> {
+  if (!machineId || !MACHINE_ID.test(machineId) || !SESSION_ID.test(sid) || !fs.existsSync(tool)) return Promise.resolve({ why: "", refused: false });
   return new Promise((resolve) => {
-    execFile(tool, ["open", sid, machineId], { encoding: "utf8", maxBuffer: Infinity }, (error, _out, stderr) => {
+    execFile(tool, [word, sid, machineId, ...more], { encoding: "utf8", maxBuffer: Infinity }, (error, _out, stderr) => {
       if (!error) return resolve(undefined);
       const said = stderr.trim().split("\n").at(-1) ?? "";
-      resolve(plainText(said.replace(/^remote-tab: /, "").slice(0, 200)) || "remote-tab failed");
+      resolve({ why: plainText(said.replace(/^remote-tab: /, "").slice(0, 200)) || "remote-tab failed", refused: error.code !== NO_ANSWER });
     });
   });
 }
+
+/** Opens a session of another Mac in a tab of this one's window; its process stays there. Why not, undefined once it is open. */
+export async function openFromMac(sid: string, machineId: string | undefined, tool = REMOTE_TAB): Promise<string | undefined> {
+  return (await remoteTab(tool, "open", sid, machineId))?.why;
+}
+
+/** Ends a session of another Mac and has its tab closed there and here; its files stay. `force`: whatever it does. Why not, undefined once it is over. */
+export const closeOnMac = (sid: string, machineId: string | undefined, force: boolean, tool = REMOTE_TAB): Promise<Failure | undefined> =>
+  remoteTab(tool, "close", sid, machineId, ...(force ? ["--force"] : []));

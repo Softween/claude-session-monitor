@@ -117,11 +117,11 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     },
   });
   const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, tabSessions: inTabs, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write, worksOn: (v) => resources.fresh(v)?.macs ?? [], attached });
-  const closer = sessionCloser(kernel, { tabSessions: inTabs });
+  const closer = sessionCloser(kernel, { tabSessions: inTabs, dismissals, refresh });
   // The row of a closed tab goes with it, not with the next poll.
   ctx.subscriptions.push(vscode.window.tabGroups.onDidChangeTabs((e) => void (sessions.tabsClosed(e.closed) && scheduler.request())));
   const sessionsView = sessionsPanel(kernel, {
-    rows, accounts, opener, refresh,
+    rows, accounts, opener, closer, refresh,
     burn: () => burn,
     tokens: scans.tokens,
     resources: resources.fresh,
@@ -191,7 +191,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
   }
 
   // Before anything starts: an id another extension took stops the activation with nothing running.
-  const onSession = sessionCommands({ rows, opener, terminals, dismissals, forgetCollected: sessions.forget, refresh });
+  const onSession = sessionCommands({ rows, opener, terminals, dismissals, closeTab: closer.closeTab, forgetCollected: sessions.forget, refresh });
   for (const commands of [sessionsView.commands, onSession, sweep.commands, claude.commands, automation.commands]) register(commands);
 
   ctx.subscriptions.push(polls.register(codex));

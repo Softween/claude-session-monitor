@@ -6,8 +6,9 @@
  * where a monitor can see them.
  *
  * VS Code's record of what a tab holds can be a minute old, so the tab is looked at
- * again before the click counts. A front tab the user chose meanwhile, and one whose
- * session is not known, count for nothing unless the name is right.
+ * again before the click counts. A front tab the user chose meanwhile, one whose
+ * session is not known, and one whose conversation was cleared after the click showed
+ * it (the tab goes on as a new session) count for nothing unless the name is right.
  *
  * No `vscode` import: features/openSession.ts injects the editor side.
  */
@@ -22,6 +23,7 @@ export interface FrontTab {
 
 export interface ClickDeps {
   sidOf(tab: unknown): string | undefined; // what that tab is known to hold now; undefined too once it is closed
+  startedMs(sid: string): number | undefined; // when that session began, epoch ms; undefined: nobody wrote in it yet
   sleep(ms: number): Promise<void>;
   now(): number; // epoch ms
   log(msg: string): void;
@@ -46,6 +48,7 @@ export class ClickCheck {
   /** Watches the tab in front (`front()`, undefined: none, or the window runs another build) after a click on `sid`; `before` was in front when it was clicked. */
   async watch(sid: string, before: FrontTab | undefined, front: () => FrontTab | undefined): Promise<void> {
     const click = ++this.latest;
+    const clickedMs = this.deps.now();
     let now: FrontTab | undefined;
     for (let waited = 0; waited < LOOK_FOR_MS && now?.sid !== sid; waited += LOOK_EVERY_MS) {
       await this.deps.sleep(LOOK_EVERY_MS);
@@ -62,6 +65,7 @@ export class ClickCheck {
     await this.deps.sleep(RECHECK_MS);
     const holds = this.deps.sidOf(now.tab);
     if (holds === sid) this.counts.right++;
+    else if (holds && now.sid === sid && (this.deps.startedMs(holds) ?? Infinity) > clickedMs) return; // cleared since
     else if (holds) this.wrong(sid, `the tab in front holds ${holds.slice(0, 8)}`);
   }
 

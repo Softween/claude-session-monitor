@@ -2,6 +2,7 @@
  * Showing a session: its tab or terminal in this window, else a tab of its own when it
  * runs nowhere, else what the user picks. Also its transcript and its resume terminal.
  */
+import * as fs from "fs";
 import * as os from "os";
 import * as vscode from "vscode";
 import { resolveClaudeBinary } from "../claudeBinary";
@@ -18,7 +19,7 @@ import { defaultCapabilities, providerLabel, sessionKey, type AgentProvider, typ
 import { runTool } from "../remote";
 import { livesOn, onItsWay, openFromMac, readHolds, type Hold } from "../remoteTabs";
 import { labelsMatch, labelsMatchStrict, plainText, truncate } from "../view";
-import { OPEN_COMMAND, ownSessions, readLiveSessions, readParentPids, type LiveSession } from "../wakeTabs";
+import { OPEN_COMMAND, findTranscript, ownSessions, readLiveSessions, readParentPids, type LiveSession } from "../wakeTabs";
 
 /** What a click on a row shows. */
 export type Target =
@@ -134,7 +135,11 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
   let over = false; // this build no longer runs the window
   kernel.ctx.subscriptions.push({ dispose: () => void (over = true) });
   const sidOf = (tab: unknown): string | undefined => (over ? undefined : claudeTabs(deps.tabSessions).find((t) => t.tab === tab)?.sid);
-  const clicks = new ClickCheck({ sidOf, sleep, now: () => Date.now(), log });
+  const startedMs = (sid: string): number | undefined => {
+    const file = findTranscript(sid);
+    return file ? fs.statSync(file, { throwIfNoEntry: false })?.birthtimeMs : undefined;
+  };
+  const clicks = new ClickCheck({ sidOf, startedMs, sleep, now: () => Date.now(), log });
   /** The tab in front, for a click on `v`. */
   function frontTab(v: SessionView): FrontTab | undefined {
     const tab = vscode.window.tabGroups.activeTabGroup?.activeTab;

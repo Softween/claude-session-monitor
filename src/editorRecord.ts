@@ -91,6 +91,7 @@ function readRecord(file: string): string | undefined {
 /** The record of one window, read again only when its file changed and parsed only when its text did: the same array until then. */
 export class EditorRecord {
   mtimeMs = -1; // of the file as last read
+  blank = false; // it was read and names no editor: VS Code takes the entry out when a window has none
   private text: string | undefined;
   private parsed: readonly RecordedTab[] | undefined;
 
@@ -114,6 +115,7 @@ export class EditorRecord {
       return this.parsed; // no such file yet, or locked for a moment
     }
     this.mtimeMs = mtimeMs;
+    this.blank = !text?.includes('"editorpart.state"');
     if (text === this.text) return this.parsed;
     this.text = text;
     try {
@@ -138,12 +140,14 @@ export class TabSessions<T extends object> {
   private sids = new Map<T, string | undefined>();
   private last: readonly { tab: T; label: string }[] | undefined;
   private changedMs = 0; // when the tabs last changed: opened, closed, moved or renamed
+  private pairedMs = 0; // when of() last matched them with a record
   private firstMs = new Map<T, number>(); // when each open tab was first seen
   private sure = new Set<T>(); // the tabs a record named that was written after they got their label
   private seen: readonly RecordedTab[] | undefined;
+  private seenBlank = false; // that was no record because the window had no editor
 
   constructor(
-    private readonly record: Pick<EditorRecord, "tabs" | "mtimeMs">,
+    private readonly record: Pick<EditorRecord, "tabs" | "mtimeMs"> & Partial<Pick<EditorRecord, "blank">>,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -163,6 +167,7 @@ export class TabSessions<T extends object> {
     if (last && (last.length !== tabs.length || tabs.some((t, i) => t.tab !== last[i].tab || t.label !== last[i].label))) {
       this.changedMs = this.now();
       this.seen = this.record.tabs(); // from before the change: only another text can tell of it, the file is written for other reasons too
+      this.seenBlank = !!this.record.blank;
     }
   }
 
@@ -171,7 +176,7 @@ export class TabSessions<T extends object> {
     this.note(tabs);
     const recorded = this.record.tabs();
     if (recorded !== this.seen) {
-      const watched = this.seen !== undefined;
+      const watched = this.seen !== undefined || this.seenBlank;
       this.seen = recorded;
       if (!recorded) {
         this.sids.clear();
@@ -180,20 +185,23 @@ export class TabSessions<T extends object> {
         const entries = pairTabs(tabs.map((t) => t.label), recorded);
         const known = this.confirmed ? this.sids : new Map<T, string | undefined>();
         this.sids = new Map(tabs.map((t, i) => [t.tab, entries[i] ? entries[i]?.sid : known.get(t.tab)]));
+        this.pairedMs = this.now();
         this.confirmed ||= watched;
         if (watched) tabs.forEach((t, i) => entries[i] && this.sure.add(t.tab));
       }
     }
+    this.seenBlank = !!this.record.blank;
     return tabs.map((t) => this.sids.get(t.tab));
   }
 
   /**
    * Whether `tab` was open at `ms` and what of() last said of it is from after its last new label. After `/clear` a tab goes on
    * with a new session under a new label, and the record names the old one for up to a minute more. Where nobody sits the
-   * record is not written for hours: while no tab has changed since the first look, it holds once a late write would have come.
+   * record is not written for hours, and the first one of a new window is of unknown age: what they say holds once no tab has
+   * changed for longer than a late write takes, if it was read after the last change.
    */
   sureSince(tab: T, ms: number): boolean {
-    const still = this.changedMs === 0 && this.beganMs !== undefined && this.now() - this.beganMs >= STILL_MS && this.sids.get(tab) !== undefined;
+    const still = this.pairedMs >= this.changedMs && this.now() - Math.max(this.beganMs ?? Infinity, this.changedMs) >= STILL_MS && this.sids.get(tab) !== undefined;
     return (still || this.sure.has(tab)) && (this.firstMs.get(tab) ?? Infinity) <= ms;
   }
 }

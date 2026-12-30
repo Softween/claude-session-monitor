@@ -147,6 +147,37 @@ describe("TabSessions", () => {
     at(9_000_000); // the new label has to come with a record of its own
     expect(sure()).toEqual([false, false, false]);
   });
+
+  it("is sure of the first tab of an empty window as soon as VS Code has recorded it", () => {
+    const record = { tabs: (): RecordedTab[] | undefined => recorded, mtimeMs: Infinity, blank: true };
+    let recorded: RecordedTab[] | undefined;
+    const sessions = new TabSessions<object>(record, () => 100);
+    const tab = {};
+    const sure = (): boolean => (sessions.of([{ tab, label: "New" }]), sessions.sureSince(tab, 100));
+    sessions.of([]);
+    expect(sure()).toBe(false);
+    Object.assign(record, { blank: false });
+    recorded = [{ label: "New", sid: "s" }];
+    expect([sure(), sessions.settled]).toEqual([true, true]);
+  });
+
+  it("is sure of the tabs of a window whose record could not be read before, once that had time to be written anew", () => {
+    let recorded: RecordedTab[] | undefined;
+    let ms = 100;
+    const sessions = new TabSessions<object>({ tabs: () => recorded, mtimeMs: Infinity }, () => ms);
+    const tab = {};
+    sessions.note([]);
+    ms = 200;
+    const sure = (): boolean => (sessions.of([{ tab, label: "New" }]), sessions.sureSince(tab, 200));
+    expect(sure()).toBe(false);
+    ms = 60_000;
+    recorded = [{ label: "New", sid: "s" }];
+    expect(sure()).toBe(false);
+    ms = 200 + 179_999;
+    expect(sure()).toBe(false);
+    ms = 200 + 180_000;
+    expect(sure()).toBe(true);
+  });
 });
 
 describe("TabClaims", () => {
@@ -173,7 +204,7 @@ describe("EditorRecord", () => {
     let reads = 0;
     let next: () => string | undefined = () => text("s1");
     const record = new EditorRecord(db, () => (reads++, next()));
-    expect(record.tabs()).toBeUndefined(); // no file yet
+    expect([record.tabs(), record.blank]).toEqual([undefined, false]); // no file yet
     fs.writeFileSync(db, "1");
     expect(record.tabs()).toEqual([{ label: "One", sid: "s1" }]);
     record.tabs();
@@ -192,6 +223,7 @@ describe("EditorRecord", () => {
     const unknown = new EditorRecord(db, () => (reads++, "{}"));
     unknown.tabs();
     expect(unknown.tabs()).toBeUndefined();
+    expect(unknown.blank).toBe(true); // what VS Code leaves of a window without an editor
     const without = new EditorRecord(db, () => {
       reads++;
       throw Object.assign(new Error("No such built-in module: node:sqlite"), { code: "ERR_UNKNOWN_BUILTIN_MODULE" });

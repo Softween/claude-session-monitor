@@ -41,8 +41,8 @@ import { sessionCommands, type SessionCommandDeps } from "../src/features/sessio
 import type { SessionView } from "../src/providers/types";
 import { CLOSE_DIR, REMOTE_TAB } from "../src/remoteTabs";
 
-const SID = "11111111-1111-4111-8111-111111111111";
-const OTHER = "22222222-2222-4222-8222-222222222222";
+const SID = "44444444-4444-4444-8444-444444444444"; // no other test file has it: onItsWay() looks at every process of the computer
+const OTHER = "55555555-5555-4555-8555-555555555555";
 const TITLE = "WEBSHOP s2 - checkout";
 const put = (file: string, doc: unknown): void => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -86,7 +86,7 @@ describe("a request of remote-tab", () => {
     await w.refresh();
     expect(editor.tabs).toEqual([other, notes]);
     expect(fs.readdirSync(CLOSE_DIR)).toEqual([]);
-    expect(w.lines).toEqual(["close asked by remote-tab 11111111: closed"]);
+    expect(w.lines).toEqual(["close asked by remote-tab 44444444: closed"]);
   });
 
   it("is left to the window that has the tab", async () => {
@@ -146,7 +146,7 @@ describe("a request of remote-tab", () => {
       live(SID, "busy");
       ask();
       await w.refresh();
-      expect([open().length, w.lines]).toEqual([2, ["close asked by remote-tab 11111111: closed"]]);
+      expect([open().length, w.lines]).toEqual([2, ["close asked by remote-tab 44444444: closed"]]);
     } finally {
       p.kill();
     }
@@ -157,7 +157,7 @@ describe("a request of remote-tab", () => {
     editor.stays = true;
     ask();
     await Promise.all([w.refresh(), w.refresh()]);
-    expect([open().length, fs.existsSync(request()), w.lines]).toEqual([3, false, ["close asked by remote-tab 11111111: the tab stayed open"]]);
+    expect([open().length, fs.existsSync(request()), w.lines]).toEqual([3, false, ["close asked by remote-tab 44444444: the tab stayed open"]]);
   });
 });
 
@@ -178,7 +178,7 @@ describe("the close button of a row of another Mac", () => {
     const w = build();
     await Promise.all([w.closer.closeAway(away()), w.closer.closeAway(away())]);
     expect(calls()).toEqual([`close ${SID} m3`]);
-    expect([editor.asked, w.dismissed, w.lines, open().length]).toEqual([[], [`claude:${SID}`], ["close on m3 11111111: closed"], 3]);
+    expect([editor.asked, w.dismissed, w.lines, open().length]).toEqual([[], [`claude:${SID}`], ["close on m3 44444444: closed"], 3]);
   });
 
   it("asks before it ends one that works", async () => {
@@ -197,7 +197,7 @@ describe("the close button of a row of another Mac", () => {
     const w = build();
     await w.closer.closeAway(away());
     expect(editor.asked).toEqual([[`${NAME} was not closed on m3: m3 said no: an unsent message.`, "Close Anyway"]]);
-    expect([w.dismissed, w.lines]).toEqual([[], ["close on m3 11111111: m3 said no: an unsent message"]]);
+    expect([w.dismissed, w.lines]).toEqual([[], ["close on m3 44444444: m3 said no: an unsent message"]]);
     editor.answers = ["Close Anyway"];
     await w.closer.closeAway(away());
     expect([calls().at(-1), w.dismissed]).toEqual([`close ${SID} m3 --force`, [`claude:${SID}`]]);
@@ -220,7 +220,7 @@ describe("the close button of a row of another Mac", () => {
     const w = build();
     live(SID, "idle", { remote: "m3" });
     await w.closer.closeAway(guest());
-    expect([open().length, calls(), w.dismissed, w.lines]).toEqual([2, [], [`claude:${SID}`], ["close on m3 11111111: closed"]]);
+    expect([open().length, calls(), w.dismissed, w.lines]).toEqual([2, [], [`claude:${SID}`], ["close on m3 44444444: closed"]]);
   });
 
   it.each([

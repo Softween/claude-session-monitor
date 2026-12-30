@@ -42,7 +42,8 @@ differences instead of flattening them into misleading data.
   another Mac over ssh names that one too (`rack → desk`). Every
   window writes the sessions open in any window of its Mac to
   `~/.claude/session-monitor/panel/rows.json` for the other Macs. Without macpair there is no such file and no strip.
-  With remote-tab, a click on such a row opens the session's tab in this window while its process stays on its Mac.
+  With remote-tab, a click on such a row opens the session's tab in this window while its process stays on its Mac,
+  and its ✕ ends the session over there and closes its tab.
 - **Provider-aware actions** — switch provider from the title bar, jump to matching
   tabs, move an idle session here from another window, open transcripts when
   available, or resume a selected session in a terminal.

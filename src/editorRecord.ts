@@ -23,6 +23,7 @@ export interface RecordedTab {
 }
 
 const RECORD_KEY = "memento/workbench.parts.editor";
+const STILL_MS = 180_000; // VS Code writes a change down within a minute; more for a busy window
 const norm = (label: string): string => label.replace(/\s+/g, " ").trim();
 
 interface GridNode {
@@ -131,6 +132,7 @@ export class EditorRecord {
  * nothing: two tabs of one name could have changed places since.
  */
 export class TabSessions<T extends object> {
+  private beganMs: number | undefined; // the first look at the tabs
   /** A record written since this began to watch the tabs was read. What the first look paired can be from before their last change. */
   private confirmed = false;
   private sids = new Map<T, string | undefined>();
@@ -154,6 +156,7 @@ export class TabSessions<T extends object> {
   note(tabs: readonly { tab: T; label: string }[]): void {
     const last = this.last;
     this.last = tabs;
+    this.beganMs ??= this.now();
     const labels = new Map(last?.map((t) => [t.tab, t.label]));
     this.firstMs = new Map(tabs.map(({ tab }) => [tab, this.firstMs.get(tab) ?? this.now()]));
     this.sure = new Set(tabs.filter((t) => this.sure.has(t.tab) && labels.get(t.tab) === t.label).map((t) => t.tab));
@@ -186,10 +189,12 @@ export class TabSessions<T extends object> {
 
   /**
    * Whether `tab` was open at `ms` and what of() last said of it is from after its last new label. After `/clear` a tab goes on
-   * with a new session under a new label, and the record names the old one for up to a minute more.
+   * with a new session under a new label, and the record names the old one for up to a minute more. Where nobody sits the
+   * record is not written for hours: while no tab has changed since the first look, it holds once a late write would have come.
    */
   sureSince(tab: T, ms: number): boolean {
-    return this.sure.has(tab) && (this.firstMs.get(tab) ?? Infinity) <= ms;
+    const still = this.changedMs === 0 && this.beganMs !== undefined && this.now() - this.beganMs >= STILL_MS && this.sids.get(tab) !== undefined;
+    return (still || this.sure.has(tab)) && (this.firstMs.get(tab) ?? Infinity) <= ms;
   }
 }
 

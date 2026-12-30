@@ -233,6 +233,17 @@ describe("the close button of a row of another Mac", () => {
     expect([calls(), w.dismissed]).toEqual([[`close ${SID} m3`, `close ${SID} m3 --force`], [`claude:${SID}`]]);
   });
 
+  it("asks again what would be lost when the answer comes late", async () => {
+    const calls = tool("[ \"$4\" ] || { echo 'remote-tab: a draft' >&2; exit 1; }");
+    const w = build();
+    const real = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real + (editor.asked.length ? 30_000 : 0));
+    editor.answers = ["Close Anyway"];
+    await w.closer.closeAway(away());
+    clock.mockRestore();
+    expect([calls(), editor.asked.length, w.dismissed]).toEqual([[`close ${SID} m3`, `close ${SID} m3`], 2, []]);
+  });
+
   it("shows a long list of reasons to its end", async () => {
     const why = Array.from({ length: 8 }, (_, i) => `reason ${i}, which takes its room in the line`).join("; ");
     tool(`echo 'remote-tab: ${why}' >&2; exit 1`);

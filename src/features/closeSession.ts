@@ -15,6 +15,7 @@ import { readLiveSessions } from "../wakeTabs";
 import { nameOf } from "./openSession";
 
 const ANYWAY = "Close Anyway";
+const LIST_HOLDS_MS = 30_000; // the message can stand for hours, and by then more would be lost than it says
 
 export interface SessionCloserDeps {
   tabSessions: TabSessions<vscode.Tab>;
@@ -32,13 +33,14 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
   const closing = new Set<string>(); // the rows being closed right now
   let serving = false;
 
-  function tabsOf(sid: string): vscode.Tab[] {
-    const own = claudeTabs(deps.tabSessions).filter((t) => t.sid === sid);
-    return deps.tabSessions.settled ? own.map((t) => t.tab) : []; // asked after claudeTabs(), which reads the record
+  /** The session's tabs; with `ms` only those that are surely its own and were open then. */
+  function tabsOf(sid: string, ms?: number): vscode.Tab[] {
+    const own = claudeTabs(deps.tabSessions).filter((t) => t.sid === sid).map((t) => t.tab); // reads the record, which the next line asks about
+    return ms === undefined ? (deps.tabSessions.settled ? own : []) : own.filter((tab) => deps.tabSessions.sureSince(tab, ms));
   }
 
-  async function closeTab(sid: string, meant: (tab: vscode.Tab) => boolean = () => true): Promise<boolean> {
-    const tabs = tabsOf(sid).filter(meant);
+  async function closeTab(sid: string, ms?: number): Promise<boolean> {
+    const tabs = tabsOf(sid, ms);
     try {
       return tabs.length > 0 && (await vscode.window.tabGroups.close(tabs, true));
     } catch (e) {
@@ -52,11 +54,10 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
 
   /** Only the window with the tab acts, and only on one that was open when it was asked; while it is not sure whose the tab is it looks again at the next refresh. */
   async function serve({ sid, force, ms }: CloseRequest): Promise<void> {
-    const meant = (tab: vscode.Tab): boolean => deps.tabSessions.sureSince(tab, ms);
-    if (!tabsOf(sid).some(meant)) return;
+    if (!tabsOf(sid, ms).length) return;
     await dropCloseRequest(sid); // before the tab goes: one that is opened again right after is not meant
     const again = !force && worksHere(sid);
-    const closed = !again && (await closeTab(sid, meant));
+    const closed = !again && (await closeTab(sid, ms));
     log(`close asked by remote-tab ${sid.slice(0, 8)}: ${closed ? "closed" : again ? "kept, it works again" : "the tab stayed open"}`);
   }
 
@@ -81,7 +82,9 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
     }
     if (!failed) return void deps.refresh(); // it serves remote-tab's request for a tab of this window
     const choices = failed.refused && !force ? [ANYWAY] : [];
-    if ((await vscode.window.showWarningMessage(`${nameOf(v)} was not closed on ${mac}: ${failed.why}.`, ...choices)) === ANYWAY) await closeAway(v, true);
+    const shown = Date.now();
+    const answer = await vscode.window.showWarningMessage(`${nameOf(v)} was not closed on ${mac}: ${failed.why}.`, ...choices);
+    if (answer === ANYWAY) await closeAway(v, Date.now() - shown < LIST_HOLDS_MS);
   }
 
   return {

@@ -129,6 +129,24 @@ describe("TabSessions", () => {
     expect([sure(399), sure(400)]).toEqual([[false, true, true], [true, true, true]]);
     expect(sessions.sureSince(t.a.tab, 1000)).toBe(false); // it is gone
   });
+
+  it("is sure of tabs that stand still although their record is not written again, until one changes", () => {
+    const { t, record, sessions, at } = build();
+    const now = [t.a, t.b, t.c];
+    const sure = (): boolean[] => (sessions.of([...now]), now.map(({ tab }) => sessions.sureSince(tab, 100)));
+    expect(sure()).toEqual([false, false, false]);
+    at(100 + 179_999);
+    expect(sure()).toEqual([false, false, false]);
+    at(100 + 180_000);
+    expect(sure()).toEqual([true, true, true]);
+    record.mtimeMs = 200_000; // another entry of the file
+    expect(sure()).toEqual([true, true, true]);
+    now[2] = { ...t.c, label: "New name" };
+    at(1_000_000);
+    expect(sure()).toEqual([false, false, false]);
+    at(9_000_000); // the new label has to come with a record of its own
+    expect(sure()).toEqual([false, false, false]);
+  });
 });
 
 describe("TabClaims", () => {

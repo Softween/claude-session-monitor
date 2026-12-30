@@ -1183,7 +1183,7 @@ export interface CollectOpts {
   moved?: ReadonlyMap<string, Move>; // ResolveOpts.moved
   phantomGraceSec?: number; // default 600
   pidAlive?: (pid?: number) => boolean | undefined; // injectable for tests
-  running?: () => ReadonlySet<string> | undefined; // the sessions with a running process, by Claude Code's own records (wakeTabs.ts runningSessions); asked once, for sessions without a hook record; undefined: not known
+  running?: () => ReadonlySet<string> | undefined; // the sessions with a running process, by Claude Code's own records (wakeTabs.ts runningSessions); asked once, for sessions whose hook record is missing or knows no process; undefined: not known
   resumePids?: Map<string, number>; // session id -> pid of the live terminal this window resumed it in
   hasOpenTab?: (labels: string[], sessionId: string) => boolean; // the session has a Claude Code tab in this window, by its recorded id or one of these titles; each tab answers for one session
   runs?: (labels: string[], sessionId: string) => void; // called before any hasOpenTab, for each session with a live process: its own tab answers for no other
@@ -1346,15 +1346,18 @@ export function collectSessions(opts: CollectOpts): SessionView[] {
       // A session this window resumed in a terminal runs there even when its hook
       // record has no pid and still says "ended" (no hook event since the resume).
       // A process that was killed wrote no SessionEnd: its record still says "working" or "idle".
-      // One that ran without the hooks (other settings, hooks not installed) has no record at all.
+      // One that ran without the hooks (other settings, hooks not installed) has no record at all, or one that ended before
+      // it started again and wrote on; and a hook on a busy computer may not find the pid. Then Claude Code's own records tell.
       // The record of one that lives on another Mac and has no tab running here is from before it went there.
       const left = remote && !remote.tab && alive(hook?.pid) !== true && hasNoProcess(sid);
-      const killed = !ownRunning && (left || (hook ? hook.state !== "ended" && alive(hook.pid) === false : hasNoProcess(sid)));
+      const over = hook?.state === "ended" && hook.ts + END_FLUSH_SEC >= (tx?.convTs ?? 0);
+      const gone = (): boolean => (hook?.state === "ended" || hook?.pid === undefined ? hasNoProcess(sid) : alive(hook.pid) === false);
+      const killed = !ownRunning && (left || (!over && !remote?.tab && gone()));
       const status =
         hook && hook.pid === undefined && resumedPid
           ? { ...hook, pid: resumedPid, state: hook.state === "ended" ? "idle" : hook.state }
           : killed
-            ? { ...(left ? undefined : hook), session_id: sid, pid: undefined, state: "ended", event: "SessionEnd", ts: Math.max(hook?.ts ?? 0, (tx?.convTs ?? 0) + 1) }
+            ? { ...(left ? undefined : hook), session_id: sid, pid: undefined, reason: undefined, state: "ended", event: "SessionEnd", ts: Math.max(hook?.ts ?? 0, (tx?.convTs ?? 0) + 1) }
             : hook;
       const resolveOpts = { now, txPath, effort, closingMarkers: opts.closingMarkers, moved: opts.moved };
       const viewOf = (s: HookStatus | undefined): SessionView => (remote ? livingOn(remote.mac, resolve(sid, s, tx, resolveOpts)) : resolve(sid, s, tx, resolveOpts));

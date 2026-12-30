@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -1184,6 +1184,22 @@ describe("resolve / collectSessions branch coverage", () => {
       expect(bare({ running: () => new Set(["nh"]) })).toMatchObject({ bucket: "working" });
       expect(bare({ running: () => undefined })).toMatchObject({ bucket: "working" }); // no such records: as before
       expect(bare({ running: () => new Set(), resumePids: new Map([["nh", 4242]]), pidAlive: () => true })).toMatchObject({ bucket: "working" });
+    });
+
+    it("is closed too when its record knows no process: it ended before the session started again without the hooks, or has no pid", () => {
+      const pidAlive = (pid?: number) => (pid === undefined ? undefined : false);
+      const ended = { state: "ended", event: "SessionEnd", reason: "clear", pid: undefined } as const; // 220 s before the last line
+      const noPid = { state: "idle", event: "Stop", pid: undefined } as const; // `ps` was too slow for the hook
+      for (const over of [ended, noPid]) {
+        const of = (opts: object) => row(line("end_turn"), { pidAlive, running: () => new Set(["other"]), ...opts }, over);
+        expect(of({})).toBeUndefined();
+        expect(of({ hasOpenTab: () => true })).toMatchObject({ bucket: "attention", sub: "your turn" });
+        expect(of({ running: () => new Set(["kl"]) })).toMatchObject({ bucket: "attention", sub: "your turn" }); // it runs
+        expect(of({ running: () => undefined })).toMatchObject({ bucket: "attention" }); // not known: as before
+      }
+      const running = vi.fn(() => new Set<string>());
+      expect(row(line("end_turn"), { pidAlive, running }, { ...ended, ts: NOW - 78 })).toBeUndefined();
+      expect(running).not.toHaveBeenCalled(); // an ordinary end asks for no records
     });
 
     it("runs on in the terminal this window resumed it in", () => {

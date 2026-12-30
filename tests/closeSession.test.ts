@@ -56,7 +56,7 @@ const request = (sid = SID): string => path.join(CLOSE_DIR, `${sid}.json`);
 const heard = (over: object = {}): void => put(path.join(OWNERS_DIR, `${SID}.json`), { mac: "m3", here: false, epoch: 1, at: Date.now() / 1000 - 25, idle: true, ...over });
 /** What remote-tab writes. */
 const ask = (over: object = {}, sid = SID): void => put(request(sid), { sid, ts: Date.now() / 1000, ...over });
-const live = (sid: string, status: string, over: object = {}): void => put(path.join(HOME, ".claude", "sessions", `${process.pid}.json`), { pid: process.pid, sessionId: sid, status, ...over });
+const live = (sid: string, status: string, over: object = {}): void => put(path.join(HOME, ".claude", "sessions", `${process.pid}.json`), { pid: process.pid, sessionId: sid, status, statusUpdatedAt: Date.now() - 40_000, ...over });
 const open = (): string[] => editor.tabs.map((t) => t.label);
 
 const tab = (label: string) => ({ label, input: new editor.TabInputWebview("mainThreadWebview-claudeVSCodePanel") });
@@ -333,6 +333,15 @@ describe("the close button of a row of another Mac", () => {
     const w = build();
     live(SID, "idle", { remote: "m3" });
     heard(over);
+    await w.closer.closeAway(guest({ wakeAhead: false }));
+    expect([open().length, calls()]).toEqual([3, [`close ${SID} m3`]]);
+  });
+
+  it("asks that Mac first about one whose turn has just ended: a wake-up it set is not known here yet", async () => {
+    const calls = tool("echo 'remote-tab: no' >&2; exit 1");
+    const w = build();
+    live(SID, "idle", { remote: "m3", statusUpdatedAt: Date.now() - 5000 });
+    heard();
     await w.closer.closeAway(guest({ wakeAhead: false }));
     expect([open().length, calls()]).toEqual([3, [`close ${SID} m3`]]);
   });

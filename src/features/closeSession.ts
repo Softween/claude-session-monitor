@@ -19,6 +19,7 @@ import { readLiveSessions } from "../wakeTabs";
 import { nameOf } from "./openSession";
 
 const ANYWAY = "Close Anyway";
+const SETTLED_MS = 30_000; // macpair's word of a wake-up set at the end of a turn has come by then
 const LIST_HOLDS_MS = 30_000; // the message can stand for hours, and by then more would be lost than it says
 
 export interface SessionCloserDeps {
@@ -68,7 +69,7 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
 
   /** The tab here relays an idle CLI, which ends with it, and nothing that this Mac can know of would be lost. */
   function nothingToLose(v: SessionView, ms: number): boolean {
-    const relayed = readLiveSessions().some((s) => s.sessionId === v.sessionId && s.remote && s.status === "idle");
+    const relayed = readLiveSessions().some((s) => s.sessionId === v.sessionId && s.remote && s.status === "idle" && ms - (s.statusMs ?? ms) >= SETTLED_MS);
     return relayed && groupOf(v) === "done" && idleOn(v.sessionId, v.machineId, ms / 1000) && v.wakeAhead === false && !deps.tabSessions.drafted(v.sessionId);
   }
 

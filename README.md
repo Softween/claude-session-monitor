@@ -37,7 +37,8 @@ differences instead of flattening them into misleading data.
 - **Honest provider-specific usage** — Claude transcript usage and Anthropic account
   gauges stay Claude data; Codex rate-limit/account totals stay Codex data.
 - **Several Macs in one list** — with macpair linking Macs, the other Macs' sessions
-  join the list, every row names its computer (orange: the one this window runs on) and a strip filters by computer. Every
+  join the list, every row names its computer (orange: the one this window runs on) and a strip filters by computer. A
+  session whose tab is in the window of another Mac says so (`rack · tab on desk`). Every
   window writes the sessions open in any window of its Mac to
   `~/.claude/session-monitor/panel/rows.json` for the other Macs. Without macpair there is no such file and no strip.
   With remote-tab, a click on such a row opens the session's tab in this window while its process stays on its Mac.

@@ -98,6 +98,8 @@ export interface SessionView {
   machineId?: string;
   /** The computer its process runs on while the session is one of this computer's list: its tab is here, or a copy of it (remoteTabs.ts). Only that tab may start it here. */
   runsOn?: string;
+  /** The computer whose window has its tab, when it runs here for a tab on another one (remoteTabs.ts ServedTabs). */
+  tabOn?: string;
   /** Set when only another window of this computer has its tab: what this window's own list shows for it (null: nothing). */
   here?: SessionView | null;
   /** Plan folder names (docs/workspace/plans/<name>/) its tool calls named, oldest first (works.ts). */

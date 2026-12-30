@@ -298,7 +298,7 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     if (at.kind === "held") {
       const text = at.by === "asleep"
         ? `${name} is open in another window, asleep until its next message. Go on with it there, or close that tab first: two tabs would run the same conversation twice.`
-        : `${name} runs here for its tab in the window of another Mac. Go on with it there.`;
+        : `${name} runs here for its tab in the window of ${v.tabOn ?? "another Mac"}. Go on with it there.`;
       return runSessionChoice(v, await vscode.window.showInformationMessage(text, ...(at.by === "asleep" ? [SWITCH_WINDOW] : []), "Open Transcript", "Copy ID"));
     }
     const movable = at.kind === "movable";

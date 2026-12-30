@@ -24,7 +24,7 @@ function mount() {
   };
 }
 const row = (over: object = {}) => ({
-  id: "claude:a1", provider: "claude", providerLabel: "Claude", title: "WEBSHOP s1 - checkout <b>", who: "WEBSHOP s1", machine: "rack", account: "ann", sub: "", reset: "", tokens: "", share: 0,
+  id: "claude:a1", provider: "claude", providerLabel: "Claude", title: "WEBSHOP s1 - checkout <b>", who: "WEBSHOP s1", machine: "rack", tabOn: "", account: "ann", sub: "", reset: "", tokens: "", share: 0,
   hog: false, model: "Opus 5.6", effort: "", lastMs: 0, dir: "shop", project: "webshop", projectIdx: 0, cpu: null, rssMb: null, cpuHog: false, stale: false,
   closing: "", closingText: "", due: "", late: "", watch: "", ended: false, canTranscript: false, canKill: false, canResume: false, tip: "", ...over,
 });
@@ -46,6 +46,14 @@ describe("Sessions webview", () => {
     expect(html).toContain('data-machine="all" aria-pressed="true">All Macs 2<');
     expect(html).toContain("rack CPU 12%");
     expect(html).not.toContain(">webshop</span>"); // the name says it already
+  });
+
+  it("says on which computer the tab is when it is not on the one the session runs on", () => {
+    const h = mount();
+    h.send(payload([row({ tabOn: "desk <b>" })]));
+    expect(h.root.innerHTML).toContain('data-testid="csm-row-machine">rack<span class="tabon" data-testid="csm-row-tab"> · tab on desk &lt;b&gt;</span></span>');
+    h.send(payload([row({ tabOn: "" })]));
+    expect(h.root.innerHTML).not.toContain("csm-row-tab");
   });
 
   it("filters by computer", () => {

@@ -22,6 +22,7 @@ interface SessionRow {
   title: string;
   who: string; // the start of the title that names the session: "WEBSHOP s2" ("" when it has no such tab name)
   machine: string; // the computer it runs on ("" while only one is known)
+  tabOn: string; // the computer whose window has its tab ("" when that is the one it runs on)
   account: string; // short name of the account it runs on ("" when unknown, or while only one is known)
   sub: string; // extra status ("" when it just restates the group)
   reset: string; // formatted limit reset ("" when none)
@@ -141,6 +142,7 @@ export function buildSessionsPayload(
       title: v.title,
       who: tabOwner(v.title),
       machine: machines ? computerOf(v, machines.names[0]) : "",
+      tabOn: v.tabOn ?? "",
       account: accountName.get(v.account ?? "") ?? "",
       sub: isRedundantSub(v.sub) ? "" : v.sub,
       reset: v.resetText ? formatReset(v.resetText, nowSec) : "",

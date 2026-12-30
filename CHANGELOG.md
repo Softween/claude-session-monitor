@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
+- **A row says when its tab is on another Mac.** The list goes by where a session runs, so one that remote-tab runs here for a tab on another Mac looked like any other, and its tab was not to be found here. The Mac label now adds where the tab is (`rack · tab on desk`), and so do the row's tooltip and the message after a click.
 - **A click on a session of another Mac opens its tab in this window.** Its row only offered to switch windows. With remote-tab installed (a separate tool, like macpair) the tab now opens here and the process stays on its Mac. When the session may not move right now, for example in the middle of a turn, the message says why and still offers the other window.
 - **A session that runs on another Mac with its tab here has one row, with that Mac's name.** The state comes from Claude Code's own record of it. The panel never resumes such a session in a terminal, does not count its tokens as this Mac's, and leaves its usage limit to the Mac it runs on. When its work went on in a new tab, the row says so (macpair's snapshot brings the mark).
 - **A session that sleeps in a tab of another window is not opened a second time.** With its process ended to save memory it looked closed, so a click or Resume in Terminal started it again, and the next message in the first tab would have run the conversation twice. The panel now says which kind of tab has it and offers to switch windows.

@@ -53,7 +53,7 @@ import { SessionTerminals } from "../src/kernel/sessionTerminals";
 import { MachineLink } from "../src/machines";
 import { moveHere, whereabouts } from "../src/openHere";
 import { computerOf, defaultCapabilities, type SessionView } from "../src/providers/types";
-import { OWNERS_DIR, REMOTE_TAB, livesOn, openFromMac } from "../src/remoteTabs";
+import { OWNERS_DIR, REMOTE_TAB, REMOTE_TAB_LOG, livesOn, openFromMac } from "../src/remoteTabs";
 import { stageGuard } from "../src/safeStage";
 import { nodeProbes, readLiveSessions } from "../src/wakeTabs";
 
@@ -530,6 +530,26 @@ describe("a session of another Mac never gets a second process", () => {
       await opener().jumpToSession(row());
       expect(editor.asked).toEqual([[expect.stringContaining(said), ...buttons]]);
       expect([editor.ran, editor.warned]).toEqual([[], []]);
+    }));
+
+  it("the row of one served for a tab on another Mac names that Mac", () =>
+    during(HOLD, async (pid) => {
+      const start = (key: string, seat: string): string => `${JSON.stringify({ action: "start", key, seat })}\n`;
+      write(SID);
+      record(SID, { remote: undefined });
+      put(HOLDER, { pid, cli: process.pid, sid: SID });
+      put(REMOTE_TAB_LOG, `${start("k", "old")}${start("k", "main")}cut off\n${start("k2", "old")}`);
+      peer([]);
+      const [served] = (await list()).rows;
+      expect(served.tabOn).toBe("desk");
+      expect(served.tooltip).toContain("tab: in a window of desk");
+      editor.answer = undefined;
+      await opener().jumpToSession(served);
+      expect(editor.asked).toEqual([[expect.stringContaining("its tab in the window of desk."), "Open Transcript", "Copy ID"]]);
+      put(REMOTE_TAB_LOG, "");
+      expect((await list()).rows[0].tabOn).toBe("another Mac"); // the log lost the line
+      put(HOLDER, { pid: process.pid, cli: process.pid, sid: SID }); // the holder was killed, its pid went to another process
+      expect((await list()).rows[0].tabOn).toBeUndefined();
     }));
 
   it("the relay's process is never taken for Claude's by a kill", async () => {

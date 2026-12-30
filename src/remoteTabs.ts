@@ -22,6 +22,7 @@ export const REMOTE_TAB_DIR = path.join(HOME, ".claude", "state", "remote-tab");
 export const OWNERS_DIR = path.join(REMOTE_TAB_DIR, "owners");
 const HOLDERS_DIR = path.join(REMOTE_TAB_DIR, "holders"); // of the sessions that run here for a tab on another Mac
 const ASLEEP_DIR = path.join(HOME, ".claude", "state", "prompt-split", "inject"); // <pid>.asleep: a tab whose CLI was ended to save memory and starts again with the next message
+export const REMOTE_TAB_LOG = path.join(REMOTE_TAB_DIR, "log.jsonl");
 export const REMOTE_TAB = path.join(HOME, ".claude", "bin", "remote-tab");
 const LOOK_AGAIN_MS = 10_000;
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -142,6 +143,55 @@ export function readHolds(): Map<string, Hold> {
   const lines = (ps.stdout ?? "").split("\n").map((line) => line.trim());
   const holds = (h: (typeof found)[number]): boolean => ps.status === null || lines.some((l) => l.startsWith(`${h.pid} `) && l.includes(HOLDER_COMMAND[h.hold])); // null: ps gave no answer
   return new Map(found.filter(holds).map((h) => [h.sid, h.hold]));
+}
+
+/** The Mac (`seat`) remote-tab's log names for the tab of holder `key`; undefined when it names none. */
+async function seatOf(key: string): Promise<string | undefined> {
+  const lines = (await fs.promises.readFile(REMOTE_TAB_LOG, "utf8").catch(() => "")).split("\n");
+  for (const line of lines.reverse()) {
+    if (!line.includes(key)) continue;
+    try {
+      const row = JSON.parse(line) as { action?: unknown; key?: unknown; seat?: unknown };
+      if (row.action === "start" && row.key === key && typeof row.seat === "string" && MACHINE_ID.test(row.seat)) return row.seat;
+    } catch {
+      /* cut off */
+    }
+  }
+  return undefined;
+}
+
+/** The sessions that run here for a tab on another Mac, each with that Mac's id. Read on every refresh, so a holder's process and Mac are looked up once. */
+export class ServedTabs {
+  private readonly seats = new Map<string, string>(); // by "<holder key> <pid>"; "": that pid is another process by now
+
+  async read(): Promise<Map<string, string>> {
+    const files = (await fs.promises.readdir(HOLDERS_DIR).catch((): string[] => [])).filter((n) => n.endsWith(".lock"));
+    const served = new Map<string, string>();
+    const look = async (file: string): Promise<void> => {
+      try {
+        const { sid, pid } = JSON.parse(await fs.promises.readFile(path.join(HOLDERS_DIR, file), "utf8")) as { sid: string; pid: number };
+        const seat = SESSION_ID.test(sid) && pidAlive(pid) === true ? await this.seat(path.basename(file, ".lock"), pid) : "";
+        if (seat) served.set(sid, seat);
+      } catch {
+        /* being written, or gone */
+      }
+    };
+    await Promise.all(files.map(look));
+    return served;
+  }
+
+  private async seat(key: string, pid: number): Promise<string> {
+    const holder = `${key} ${pid}`;
+    const known = this.seats.get(holder);
+    if (known !== undefined) return known;
+    const command = await new Promise<string>((resolve) => {
+      execFile("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 3000 }, (_error, out) => resolve(out));
+    });
+    if (!command) return ""; // ps gave no answer: the next refresh asks again
+    const seat = command.includes(`${HOLDER_COMMAND.served} ${key}`) ? await seatOf(key) : "";
+    if (seat !== undefined) this.seats.set(holder, seat);
+    return seat ?? UNKNOWN;
+  }
 }
 
 /** A remote-tab of any window is bringing the session to this Mac right now; also when that cannot be told. No file says so until it arrived. */

@@ -19,7 +19,7 @@ import { MachineLink, type Peers } from "../machines";
 import { projectOf, readProjectRules } from "../projects";
 import { CockpitStateReader, cockpitStateFile, mergeCockpitSessions } from "../providers/cockpit";
 import { mergeProviderSessions } from "../providers/registry";
-import { RelayTranscripts, livesHere } from "../remoteTabs";
+import { RelayTranscripts, ServedTabs, livesHere } from "../remoteTabs";
 import type { SessionView } from "../providers/types";
 import type { StageGuard } from "../safeStage";
 import { SessionAccounts } from "../sessionAccounts";
@@ -75,6 +75,8 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
   let openTabs: string[] = [];
   let held: ReadonlyMap<string, ClaudeTab> = new Map();
   const relayTranscripts = new RelayTranscripts();
+  const servedTabs = new ServedTabs();
+  let served: ReadonlyMap<string, string> = new Map(); // sessions of this Mac whose tab is on another, with that Mac's id
   let remoteTabs: ReadonlyMap<string, boolean> = new Map(); // sessions of another Mac with a running tab on this one; true: its transcript is here, so this one's list speaks for it
   let others: ReadonlyMap<string, string | undefined> = new Map(); // the sessions the other Macs list, by key, with that Mac's name
   let movesElsewhere: Peers["moves"] = new Map(); // of the last refresh: the other Macs are read after this one's sessions
@@ -87,6 +89,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
       const tabs = new TabClaims(claudeTabs(deps.tabSessions));
       const tabsHere: string[] = [];
       const relays = await clock.wait(readRelays());
+      served = await clock.wait(servedTabs.read());
       const copies = await clock.wait(relayTranscripts.find(relays.map((s) => s.sessionId)));
       const copied = new Set(copies.map((t) => t.sessionId));
       remoteTabs = new Map(relays.filter((s) => s.status === "idle" || copied.has(s.sessionId)).map((s) => [s.sessionId, copied.has(s.sessionId)]));
@@ -150,6 +153,14 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     return views;
   }
 
+  /** `v` with the Mac that has its tab, when that is another one. */
+  function withTab(v: SessionView, peer: Peers | null): SessionView {
+    const seat = v.runsOn ? undefined : served.get(v.sessionId);
+    if (!seat) return v;
+    const tabOn = peer?.names.get(seat) ?? seat;
+    return { ...v, tabOn, tooltip: `${v.tooltip}\ntab: in a window of ${tabOn}` };
+  }
+
   /** `v` with what only the Mac it lives on knows: its name, the account, and that the session is at work while its tab here waits to be shown, or was moved. */
   function named(v: SessionView, peer: Peers | null): SessionView {
     if (!v.runsOn) return v;
@@ -208,7 +219,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     if (disposed()) return undefined;
     others = new Map(peer?.views.map((v) => [v.key, v.machine]));
     movesElsewhere = peer?.moves ?? movesElsewhere;
-    allViews = rows = allViews.map((v) => named(v, peer));
+    allViews = rows = allViews.map((v) => withTab(named(v, peer), peer));
     const found = { now, allViews, shared: shared.filter((v) => !v.runsOn || !peer?.listed.has(v.key)), peer, watch, projectRules }; // what its own Mac's panel reports leaves from there
     const shown = withPeers(found);
     if (now - lastSessLog >= SUMMARY_EVERY_SEC) {

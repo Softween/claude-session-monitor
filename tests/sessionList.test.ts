@@ -55,6 +55,7 @@ function build() {
     openElsewhere: () => new Set(),
     attached: () => true,
     openTabsChanged: () => {},
+    worksOn: () => [],
   } as unknown as SessionListDeps);
   const collect = () => sessions.collect({ now: Date.now() / 1000, clock: new BusyClock(), disposed: () => closed });
   return { on, lines, calls, sessions, collect };

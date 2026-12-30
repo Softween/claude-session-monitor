@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountBadges, codexNames, displayNames, excludedEmails, excludedOf, servesLine, headerChip, loginState, headerGauges, installedPanel, mergePanelAccounts, orderCards, panelAge, panelFresh, poolSummary, quotaEngineLine, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, switchInstalled, useTargets, worstGauge, type SwitchPanel } from "../src/switchPanel";
+import { accountBadges, codexNames, displayNames, excludedEmails, excludedOf, servesLine, headerChip, loginState, headerGauges, installedPanel, mergePanelAccounts, orderCards, panelAge, panelFresh, poolSummary, quotaEngineLine, readPanel, readQuotaEngine, renderSwitchActivity, renderSwitchBlock, switchInstalled, useTargets, worstGauge, type CardHeader, type SwitchPanel } from "../src/switchPanel";
 
 import { planPrice } from "../src/view";
 
@@ -119,18 +119,28 @@ describe("renderSwitchBlock", () => {
 
 describe("card helpers", () => {
   const g = (label: string, pct: number | null, resetMs: number | null = null) => ({ label, pct, resetMs });
-  it("orders by rank, then priority order, unranked after, codex last (stable)", () => {
-    const cards = [
-      { provider: "codex", label: "Codex" },
-      { provider: "claude", label: "Claude · bilal@glossgo.com" },
-      { provider: "claude", label: "Claude · zed@x.com" },
-      { provider: "claude", label: "Claude · bilal@softween.com" },
-      { provider: "claude", label: "Claude · esya@example.com" },
-    ];
-    expect(orderCards(cards, full()).map((c) => c.label)).toEqual([
-      "Claude · esya@example.com", "Claude · bilal@softween.com", "Claude · bilal@glossgo.com", "Claude · zed@x.com", "Codex",
-    ]);
-    expect(orderCards(cards, null)[4].label).toBe("Codex");
+  const card = (name: string, used: number[], hdr: Partial<CardHeader> = {}, provider = "claude", plan = "$25 Team Standard") => ({
+    provider, plan, hdr: { name, chip: "ready", gauges: used.map((pct) => ({ label: "x", short: "x", pct, hot: false })), ...hdr } as CardHeader,
+  });
+  const names = (cards: ReturnType<typeof card>[]) => orderCards(cards, planPrice).map((c) => c.hdr.name);
+  it("orders by the room left: the fullest gauge decides, the active login has no place of its own", () => {
+    const active = (pct: number) => card("active", [31, pct], { chip: "active" });
+    const others = [card("a", [5, 95]), card("b", [6, 43]), card("c", [30, 18]), card("d", [0], {}, "claude", "$200 Max")];
+    expect(names([active(93), ...others])).toEqual(["d", "c", "b", "active", "a"]);
+    expect(names([active(35), ...others])).toEqual(["d", "c", "active", "b", "a"]); // the next update has other figures
+  });
+  it("then a login without figures, the full ones by their reset, those that need a login or are blocked", () => {
+    const full = (name: string, resetMs?: number) => card(name, [100], { chip: "exhausted", resetMs }, "claude", "$200 Max");
+    expect(names([
+      card("login", [1], { chip: "login" }), card("blocked", [0], { chip: "blocked" }), full("when?"), full("in 3 days", 3), full("tomorrow", 1),
+      card("active, full", [100], { chip: "active", exhausted: true, resetMs: 2 }), card("no figures", []), card("nearly full", [99]),
+    ])).toEqual(["nearly full", "no figures", "tomorrow", "active, full", "in 3 days", "when?", "blocked", "login"]);
+  });
+  it("equal room: the dearer plan, then claude-switch's rank, then as they came", () => {
+    expect(names([card("x", [10]), card("second", [10], { rank: 2 }), card("first", [10], { rank: 1 }), card("max", [10], {}, "claude", "$200 Max"), card("y", [10])])).toEqual(["max", "first", "second", "x", "y"]);
+  });
+  it("Codex after Claude, the skipped logins at the very bottom", () => {
+    expect(names([card("skipped", [0], { chip: "excluded", excluded: true }), card("Codex b", [11], {}, "codex"), card("Codex a", [2], {}, "codex"), card("full", [100], { chip: "exhausted" })])).toEqual(["full", "Codex a", "Codex b", "skipped"]);
   });
   it("names are local parts, with the domain when local parts collide", () => {
     expect(displayNames(["a@x.com", "b@y.com"])).toEqual(["a", "b"]);
@@ -244,19 +254,6 @@ describe("skip box (accounts claude-switch excludes)", () => {
     expect(servesLine(q, "o@x.com", "mythos")).toBeUndefined();
     expect(servesLine(q, "who@x.com", "mythos")).toBeUndefined();
     expect(servesLine(null, "g@x.com", "mythos")).toBeUndefined();
-  });
-  it("orders skipped Claude logins to the very bottom, below Codex (stable)", () => {
-    const cards = [
-      { provider: "claude", label: "Claude · esya@example.com" },
-      { provider: "codex", label: "Codex" },
-      { provider: "claude", label: "Claude · bilal@glossgo.com" },
-      { provider: "claude", label: "Claude · bilal@softween.com" },
-    ];
-    expect(orderCards(cards, p).map((c) => c.label)).toEqual([
-      "Claude · bilal@softween.com", "Claude · bilal@glossgo.com", "Codex", "Claude · esya@example.com",
-    ]);
-    const price = (c: { label: string }) => (c.label.includes("esya") ? 200 : 125);
-    expect(orderCards(cards, p, price).map((c) => c.label).at(-1)).toBe("Claude · esya@example.com");
   });
   it("useTargets leaves excluded accounts out; excludedEmails lists them lower-cased", () => {
     expect(useTargets(p)).toEqual(["bilal@softween.com", "bilal@glossgo.com"]);

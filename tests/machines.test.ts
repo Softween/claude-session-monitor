@@ -27,11 +27,11 @@ describe("parsePeer", () => {
   });
 
   it("shows the rows of the other Mac's monitor with its name, and no action that needs its processes", () => {
-    const p = parsePeer(snap({ panel: { v: 1, ts: NOW - 8, rows: [sharedRow(view())] } }), NOW)!;
+    const p = parsePeer(snap({ panel: { v: 1, ts: NOW - 8, rows: [sharedRow(view({ worksOn: ["rack"] }))] } }), NOW)!;
     expect(p).toMatchObject({ other: "desk", note: "" });
     expect(p.views).toHaveLength(1); // the same session in `sessions` is not a second row
     expect(p.views[0]).toMatchObject({
-      key: "claude:a1", title: "WEBSHOP s1 - checkout", machine: "desk", bucket: "attention", model: "claude-opus-5-6", project: "webshop", account: "ann@example.com",
+      key: "claude:a1", title: "WEBSHOP s1 - checkout", machine: "desk", bucket: "attention", model: "claude-opus-5-6", project: "webshop", account: "ann@example.com", worksOn: ["rack"],
       closing: { kind: "pending" }, closingTiming: { dueMs: (NOW + 600) * 1000, overdue: false },
       capabilities: { focus: false, transcript: false, resume: false, kill: false, bulkInput: false },
     });
@@ -71,11 +71,12 @@ describe("parsePeer", () => {
 
   it("drops malformed input", () => {
     for (const text of ["", "{", "[]", "null", "{}", JSON.stringify({ ts: NOW }), JSON.stringify({ ts: "x", sessions: [] })]) expect(parsePeer(text, NOW)).toBeNull();
-    const rows = [null, 3, {}, { provider: "x" }, { provider: "claude", bucket: "nope", sessionId: "z", title: "t" }, { ...sharedRow(view()), closing: { kind: "<b>", text: 1 } }];
+    const rows = [null, 3, {}, { provider: "x" }, { provider: "claude", bucket: "nope", sessionId: "z", title: "t" }, { ...sharedRow(view()), closing: { kind: "<b>", text: 1 }, worksOn: [1, null, "rack"] }];
     const p = parsePeer(snap({ sessions: [], panel: { v: 1, rows } }), NOW)!;
     expect(p.views).toHaveLength(1);
     expect(p.views[0].closing).toBeUndefined();
     expect(p.views[0].closingTiming).toBeUndefined();
+    expect(p.views[0].worksOn).toEqual(["rack"]);
   });
 });
 

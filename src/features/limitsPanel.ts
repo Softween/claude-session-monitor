@@ -123,13 +123,12 @@ export function limitsPanel(kernel: Kernel, deps: LimitsPanelDeps): LimitsPanel 
       const emailById = new Map(payload.accounts.map((a) => [a.id, a.email] as const));
       let providers = decorateCards(payload.providers).map((p) => ({ ...p, email: p.accountId ? emailById.get(p.accountId) ?? p.label.replace(/^Claude · /, "") : p.label.replace(/^(Claude|Codex) · /, "") }));
       if (fresh) {
-        providers = orderCards(providers, panel, (p) => planPrice(p.plan));
         const claudeNames = displayNames(providers.filter((p) => p.provider === "claude").map((p) => p.email ?? p.label));
         const codexRows = codexNames(providers.filter((p) => p.provider === "codex").map((p) => p.label));
         let ci = 0;
         let xi = 0;
         const badges = allBadges(panel);
-        providers = providers.map((p) => {
+        const rows = providers.map((p) => {
           const email = p.email ?? p.label;
           const b = p.provider === "claude" ? badges[email] ?? {} : {};
           const hdr: CardHeader = {
@@ -141,6 +140,7 @@ export function limitsPanel(kernel: Kernel, deps: LimitsPanelDeps): LimitsPanel 
           };
           return { ...p, hdr };
         });
+        providers = orderCards(rows, planPrice);
       }
       limitsView.update({
         ...payload,

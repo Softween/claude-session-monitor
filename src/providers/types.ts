@@ -100,6 +100,8 @@ export interface SessionView {
   runsOn?: string;
   /** The computer whose window has its tab, when it runs here for a tab on another one (remoteTabs.ts ServedTabs). */
   tabOn?: string;
+  /** The other computers a command of it works on right now (sshHost.ts): it runs here, the work is done there. */
+  worksOn?: string[];
   /** Set when only another window of this computer has its tab: what this window's own list shows for it (null: nothing). */
   here?: SessionView | null;
   /** Plan folder names (docs/workspace/plans/<name>/) its tool calls named, oldest first (works.ts). */

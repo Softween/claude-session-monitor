@@ -438,6 +438,7 @@ export interface PsRow {
   ppid?: number; // present only when the 4-column form was parsed
   cpu: number;
   rssMb: number;
+  name?: string; // of the program, when the listing has it as a fifth column
 }
 
 /**
@@ -463,6 +464,7 @@ export function parsePsOutput(stdout: string): PsRow[] {
         ppid: Number.isFinite(ppid) ? ppid : undefined,
         cpu: Number.isFinite(cpu) ? cpu : 0,
         rssMb: Math.round((Number.isFinite(rssKb) ? rssKb : 0) / 1024),
+        ...(p.length > 4 ? { name: p.slice(4).join(" ") } : {}),
       });
       continue;
     }

@@ -24,7 +24,7 @@ function mount() {
   };
 }
 const row = (over: object = {}) => ({
-  id: "claude:a1", provider: "claude", providerLabel: "Claude", title: "WEBSHOP s1 - checkout <b>", who: "WEBSHOP s1", machine: "rack", tabOn: "", account: "ann", sub: "", reset: "", tokens: "", share: 0,
+  id: "claude:a1", provider: "claude", providerLabel: "Claude", title: "WEBSHOP s1 - checkout <b>", who: "WEBSHOP s1", machine: "rack", tabOn: "", worksOn: "", account: "ann", sub: "", reset: "", tokens: "", share: 0,
   hog: false, model: "Opus 5.6", effort: "", lastMs: 0, dir: "shop", project: "webshop", projectIdx: 0, cpu: null, rssMb: null, cpuHog: false, stale: false,
   closing: "", closingText: "", due: "", late: "", watch: "", ended: false, canTranscript: false, canKill: false, canResume: false, tip: "", ...over,
 });
@@ -54,6 +54,14 @@ describe("Sessions webview", () => {
     expect(h.root.innerHTML).toContain('data-testid="csm-row-machine">rack<span class="tabon" data-testid="csm-row-tab"> · tab on desk &lt;b&gt;</span></span>');
     h.send(payload([row({ tabOn: "" })]));
     expect(h.root.innerHTML).not.toContain("csm-row-tab");
+  });
+
+  it("says on which other computers a command of it works", () => {
+    const h = mount();
+    h.send(payload([row({ worksOn: "desk, <b>", tabOn: "desk" })]));
+    expect(h.root.innerHTML).toContain('data-testid="csm-row-machine">rack<span class="works" data-testid="csm-row-works"> → desk, &lt;b&gt;</span><span class="tabon"');
+    h.send(payload([row()]));
+    expect(h.root.innerHTML).not.toContain("csm-row-works");
   });
 
   it("filters by computer", () => {

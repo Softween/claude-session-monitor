@@ -117,7 +117,7 @@ const kernel = {
 } as unknown as Kernel;
 
 /** One refresh of the real list over the files of this test's home folder; `sids`: what the scan for recent transcripts found, `refreshes`: how many before the last one. */
-async function list(sids = [SID], refreshes = 0) {
+async function list(sids = [SID], refreshes = 0, worksOn: string[] = []) {
   const failed: unknown[] = [];
   const sessions = sessionList(kernel, {
     stages: { ...stageGuard(() => {}), fail: (_stage: string, e: unknown) => void failed.push(e) },
@@ -129,6 +129,7 @@ async function list(sids = [SID], refreshes = 0) {
     workspaceOnly: () => false,
     openElsewhere: () => new Set(),
     attached: () => true,
+    worksOn: () => worksOn,
     openTabsChanged: () => {},
   } as unknown as SessionListDeps);
   const cycle = { now: Date.now() / 1000, clock: new BusyClock(), disposed: () => false } as never;
@@ -546,6 +547,9 @@ describe("a session of another Mac never gets a second process", () => {
       editor.answer = undefined;
       await opener().jumpToSession(served);
       expect(editor.asked).toEqual([[expect.stringContaining("its tab in the window of desk."), "Open Transcript", "Copy ID"]]);
+      const [busy] = (await list([SID], 0, ["main", "a server that is no Mac of his"])).rows;
+      expect(busy.worksOn).toEqual(["desk"]);
+      expect(busy.tooltip).toContain("a command of it works on: desk");
       put(REMOTE_TAB_LOG, "");
       expect((await list()).rows[0].tabOn).toBe("another Mac"); // the log lost the line
       put(HOLDER, { pid: process.pid, cli: process.pid, sid: SID }); // the holder was killed, its pid went to another process

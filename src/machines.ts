@@ -25,7 +25,7 @@ const WRITE_EVERY_MS = 10_000;
 /** What a row needs on another Mac; the process, the transcript and the tab stay here. */
 const SHARED = [
   "key", "provider", "sessionId", "title", "bucket", "sub", "tooltip", "lastActivityMs", "stale",
-  "resetText", "closing", "closingTiming", "followed", "model", "effort", "cwd", "cwdLabel", "project", "account",
+  "resetText", "closing", "closingTiming", "followed", "model", "effort", "cwd", "cwdLabel", "project", "account", "worksOn",
 ] as const;
 export type SharedRow = Pick<SessionView, (typeof SHARED)[number]>;
 
@@ -89,6 +89,7 @@ function fromRow(r: unknown, machine: string, machineId: string): SessionView | 
     cwdLabel: str(r.cwdLabel),
     project: str(r.project),
     account: str(r.account),
+    worksOn: Array.isArray(r.worksOn) ? r.worksOn.filter((x) => !!str(x)) : undefined,
     matchLabels: [],
     machine,
     machineId,

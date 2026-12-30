@@ -311,26 +311,33 @@ export function excludedEmails(panel: SwitchPanel | null): Set<string> {
 }
 
 /**
- * Claude cards by plan price (highest first, when `price` is given), then claude-switch priority
- * (rank, else priority order); unranked after, then Codex, then the Claude logins claude-switch skips. Stable.
+ * The table's rows by the room their login has left, most first. What the row shows decides: its fullest gauge. A login
+ * without figures comes after those with room, then the full ones, the soonest reset first, then those that need a login
+ * or are blocked. Equal ones: the dearer plan, then claude-switch's rank. Codex comes after Claude, ordered the same way,
+ * and the Claude logins claude-switch skips are last. Stable.
  */
-export function orderCards<T extends { provider: string; label: string; email?: string }>(
-  cards: T[],
-  panel: SwitchPanel | null,
-  price?: (c: T) => number | null,
-): T[] {
-  const email = (c: T): string => c.email ?? c.label.replace(/^(Claude|Codex) · /, "");
-  const key = (c: T): number => {
-    if (c.provider !== "claude") return Infinity;
-    const r = panel ? rankOf(panel, email(c)) : undefined;
-    return r ?? 1e6;
+export function orderCards<C extends { provider: string; plan?: string | null; hdr: CardHeader }>(
+  cards: C[],
+  price: (plan: string | null | undefined) => number | null,
+): C[] {
+  const key = ({ provider, plan, hdr: h }: C): number[] => {
+    const used = (h.gauges ?? []).map((g) => g.pct);
+    const full = h.chip === "exhausted" || h.exhausted;
+    const shut = h.chip === "login" || h.chip === "blocked" || h.loginNeeded;
+    return [
+      provider !== "claude" ? 1 : h.excluded ? 2 : 0,
+      shut ? 3 : full ? 2 : used.length ? 0 : 1,
+      full ? h.resetMs ?? Infinity : Math.max(0, ...used),
+      -(price(plan) ?? 0),
+      h.rank ?? Infinity,
+    ];
   };
-  const cost = (c: T): number => (c.provider === "claude" && price ? price(c) ?? -1 : -1);
-  const skipped = excludedEmails(panel);
-  const tier = (c: T): number => (c.provider !== "claude" ? 1 : skipped.has(email(c).toLowerCase()) ? 2 : 0);
   return cards
-    .map((c, i) => ({ c, i }))
-    .sort((x, y) => tier(x.c) - tier(y.c) || (x.c.provider === "claude" && y.c.provider === "claude" ? cost(y.c) - cost(x.c) : 0) || key(x.c) - key(y.c) || x.i - y.i)
+    .map((c) => ({ c, k: key(c) }))
+    .sort((x, y) => {
+      const i = x.k.findIndex((v, n) => v !== y.k[n]);
+      return i < 0 ? 0 : x.k[i] - y.k[i];
+    })
     .map((x) => x.c);
 }
 

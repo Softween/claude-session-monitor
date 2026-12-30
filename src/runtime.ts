@@ -115,7 +115,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
       return checkRows(rows(), (v) => opener.locate(v, { machine }), opener.clicks);
     },
   });
-  const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, tabSessions: inTabs, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write, attached });
+  const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, tabSessions: inTabs, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write, worksOn: (v) => resources.fresh(v)?.macs ?? [], attached });
   const sessionsView = sessionsPanel(kernel, {
     rows, accounts, opener, refresh,
     burn: () => burn,

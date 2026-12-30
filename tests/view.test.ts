@@ -153,6 +153,10 @@ describe("parsePsOutput", () => {
     expect(m.get(200)).toEqual({ pid: 200, ppid: 100, cpu: 12.5, rssMb: 256 });
   });
 
+  it("takes the name of the program from a fifth column", () => {
+    expect(parsePsOutput("  7   1   0.0   1024 ssh\n  8   1   0.0   1024 Google Chrome He\n").map((r) => r.name)).toEqual(["ssh", "Google Chrome He"]);
+  });
+
   it("coerces a non-numeric ppid to undefined in the 4-column form", () => {
     const out = "  42   xx   3.0   4096\n";
     const rows = parsePsOutput(out);

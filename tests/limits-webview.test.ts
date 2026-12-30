@@ -137,14 +137,14 @@ describe("Usage Limits webview", () => {
       { id: "claude:g", provider: "claude", label: "Claude · bilal@glossgo.com", email: "bilal@glossgo.com", accountId: "g", active: false, official: true, ts: now / 1000, note: null, gauges: [full, week] },
     ];
     const names = displayNames(["bilal@glossgo.com", "bilal@softween.com"]);
-    const providers = orderCards(raw, panel).map((p) => {
+    const providers = orderCards(raw.map((p) => {
       const rank = p.email === "bilal@glossgo.com" ? 1 : p.email === "bilal@softween.com" ? 2 : undefined;
       const hdr: CardHeader = {
         ...(rank ? { rank } : {}), name: p.provider === "codex" ? "Codex" : names[p.email === "bilal@glossgo.com" ? 0 : 1],
         ...headerChip({ active: p.active, loginNeeded: false, gauges: p.gauges }), gauges: headerGauges(p.gauges),
       };
       return { ...p, hdr };
-    });
+    }), planPrice);
     h.send({
       type: "update", ts: now / 1000, official: true, accounts: [{ id: "s" }, { id: "g" }], eta: null, tokens: null, models: [],
       switchHtml: renderSwitchBlock(panel, now), switchActivity: renderSwitchActivity(panel, now), switchBadges: allBadges(panel), panelFresh: true,
@@ -153,8 +153,8 @@ describe("Usage Limits webview", () => {
     let html = h.root.innerHTML;
     expect(html).not.toContain("Rotate");
     expect(html).not.toContain("data-switch=");
-    expect(html.indexOf("bilal@glossgo</span>")).toBeLessThan(html.indexOf("bilal@softween</span>"));
-    expect(html.indexOf("bilal@softween</span>")).toBeLessThan(html.indexOf(">Codex</span>"));
+    expect(html.indexOf("bilal@softween</span>")).toBeLessThan(html.indexOf("bilal@glossgo</span>")); // 60% used before a full one
+    expect(html.indexOf("bilal@glossgo</span>")).toBeLessThan(html.indexOf(">Codex</span>"));
     expect(html).toContain("full · 1h");
     expect(html).toContain('<span class="hg hot"><span class="gl">Session</span><span class="gs">S</span> 100%<i class="hgb"><b style="width:100%"></b></i></span><span class="hg"><span class="gl">Weekly</span><span class="gs">W</span> 60%');
     expect(html).toContain('<span class="lhc">Session</span><span class="lhc">Weekly</span>'); // one column header for the table
@@ -302,7 +302,7 @@ describe("Usage Limits webview", () => {
     expect(html.match(/class="bar"/g)).toHaveLength(2);
   });
 
-  it("plan price tags lead each row and the rows run from the costliest plan down, then by claude-switch rank", () => {
+  it("plan price tags lead each row; with the same room left the rows run from the costliest plan down, then by claude-switch rank", () => {
     const h = mount();
     const now = Date.now();
     const panel: SwitchPanel = {
@@ -312,9 +312,9 @@ describe("Usage Limits webview", () => {
     const g = [gauge("session", "Session (5h)", 10)];
     const mk = (id: string, plan: string | null) => ({ id: `claude:${id}`, provider: "claude", label: `Claude · ${id}@x.com`, email: `${id}@x.com`, accountId: id, plan, active: id === "a", official: true, ts: now / 1000, note: null, gauges: g });
     const raw = [mk("a", "$25 Team Standard"), mk("b", "$125 Team Premium"), mk("c", "$200 Max"), mk("d", "$125 Team Premium")];
-    const providers = orderCards(raw, panel, (p) => planPrice(p.plan)).map((p) => ({
-      ...p, hdr: { name: p.accountId, ...headerChip({ active: p.active, loginNeeded: false, gauges: g }), gauges: headerGauges(g) } as CardHeader,
-    }));
+    const providers = orderCards(raw.map((p) => ({
+      ...p, hdr: { name: p.accountId, rank: panel.accounts?.find((a) => a.email === p.email)?.rank, ...headerChip({ active: p.active, loginNeeded: false, gauges: g }), gauges: headerGauges(g) } as CardHeader,
+    })), planPrice);
     expect(providers.map((p) => p.accountId)).toEqual(["c", "b", "d", "a"]);
     h.send({ type: "update", ts: now / 1000, official: true, accounts: [], eta: null, tokens: null, models: [], switchHtml: "", switchBadges: {}, panelFresh: true, ui: { expandedAccounts: {} }, useEmails: [], providers });
     const html = h.root.innerHTML;

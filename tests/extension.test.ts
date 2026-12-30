@@ -1560,7 +1560,7 @@ describe("active login and Use this account", () => {
     const last = posted[posted.length - 1];
     expect(last.ui.tab).toBe("accounts");
     expect(last.resets.total).toBeNull();
-    expect(last.resets.accounts.map((a: { id: string; email: string; name: string }) => [a.id, a.email, a.name])).toEqual([[UA, "a@x.com", "a"], [UB, "b@x.com", "b"]]);
+    expect(last.resets.accounts.map((a: { id: string; email: string; name: string }) => [a.id, a.email, a.name])).toEqual([[UB, "b@x.com", "b"], [UA, "a@x.com", "a"]]); // a is full
     send({ type: "setUi", key: "tab", value: "bogus" });
     send({ type: "setUi", key: "tab", value: "resets" });
     expect([...saved]).toEqual([["csm.limitsTab", "resets"]]); // the unknown tab was not stored

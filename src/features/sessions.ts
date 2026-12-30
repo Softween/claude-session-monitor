@@ -39,6 +39,7 @@ export interface SessionListDeps {
   workspaceOnly(): boolean;
   openElsewhere(): ReadonlySet<string>; // ended sessions another window lists as open because it has their tab
   openTabsChanged(): void; // the health file should list openTabs() now
+  worksOn(v: SessionView): readonly string[]; // the ids of the other Macs a command of the session works on right now
   attached(): boolean; // clientPing.ts: a host without an editor hands its rows to nobody
 }
 
@@ -161,12 +162,18 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     return { ...v, tabOn, tooltip: `${v.tooltip}\ntab: in a window of ${tabOn}` };
   }
 
-  /** `v` with what only the Mac it lives on knows: its name, the account, and that the session is at work while its tab here waits to be shown, or was moved. */
+  /** `v` with the Macs a command of it works on right now. */
+  function withWork(v: SessionView, peer: Peers | null): SessionView {
+    const worksOn = deps.worksOn(v).flatMap((id) => peer?.names.get(id) ?? []);
+    return worksOn.length ? { ...v, worksOn, tooltip: `${v.tooltip}\na command of it works on: ${worksOn.join(", ")}` } : v;
+  }
+
+  /** `v` with what only the Mac it lives on knows: its name, the account, the Macs its commands work on, and that the session is at work while its tab here waits to be shown, or was moved. */
   function named(v: SessionView, peer: Peers | null): SessionView {
     if (!v.runsOn) return v;
     const runsOn = peer?.names.get(v.runsOn) ?? v.runsOn;
     const there = peer?.views.find((p) => p.key === v.key);
-    const mine = { ...v, runsOn, account: there?.account ?? v.account, tooltip: `${v.tooltip}\ncomputer: ${runsOn}` };
+    const mine = { ...v, runsOn, account: there?.account ?? v.account, worksOn: there?.worksOn, tooltip: `${v.tooltip}\ncomputer: ${runsOn}` };
     const goesOn = there?.bucket === "working" && held.has(v.sessionId) && !remoteTabs.has(v.sessionId);
     if (!there || !(goesOn || there.sub === MOVED)) return mine;
     const { bucket, sub, stale, tooltip } = there;
@@ -219,8 +226,8 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     if (disposed()) return undefined;
     others = new Map(peer?.views.map((v) => [v.key, v.machine]));
     movesElsewhere = peer?.moves ?? movesElsewhere;
-    allViews = rows = allViews.map((v) => withTab(named(v, peer), peer));
-    const found = { now, allViews, shared: shared.filter((v) => !v.runsOn || !peer?.listed.has(v.key)), peer, watch, projectRules }; // what its own Mac's panel reports leaves from there
+    allViews = rows = allViews.map((v) => withWork(withTab(named(v, peer), peer), peer));
+    const found = { now, allViews, shared: shared.filter((v) => !v.runsOn || !peer?.listed.has(v.key)).map((v) => withWork(v, peer)), peer, watch, projectRules }; // what its own Mac's panel reports leaves from there
     const shown = withPeers(found);
     if (now - lastSessLog >= SUMMARY_EVERY_SEC) {
       lastSessLog = now;

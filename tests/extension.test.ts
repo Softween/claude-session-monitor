@@ -4155,14 +4155,25 @@ describe("sessions of a second Mac (macpair)", () => {
     fs.mkdirSync(path.dirname(tool), { recursive: true });
     fs.writeFileSync(tool, "");
     const calls: unknown[] = [];
-    rec.execFileImpl = (args) => args[0] === tool && (calls.push(args[1]), args.at(-1)(null, "", ""), true);
+    const answers: ((error: unknown, out: string, err: string) => void)[] = [];
+    rec.execFileImpl = (args) => args[0] === tool && (calls.push(args[1]), answers.push(args.at(-1)), true);
     try {
       await panel.refresh();
       expect(row().closeOn).toBe("desk");
       panel.send({ type: "closeAway", id: `claude:${sid}` });
       panel.send({ type: "closeAway", id: `claude:${sid}` });
-      await vi.waitFor(() => expect(row()).toBeUndefined());
-      expect(calls).toEqual([["close", sid, "main"]]);
+      expect(row()).toBeUndefined(); // at once, that Mac has not even been asked
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      await panel.refresh();
+      expect(row()).toBeUndefined();
+      answers.pop()!(Object.assign(new Error(), { code: 75 }), "", "remote-tab: desk is silent");
+      await vi.waitFor(() => expect(row()).toBeDefined()); // it was not closed: the row is back
+      panel.send({ type: "closeAway", id: `claude:${sid}` });
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      answers.pop()!(null, "", "");
+      await panel.refresh();
+      expect(row()).toBeUndefined();
+      expect(calls).toEqual([["close", sid, "main"], ["close", sid, "main"]]);
     } finally {
       rec.execFileImpl = undefined;
       fs.rmSync(tool);

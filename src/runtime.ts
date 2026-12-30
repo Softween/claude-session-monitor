@@ -117,11 +117,13 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     },
   });
   const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, tabSessions: inTabs, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write, worksOn: (v) => resources.fresh(v)?.macs ?? [], attached });
-  const closer = sessionCloser(kernel, { tabSessions: inTabs, dismissals, refresh });
-  // The row of a closed tab goes with it, not with the next poll.
-  ctx.subscriptions.push(vscode.window.tabGroups.onDidChangeTabs((e) => void (sessions.tabsClosed(e.closed) && scheduler.request())));
+  // What was closed leaves the list in the same moment; the refresh after it finds out what became of it.
+  const listChanged = (): void => (sessionsView.redraw(), void refresh());
+  const closer = sessionCloser(kernel, { tabSessions: inTabs, dismissals, refresh, hide: (v, gone) => (sessions.hide(v, gone), listChanged()) });
+  ctx.subscriptions.push(vscode.window.tabGroups.onDidChangeTabs((e) => void (sessions.tabsClosed(e.closed) && listChanged())));
   const sessionsView = sessionsPanel(kernel, {
     rows, accounts, opener, closer, refresh,
+    hidden: sessions.hidden,
     burn: () => burn,
     tokens: scans.tokens,
     resources: resources.fresh,

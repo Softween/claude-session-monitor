@@ -20,6 +20,7 @@ import { labelsMatchStrict } from "./view";
 export interface RecordedTab {
   label: string;
   sid?: string; // none: a new conversation
+  draft?: true; // its input is not empty
 }
 
 const RECORD_KEY = "memento/workbench.parts.editor";
@@ -36,9 +37,9 @@ function recordedTab(entry: { value?: unknown }): RecordedTab | undefined {
   if (typeof entry?.value !== "string" || !entry.value.includes("claudeVSCodePanel")) return undefined;
   const v = JSON.parse(entry.value) as { viewType?: unknown; title?: unknown; state?: unknown };
   if (typeof v.viewType !== "string" || !v.viewType.endsWith("claudeVSCodePanel")) return undefined;
-  const state = (typeof v.state === "string" ? JSON.parse(v.state) : v.state) as { sessionID?: unknown } | null | undefined;
+  const state = (typeof v.state === "string" ? JSON.parse(v.state) : v.state) as { sessionID?: unknown; draft?: unknown } | null | undefined;
   const sid = state?.sessionID;
-  return { label: typeof v.title === "string" ? v.title : "", ...(typeof sid === "string" && sid ? { sid } : {}) };
+  return { label: typeof v.title === "string" ? v.title : "", ...(typeof sid === "string" && sid ? { sid } : {}), ...(state?.draft ? { draft: true as const } : {}) };
 }
 
 /** The Claude Code tabs of a stored record, group after group as laid out on screen. Throws on anything that is no such record. */
@@ -192,6 +193,11 @@ export class TabSessions<T extends object> {
     }
     this.seenBlank = !!this.record.blank;
     return tabs.map((t) => this.sids.get(t.tab));
+  }
+
+  /** A tab of the session may hold an unsent message. VS Code writes one down within a minute. */
+  drafted(sid: string): boolean {
+    return this.record.tabs()?.some((t) => t.sid === sid && t.draft) ?? true;
   }
 
   /**

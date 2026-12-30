@@ -20,6 +20,7 @@ import type { FoundSessions } from "./sessions";
 
 export interface SessionsPanelDeps {
   rows(): SessionView[]; // this Mac's sessions
+  hidden(v: SessionView): boolean; // closed since the last refresh
   accounts: AccountState;
   opener: SessionOpener;
   closer: Pick<SessionCloser, "closeAway">;
@@ -160,7 +161,9 @@ export function sessionsPanel(kernel: Kernel, deps: SessionsPanelDeps): Sessions
   }
 
   function redraw(): void {
-    const { shown, peer, watch } = found;
+    const { peer, watch } = found;
+    const shown = found.shown.filter((v) => !deps.hidden(v));
+    views = views.filter((v) => !deps.hidden(v));
     const burn = deps.burn();
     const tokenUsage = deps.tokens();
     // Token hog: the biggest 5h consumer, only when it is a meaningful share.

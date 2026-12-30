@@ -186,9 +186,9 @@ export class MachineLink {
     };
   }
 
-  /** The rows for the other Macs, at most every 10 s. Ended sessions stay out: they are history, not work. So do those of another Mac: it reports them itself. */
-  async write(views: readonly SessionView[], nowMs: number): Promise<void> {
-    if (this.writing || nowMs - this.writtenMs < WRITE_EVERY_MS) return;
+  /** The rows for the other Macs, at most every 10 s, or `atOnce`. Ended sessions stay out: they are history, not work. So do those of another Mac: it reports them itself. */
+  async write(views: readonly SessionView[], nowMs: number, atOnce = false): Promise<void> {
+    if (this.writing || (!atOnce && nowMs - this.writtenMs < WRITE_EVERY_MS)) return;
     this.writing = true;
     const tmp = `${this.rowsFile}.${process.pid}.tmp`;
     try {

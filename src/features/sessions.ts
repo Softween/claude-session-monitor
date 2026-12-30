@@ -5,6 +5,7 @@
  */
 import * as path from "path";
 import type * as vscode from "vscode";
+import { ClosedTabs, type TabLook } from "../closedTabs";
 import { MOVED, markFollowed, parseWatch, type WatchEntry } from "../closingBuckets";
 import { continuityDir, readText } from "../continuity";
 import { DEFAULT_ENTRYPOINTS, type RecentTranscript } from "../core";
@@ -60,6 +61,7 @@ export interface SessionList {
   openTabs(): string[]; // ended sessions this window lists as open because it has their tab: the other windows read them in its health file
   held(): ReadonlyMap<string, ClaudeTab>; // the tab each listed session has in this window, by session id
   listedOn(key: string): string | undefined; // the other Mac whose list has that session, none of them ended
+  tabsClosed(tabs: readonly vscode.Tab[]): boolean; // they left this window; true: the next refresh lists fewer sessions
   forget(): void; // the next refresh reads every session anew
 }
 
@@ -75,6 +77,11 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
   let rows: SessionView[] = [];
   let openTabs: string[] = [];
   let held: ReadonlyMap<string, ClaudeTab> = new Map();
+  const closedTabs = new ClosedTabs<vscode.Tab>();
+  let tabsNow: readonly ClaudeTab[] = []; // this window's, at the last refresh
+  let relayPids: ReadonlyMap<string, number> = new Map(); // the processes that relay the tab of a session on another Mac, by session id
+  let listed: SessionView[] = []; // what the last refresh showed
+  let tellNow = false; // a tab was closed: the other Macs hear of it with the next refresh
   const relayTranscripts = new RelayTranscripts();
   const servedTabs = new ServedTabs();
   let served: ReadonlyMap<string, string> = new Map(); // sessions of this Mac whose tab is on another, with that Mac's id
@@ -87,9 +94,11 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
   async function collectClaude({ now, clock }: Cycle, wsOnly: boolean): Promise<SessionView[] | undefined> {
     const c = cfg();
     try {
-      const tabs = new TabClaims(claudeTabs(deps.tabSessions));
+      tabsNow = claudeTabs(deps.tabSessions);
+      const tabs = new TabClaims([...tabsNow]);
       const tabsHere: string[] = [];
       const relays = await clock.wait(readRelays());
+      relayPids = new Map(relays.map((s) => [s.sessionId, s.pid]));
       served = await clock.wait(servedTabs.read());
       const copies = await clock.wait(relayTranscripts.find(relays.map((s) => s.sessionId)));
       const copied = new Set(copies.map((t) => t.sessionId));
@@ -183,7 +192,8 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
   /** The other Macs' sessions beside `allViews`; hands this Mac's to them. */
   function withPeers({ allViews, shared, peer, projectRules }: Omit<FoundSessions, "shown">): SessionView[] {
     if (peer && allowed("sharedFiles") && deps.attached()) {
-      void machineLink.write(shared, Date.now()).catch((e: unknown) => deps.stages.fail("machine rows", e));
+      void machineLink.write(shared.filter((v) => !closedTabs.hides(v)), Date.now(), tellNow).catch((e: unknown) => deps.stages.fail("machine rows", e));
+      tellNow = false;
     }
     // A session that lives on another Mac has a row from there and one here. While its tab is here that one counts, also when it
     // is left out (an empty tab, one the user removed); when only a copy is here, the other.
@@ -197,6 +207,18 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     const there = new Set(away.map((v) => v.key));
     const copy = (v: SessionView): boolean => !!v.runsOn || (v.bucket === "ended" && !livesHere(v.sessionId));
     return mergeProviderSessions(away, allViews.filter((v) => !there.has(v.key) || !copy(v))); // any other session two Macs know (moved over) shows once, where it was active last
+  }
+
+  function look(): TabLook<vscode.Tab> {
+    const own = rows.flatMap((v): [string, number][] => (v.pid ? [[v.sessionId, v.pid]] : []));
+    return { tabs: tabsNow, held, pids: new Map([...own, ...relayPids]) };
+  }
+
+  function tabsClosed(tabs: readonly vscode.Tab[]): boolean {
+    const before = look();
+    const known = tabs.filter((tab) => closedTabs.add(tab, before, listed, Date.now())).length > 0;
+    tellNow ||= known;
+    return known;
   }
 
   async function collect(cycle: Cycle): Promise<FoundSessions | undefined> {
@@ -228,7 +250,8 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     movesElsewhere = peer?.moves ?? movesElsewhere;
     allViews = rows = allViews.map((v) => withWork(withTab(named(v, peer), peer), peer));
     const found = { now, allViews, shared: shared.filter((v) => !v.runsOn || !peer?.listed.has(v.key)).map((v) => withWork(v, peer)), peer, watch, projectRules }; // what its own Mac's panel reports leaves from there
-    const shown = withPeers(found);
+    closedTabs.update(look(), Date.now());
+    const shown = (listed = closedTabs.list(withPeers(found), Date.now()));
     if (now - lastSessLog >= SUMMARY_EVERY_SEC) {
       lastSessLog = now;
       log(sessionSummary(allViews, deps.dismissals.size));
@@ -236,5 +259,5 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     return { ...found, shown };
   }
 
-  return { collect, rows: () => rows, openTabs: () => openTabs, held: () => held, listedOn: (key) => others.get(key), forget: () => collector.forget() };
+  return { collect, rows: () => rows, openTabs: () => openTabs, held: () => held, listedOn: (key) => others.get(key), tabsClosed, forget: () => collector.forget() };
 }

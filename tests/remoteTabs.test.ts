@@ -116,15 +116,22 @@ const kernel = {
   log: () => {},
 } as unknown as Kernel;
 
-/** One refresh of the real list over the files of this test's home folder; `sids`: what the scan for recent transcripts found, `refreshes`: how many before the last one. */
-async function list(sids = [SID], refreshes = 0, worksOn: string[] = []) {
+interface ListOptions {
+  sids?: string[]; // what the scan for recent transcripts found
+  worksOn?: string[];
+  record?: () => { label: string; sid?: string }[] | undefined; // what VS Code recorded of the tabs
+  over?: Partial<Kernel>;
+}
+
+/** The real list of one window over the files of this test's home folder. */
+function windowList({ sids = [SID], worksOn = [], record: recorded = () => undefined, over = {} }: ListOptions = {}) {
   const failed: unknown[] = [];
-  const sessions = sessionList(kernel, {
+  const sessions = sessionList({ ...kernel, ...over }, {
     stages: { ...stageGuard(() => {}), fail: (_stage: string, e: unknown) => void failed.push(e) },
     accounts: { file: { accounts: [] } },
     terminals: { resumed: { livePids: () => new Map() } },
     dismissals: new Dismissals({ get: (_key: string, fallback: unknown) => fallback, update: async () => {} } as never),
-    tabSessions: new TabSessions<any>({ tabs: () => undefined, mtimeMs: 1 }),
+    tabSessions: new TabSessions<any>({ tabs: recorded, mtimeMs: Infinity }),
     recent: () => sids.map((sessionId) => ({ sessionId, path: transcript(sessionId), mtimeMs: Date.now() })),
     workspaceOnly: () => false,
     openElsewhere: () => new Set(),
@@ -132,11 +139,19 @@ async function list(sids = [SID], refreshes = 0, worksOn: string[] = []) {
     worksOn: () => worksOn,
     openTabsChanged: () => {},
   } as unknown as SessionListDeps);
-  const cycle = { now: Date.now() / 1000, clock: new BusyClock(), disposed: () => false } as never;
-  for (let i = 0; i < refreshes; i++) await sessions.collect(cycle);
-  const found = (await sessions.collect(cycle))!;
-  expect(failed).toEqual([]);
-  return { ...found, rows: sessions.rows(), listedOn: sessions.listedOn };
+  const refresh = async () => {
+    const found = (await sessions.collect({ now: Date.now() / 1000, clock: new BusyClock(), disposed: () => false } as never))!;
+    expect(failed).toEqual([]);
+    return found;
+  };
+  return { sessions, refresh };
+}
+
+/** One refresh of it; `refreshes`: how many before that one. */
+async function list(sids = [SID], refreshes = 0, worksOn: string[] = []) {
+  const { sessions, refresh } = windowList({ sids, worksOn });
+  for (let i = 0; i < refreshes; i++) await refresh();
+  return { ...(await refresh()), rows: sessions.rows(), listedOn: sessions.listedOn };
 }
 
 beforeEach(() => {
@@ -327,6 +342,133 @@ describe("the list", () => {
     record(SID, { remote: undefined });
     owner(SID, "{");
     expect((await list()).rows.map((v) => [v.runsOn, v.capabilities.resume])).toEqual([["another Mac", false]]);
+  });
+});
+
+describe("a tab that is closed here", () => {
+  const YOURS = { bucket: "attention", sub: "your turn", lastActivityMs: (NOW - 59) * 1000 };
+  const gone = (pid = process.pid): void => fs.rmSync(claude("sessions", `${pid}.json`)); // its process has ended
+  const there = (over: Record<string, unknown>): void => peer([{ sid: SID, status: "idle" }], [panelRow(SID, over)]);
+  /** A window with the session's tab in front and its list, refreshed once. */
+  async function open(options: ListOptions = {}) {
+    showTabs(TITLE, "notes");
+    const w = windowList(options);
+    await w.refresh();
+    const seen = async () => (await w.refresh()).shown.map((v) => [v.sessionId, v.machine ?? v.runsOn, v.sub]);
+    /** The first tab goes; `then`: what the window shows instead. */
+    const close = (then: string[] = []): boolean => {
+      const [tab] = editor.groups[0].tabs;
+      showTabs(...then, "notes");
+      return w.sessions.tabsClosed([tab]);
+    };
+    return { ...w, seen, close };
+  }
+
+  it("takes the row of a session on another Mac with it, while that Mac still lists it", async () => {
+    write(SID);
+    owner(SID);
+    record(SID);
+    there(YOURS);
+    const w = await open();
+    expect(await w.seen()).toEqual([[SID, "desk", "your turn"]]);
+    expect(w.close()).toBe(true);
+    expect(await w.seen()).toEqual([]); // its relay still runs
+    gone();
+    expect(await w.seen()).toEqual([]); // only the other Mac's row is left
+    there({ ...YOURS, bucket: "working", sub: "working" }); // from before the close, brought late
+    expect(await w.seen()).toEqual([]);
+    there({ ...YOURS, lastActivityMs: Date.now() + 2000 });
+    expect(await w.seen()).toEqual([[SID, "desk", "your turn"]]); // somebody wrote in it since
+  });
+
+  it("leaves a session listed that works on without its tab, until its turn is over", async () => {
+    write(SID, [USER]);
+    owner(SID);
+    record(SID, { status: "busy" });
+    there({ lastActivityMs: NOW * 1000 });
+    const w = await open();
+    w.close();
+    gone();
+    expect(await w.seen()).toEqual([[SID, "desk", "working"]]);
+    there({ lastActivityMs: Date.now() - 1 });
+    expect(await w.seen()).toEqual([[SID, "desk", "working"]]);
+    there({ ...YOURS, lastActivityMs: Date.now() + 2 }); // the end of its answer
+    expect(await w.seen()).toEqual([]);
+    expect(await w.seen()).toEqual([]);
+  });
+
+  it("takes the row of a session of this Mac with it, before its process has ended, and tells the other Macs at once", async () => {
+    write(SID);
+    record(SID, { remote: undefined });
+    const hook = (pid: number): void => put(claude("session-monitor", `${SID}.json`), { session_id: SID, provider: "claude", state: "idle", event: "Stop", ts: NOW - 58, cwd: "/work", transcript_path: transcript(SID), pid });
+    hook(process.pid);
+    peer([]);
+    const w = await open({ over: { allowed: (id) => id === "sharedFiles" } });
+    const told = (): string[] => JSON.parse(fs.readFileSync(claude("session-monitor", "panel", "rows.json"), "utf8")).rows.map((r: { sessionId: string }) => r.sessionId);
+    await vi.waitFor(() => expect(told()).toEqual([SID]));
+    expect(await w.seen()).toEqual([[SID, undefined, "your turn"]]);
+    w.close();
+    expect(await w.seen()).toEqual([]);
+    await vi.waitFor(() => expect(told()).toEqual([])); // not after the usual 10 s
+    await during("claude", async (pid) => {
+      record(SID, { remote: undefined }, pid); // opened again, in any window
+      hook(pid);
+      expect(await w.seen()).toEqual([[SID, undefined, "your turn"]]);
+    });
+  });
+
+  it.each([
+    ["VS Code recorded for the session", () => [{ label: TITLE, sid: SID }, { label: "notes" }]],
+    ["only its name tells of", () => undefined],
+  ])("is no closed one when it moves to another group, a tab %s", async (_name, recorded) => {
+    write(SID);
+    owner(SID);
+    record(SID);
+    there(YOURS);
+    const w = await open({ record: recorded });
+    expect(w.close([TITLE])).toBe(true); // it left one group and stands in the other as a new tab
+    expect(await w.seen()).toEqual([[SID, "desk", "your turn"]]);
+  });
+
+  it("comes back with a tab that is opened again under another name once VS Code has recorded it", async () => {
+    write(SID);
+    owner(SID);
+    there(YOURS);
+    let recorded = [{ label: TITLE, sid: SID }, { label: "notes" }];
+    const w = await open({ record: () => recorded });
+    w.close();
+    expect(await w.seen()).toEqual([]);
+    showTabs("Claude Code", "notes");
+    expect(await w.seen()).toEqual([]);
+    recorded = [{ label: "Claude Code", sid: SID }, { label: "notes" }];
+    expect((await w.seen()).map(([sid]) => sid)).toEqual([SID]);
+  });
+
+  it("is nothing a reload or another tab brings about", async () => {
+    write(SID);
+    owner(SID);
+    record(SID);
+    there(YOURS);
+    const w = await open();
+    expect(w.sessions.tabsClosed([editor.groups[0].tabs[1], { label: TITLE } as never])).toBe(false);
+    expect(await w.seen()).toHaveLength(1);
+    expect(await (await open()).seen()).toHaveLength(1); // a new window's list knows of no close
+  });
+
+  it("is that of the new session after /clear", async () => {
+    write(SID);
+    write(OTHER);
+    owner(OTHER);
+    record(SID);
+    let recorded = [{ label: TITLE, sid: SID }, { label: "notes" }];
+    const w = await open({ sids: [SID, OTHER], record: () => recorded });
+    record(OTHER);
+    recorded = [{ label: TITLE, sid: OTHER }, { label: "notes" }];
+    peer([], [panelRow(OTHER, YOURS)]);
+    expect((await w.seen()).map(([sid]) => sid)).toEqual([OTHER]); // the tab stayed: nothing was closed
+    w.close();
+    gone();
+    expect(await w.seen()).toEqual([]);
   });
 });
 

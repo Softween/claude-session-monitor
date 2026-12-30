@@ -61,7 +61,9 @@ export interface SessionList {
   openTabs(): string[]; // ended sessions this window lists as open because it has their tab: the other windows read them in its health file
   held(): ReadonlyMap<string, ClaudeTab>; // the tab each listed session has in this window, by session id
   listedOn(key: string): string | undefined; // the other Mac whose list has that session, none of them ended
-  tabsClosed(tabs: readonly vscode.Tab[]): boolean; // they left this window; true: the next refresh lists fewer sessions
+  tabsClosed(tabs: readonly vscode.Tab[]): boolean; // they left this window; true: the list has fewer sessions now
+  hide(v: SessionView, gone: boolean): void; // the row was closed, or it was not after all
+  hidden(v: SessionView): boolean; // its tab or its row was closed, and nothing says that it goes on
   forget(): void; // the next refresh reads every session anew
 }
 
@@ -182,7 +184,7 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     if (!v.runsOn) return v;
     const runsOn = peer?.names.get(v.runsOn) ?? v.runsOn;
     const there = peer?.views.find((p) => p.key === v.key);
-    const mine = { ...v, runsOn, machineId: v.runsOn, account: there?.account ?? v.account, worksOn: there?.worksOn, tooltip: `${v.tooltip}\ncomputer: ${runsOn}` };
+    const mine = { ...v, runsOn, machineId: v.runsOn, wakeAhead: peer?.wakes.get(v.sessionId), account: there?.account ?? v.account, worksOn: there?.worksOn, tooltip: `${v.tooltip}\ncomputer: ${runsOn}` };
     const goesOn = there?.bucket === "working" && held.has(v.sessionId) && !remoteTabs.has(v.sessionId);
     if (!there || !(goesOn || there.sub === MOVED)) return mine;
     const { bucket, sub, stale, tooltip } = there;
@@ -220,6 +222,11 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     const known = tabs.filter((tab) => closedTabs.add(tab, before, listed, Date.now())).length > 0;
     tellNow ||= known;
     return known;
+  }
+
+  function hide(v: SessionView, gone: boolean): void {
+    if (gone) closedTabs.hide(v, look(), Date.now());
+    else closedTabs.show(v.sessionId);
   }
 
   async function collect(cycle: Cycle): Promise<FoundSessions | undefined> {
@@ -260,5 +267,5 @@ export function sessionList(kernel: Kernel, deps: SessionListDeps): SessionList 
     return { ...found, shown };
   }
 
-  return { collect, rows: () => rows, openTabs: () => openTabs, held: () => held, listedOn: (key) => others.get(key), tabsClosed, forget: () => collector.forget() };
+  return { collect, rows: () => rows, openTabs: () => openTabs, held: () => held, listedOn: (key) => others.get(key), tabsClosed, hide, hidden: (v) => closedTabs.hides(v), forget: () => collector.forget() };
 }

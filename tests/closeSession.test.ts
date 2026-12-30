@@ -67,7 +67,9 @@ function build({ settled = true } = {}) {
   const dismissed: string[] = [];
   const dismissals = { dismiss: async (keys: readonly string[]) => void dismissed.push(...keys) };
   const refresh = async (): Promise<void> => closer.refresh!({});
-  const closer = sessionCloser({ log: (line: string) => void lines.push(line) } as unknown as Kernel, { tabSessions, dismissals, refresh });
+  const row: string[] = []; // what happened to the row, with the number of open tabs then
+  const hide = (_v: SessionView, gone: boolean): void => void row.push(`${gone ? "gone" : "back"} ${editor.tabs.length}`);
+  const closer = sessionCloser({ log: (line: string) => void lines.push(line) } as unknown as Kernel, { tabSessions, dismissals, refresh, hide });
   const look = (): unknown => tabSessions.of(editor.tabs.map((t) => ({ tab: t, label: t.label })));
   /** VS Code writes its record while the window is watched. */
   const settle = (written = record()): void => {
@@ -77,7 +79,7 @@ function build({ settled = true } = {}) {
   };
   if (settled) settle();
   ms = Date.now();
-  return { closer, lines, dismissed, settle, refresh };
+  return { closer, lines, dismissed, settle, refresh, row };
 }
 
 beforeEach(() => {
@@ -276,21 +278,51 @@ describe("the close button of a row of another Mac", () => {
     expect(w.dismissed).toEqual([]);
   });
 
-  it("asks remote-tab first when the tab is in this window, then closes that at its request", async () => {
+  it("takes the row away before that Mac has answered, and brings it back when it says no", async () => {
+    tool("sleep 0.3; echo 'remote-tab: an unsent message' >&2; exit 1");
+    const w = build();
+    const over = w.closer.closeAway(away());
+    expect(w.row).toEqual(["gone 3"]); // in the same moment
+    await over;
+    expect(w.row).toEqual(["gone 3", "back 3"]);
+    tool("sleep 0.1");
+    await w.closer.closeAway(away());
+    expect(w.row.slice(2)).toEqual(["gone 3"]);
+  });
+
+  it("closes the tab of an idle one in this window at once: its CLI ends with it, nobody is asked", async () => {
+    const calls = tool("sleep 5; exit 1");
+    const w = build();
+    live(SID, "idle", { remote: "m3" });
+    await w.closer.closeAway(guest({ wakeAhead: false }));
+    expect([open().length, calls(), w.row, w.dismissed, editor.asked]).toEqual([2, [], ["gone 3"], [`claude:${SID}`], []]);
+  });
+
+  it.each([
+    ["an unsent message", {}, "idle", [{ label: TITLE, sid: SID, draft: true }, { label: TITLE, sid: OTHER }, { label: "notes" }]],
+    ["work under way", { bucket: "working" as const }, "idle", undefined],
+    ["work that began a moment ago", {}, "busy", undefined],
+    ["a question that waits", { sub: "waiting for you" }, "idle", undefined],
+    ["work it said it waits for", { closingTiming: { dueMs: Date.now() + 60_000, overdue: false } }, "idle", undefined],
+    ["a wake-up ahead", { wakeAhead: true }, "idle", undefined],
+    ["wake-ups nobody knows of", { wakeAhead: undefined }, "idle", undefined],
+    ["no process that relays it", {}, undefined, undefined],
+  ])("asks that Mac first about a tab of this window with %s", async (_name, over: Partial<SessionView>, status, recorded) => {
+    const calls = tool("echo 'remote-tab: no' >&2; exit 1");
+    const w = build();
+    if (status) live(SID, status, { remote: "m3" });
+    if (recorded) w.settle(recorded as RecordedTab[]);
+    await w.closer.closeAway(guest({ wakeAhead: false, ...over }));
+    expect([open().length, calls(), w.row]).toEqual([3, [`close ${SID} m3`], ["gone 3", "back 3"]]);
+  });
+
+  it("closes a tab of this window at remote-tab's request when that Mac was asked first", async () => {
     const calls = tool(`mkdir -p "${CLOSE_DIR}"; echo "{\\"sid\\": \\"${SID}\\", \\"ts\\": $(date +%s)}" > "${request()}"`);
     const w = build();
     live(SID, "idle", { remote: "m3" });
-    await w.closer.closeAway(guest());
+    await w.closer.closeAway(guest({ sub: "waiting for you" }));
     await vi.waitFor(() => expect(open()).toHaveLength(2));
     expect([calls(), w.dismissed, w.lines]).toEqual([[`close ${SID} m3`], [`claude:${SID}`], ["close on m3 44444444: closed", "close asked by remote-tab 44444444: closed"]]);
-  });
-
-  it("leaves the tab in this window alone when that Mac says no", async () => {
-    tool("echo 'remote-tab: an unsent message' >&2; exit 1");
-    const w = build();
-    live(SID, "idle", { remote: "m3" });
-    await w.closer.closeAway(guest());
-    expect([open().length, w.dismissed]).toEqual([3, []]);
   });
 
   it("does nothing for a session of this Mac", async () => {

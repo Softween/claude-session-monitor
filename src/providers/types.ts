@@ -96,6 +96,8 @@ export interface SessionView {
   machine?: string;
   /** Set with `machine` and `runsOn`: that computer's id in macpair and remote-tab. */
   machineId?: string;
+  /** Set with `runsOn`: whether a wake-up of the session is still ahead on that computer; undefined when that is not known. */
+  wakeAhead?: boolean;
   /** The computer its process runs on while the session is one of this computer's list: its tab is here, or a copy of it (remoteTabs.ts). Only that tab may start it here. */
   runsOn?: string;
   /** The computer whose window has its tab, when it runs here for a tab on another one (remoteTabs.ts ServedTabs). */

@@ -20,6 +20,7 @@ import { labelsMatchStrict } from "./view";
 export interface RecordedTab {
   label: string;
   sid?: string; // none: a new conversation
+  draft?: true; // its input is not empty
 }
 
 const RECORD_KEY = "memento/workbench.parts.editor";
@@ -36,9 +37,9 @@ function recordedTab(entry: { value?: unknown }): RecordedTab | undefined {
   if (typeof entry?.value !== "string" || !entry.value.includes("claudeVSCodePanel")) return undefined;
   const v = JSON.parse(entry.value) as { viewType?: unknown; title?: unknown; state?: unknown };
   if (typeof v.viewType !== "string" || !v.viewType.endsWith("claudeVSCodePanel")) return undefined;
-  const state = (typeof v.state === "string" ? JSON.parse(v.state) : v.state) as { sessionID?: unknown } | null | undefined;
+  const state = (typeof v.state === "string" ? JSON.parse(v.state) : v.state) as { sessionID?: unknown; draft?: unknown } | null | undefined;
   const sid = state?.sessionID;
-  return { label: typeof v.title === "string" ? v.title : "", ...(typeof sid === "string" && sid ? { sid } : {}) };
+  return { label: typeof v.title === "string" ? v.title : "", ...(typeof sid === "string" && sid ? { sid } : {}), ...(state?.draft ? { draft: true as const } : {}) };
 }
 
 /** The Claude Code tabs of a stored record, group after group as laid out on screen. Throws on anything that is no such record. */
@@ -140,6 +141,7 @@ export class TabSessions<T extends object> {
   private changedMs = 0; // when the tabs last changed: opened, closed, moved or renamed
   private firstMs = new Map<T, number>(); // when each open tab was first seen
   private sure = new Set<T>(); // the tabs a record named that was written after they got their label
+  private drafts = new Set<T>(); // the tabs with an unsent message in the last record
   private seen: readonly RecordedTab[] | undefined;
 
   constructor(
@@ -180,11 +182,17 @@ export class TabSessions<T extends object> {
         const entries = pairTabs(tabs.map((t) => t.label), recorded);
         const known = this.confirmed ? this.sids : new Map<T, string | undefined>();
         this.sids = new Map(tabs.map((t, i) => [t.tab, entries[i] ? entries[i]?.sid : known.get(t.tab)]));
+        this.drafts = new Set(tabs.filter((t, i) => (entries[i] ? entries[i]?.draft : this.drafts.has(t.tab))).map((t) => t.tab));
         this.confirmed ||= watched;
         if (watched) tabs.forEach((t, i) => entries[i] && this.sure.add(t.tab));
       }
     }
     return tabs.map((t) => this.sids.get(t.tab));
+  }
+
+  /** `tab` holds an unsent message, as far as VS Code has written that down. */
+  drafted(tab: T): boolean {
+    return this.drafts.has(tab);
   }
 
   /**

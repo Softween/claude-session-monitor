@@ -21,9 +21,27 @@ it("forgets a closed tab after ten minutes, counted from the end of the turn tha
   expect(idle.shown(view("A"), NOW + 10 * MIN)).toBe(false);
   expect(idle.shown(view("A"), NOW + 10 * MIN + 1)).toBe(true);
   const { shown } = closed([view("A", "working")]);
-  for (let at = NOW; at < NOW + 60 * MIN; at += 5 * MIN) expect(shown(view("A", "working", at), at)).toBe(true);
-  expect(shown(view("A", "attention", NOW + 56 * MIN), NOW + 60 * MIN)).toBe(false);
-  expect(shown(view("A", "attention", NOW + 61 * MIN), NOW + 61 * MIN)).toBe(true);
+  expect(shown(view("A", "attention", NOW + 4 * MIN), NOW + 5 * MIN)).toBe(false); // the end of its answer is no new activity
+  expect(shown(view("A", "attention", NOW + 4 * MIN), NOW + 15 * MIN)).toBe(false);
+  expect(shown(view("A", "attention", NOW + 6 * MIN), NOW + 15 * MIN)).toBe(true);
+});
+
+it("the row of one at work goes at once too, and is back when that has not ended after ten minutes", () => {
+  const { shown } = closed([view("A", "working")]);
+  for (const at of [NOW, NOW + MIN, NOW + 10 * MIN]) expect(shown(view("A", "working", at), at)).toBe(false);
+  expect(shown(view("A", "working", NOW + 11 * MIN), NOW + 11 * MIN)).toBe(true);
+});
+
+it("a row can go before its tab does, and come back", () => {
+  const tabs = new ClosedTabs<string>();
+  const now = look([a, b], [["A", a]]);
+  for (const bucket of ["attention", "working"]) {
+    tabs.hide(view("A", bucket), now, NOW);
+    tabs.update(now, NOW + 1000);
+    expect(tabs.list([view("A", bucket), view("B")], NOW + 1000).map((v) => v.sessionId)).toEqual(["B"]);
+    tabs.show("A");
+    expect(tabs.hides(view("A", bucket))).toBe(false);
+  }
 });
 
 it("goes by the session of the tab, else by the one the list counted for it, and leaves every other row alone", () => {

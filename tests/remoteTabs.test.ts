@@ -387,6 +387,7 @@ describe("a tab that is closed here", () => {
     there(YOURS);
     const w = await open();
     expect(await w.seen()).toEqual([[SID, "desk", "your turn"]]);
+    expect(w.sessions.rows()[0].wakeAhead).toBe(false);
     expect(w.close()).toBe(true);
     expect(await w.seen()).toEqual([]); // its relay still runs
     gone();
@@ -397,17 +398,21 @@ describe("a tab that is closed here", () => {
     expect(await w.seen()).toEqual([[SID, "desk", "your turn"]]); // somebody wrote in it since
   });
 
-  it("leaves a session listed that works on without its tab, until its turn is over", async () => {
+  it("takes the row of one that is at work with it too, and leaves it out when its turn is over", async () => {
     write(SID, [USER]);
     owner(SID);
     record(SID, { status: "busy" });
     there({ lastActivityMs: NOW * 1000 });
     const w = await open();
+    expect(await w.seen()).toEqual([[SID, "desk", "working"]]);
+    const [row] = w.sessions.rows();
+    expect(w.sessions.hidden(row)).toBe(false);
     w.close();
+    expect(w.sessions.hidden(row)).toBe(true); // before any refresh
     gone();
-    expect(await w.seen()).toEqual([[SID, "desk", "working"]]);
-    there({ lastActivityMs: Date.now() - 1 });
-    expect(await w.seen()).toEqual([[SID, "desk", "working"]]);
+    expect(await w.seen()).toEqual([]);
+    there({ lastActivityMs: Date.now() + 1 });
+    expect(await w.seen()).toEqual([]);
     there({ ...YOURS, lastActivityMs: Date.now() + 2 }); // the end of its answer
     expect(await w.seen()).toEqual([]);
     expect(await w.seen()).toEqual([]);

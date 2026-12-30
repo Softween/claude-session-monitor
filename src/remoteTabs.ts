@@ -24,6 +24,9 @@ const HOLDERS_DIR = path.join(REMOTE_TAB_DIR, "holders"); // of the sessions tha
 const ASLEEP_DIR = path.join(HOME, ".claude", "state", "prompt-split", "inject"); // <pid>.asleep: a tab whose CLI was ended to save memory and starts again with the next message
 export const REMOTE_TAB_LOG = path.join(REMOTE_TAB_DIR, "log.jsonl");
 export const REMOTE_TAB = path.join(HOME, ".claude", "bin", "remote-tab");
+/** <session>.json: remote-tab asks this Mac's windows to close that session's tab, because it was closed or taken over from the Mac the user sits at. */
+export const CLOSE_DIR = path.join(REMOTE_TAB_DIR, "close");
+const CLOSE_FRESH_SEC = 60; // later the session can have been opened again
 const LOOK_AGAIN_MS = 10_000;
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const MACHINE_ID = /^[A-Za-z0-9][\w-]{0,63}$/;
@@ -192,6 +195,32 @@ export class ServedTabs {
     if (seat !== undefined) this.seats.set(holder, seat);
     return seat ?? UNKNOWN;
   }
+}
+
+export interface CloseRequest {
+  sid: string;
+  force: boolean; // also when the session is at work by now
+}
+
+export const dropCloseRequest = (sid: string, dir = CLOSE_DIR): Promise<void> => fs.promises.rm(path.join(dir, `${sid}.json`), { force: true });
+
+/** The tabs this Mac's windows are asked to close. A file that is too old or damaged is removed, and nothing done for it. */
+export async function readCloseRequests(nowSec: number, dir = CLOSE_DIR): Promise<CloseRequest[]> {
+  const files = await fs.promises.readdir(dir).catch((): string[] => []);
+  const read = async (sid: string): Promise<CloseRequest[]> => {
+    const text = await fs.promises.readFile(path.join(dir, `${sid}.json`), "utf8").catch(() => undefined);
+    if (text === undefined) return []; // another window was faster
+    try {
+      const { sid: named, ts, force } = JSON.parse(text) as { sid?: unknown; ts?: unknown; force?: unknown };
+      if (named === sid && typeof ts === "number" && Math.abs(nowSec - ts) <= CLOSE_FRESH_SEC) return [{ sid, force: force === true }];
+    } catch {
+      /* remote-tab writes it in one step: this is not from it */
+    }
+    await dropCloseRequest(sid, dir);
+    return [];
+  };
+  const sids = files.filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
+  return (await Promise.all(sids.filter((sid) => SESSION_ID.test(sid)).map(read))).flat();
 }
 
 /** A remote-tab of any window is bringing the session to this Mac right now; also when that cannot be told. No file says so until it arrived. */

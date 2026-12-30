@@ -15,6 +15,7 @@ import { Dismissals } from "./dismissals";
 import { claudeAccounts } from "./features/accounts";
 import { autoResumeFeature } from "./features/autoResume";
 import { burnFeature } from "./features/burn";
+import { sessionCloser } from "./features/closeSession";
 import { codexFeature } from "./features/codex";
 import { HEALTH_DIR, healthReport } from "./features/healthReport";
 import { limitsPanel } from "./features/limitsPanel";
@@ -116,6 +117,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
     },
   });
   const sessions = sessionList(kernel, { stages, accounts, codex, terminals, dismissals, tabSessions: inTabs, recent: scans.recent, workspaceOnly: () => sessionsView.workspaceOnly(), openElsewhere: health.openElsewhere, openTabsChanged: health.write, worksOn: (v) => resources.fresh(v)?.macs ?? [], attached });
+  const closer = sessionCloser(kernel, { tabSessions: inTabs });
   // The row of a closed tab goes with it, not with the next poll.
   ctx.subscriptions.push(vscode.window.tabGroups.onDidChangeTabs((e) => void (sessions.tabsClosed(e.closed) && scheduler.request())));
   const sessionsView = sessionsPanel(kernel, {
@@ -207,6 +209,7 @@ export function activate(ctx: vscode.ExtensionContext, loader: Loader): ActiveRu
   if (allowed("restartGuard")) features.register(restartGuard).start();
   const reloads = windowReloads(kernel, { kept: loader.kept.calmReload, rows, probes: automation.probes, busy: () => automation.wake.busy() || sweeping() });
   for (const reload of reloads) features.register(reload).start();
+  if (allowed("sharedFiles")) features.register(closer);
   features.register(notifications);
   features.register(resources);
 

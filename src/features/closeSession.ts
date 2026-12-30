@@ -1,7 +1,8 @@
 /**
  * Closing a session together with its tab: one of another Mac from its row, and the tabs remote-tab asks this Mac's
  * windows to close (remoteTabs.ts CLOSE_DIR). A tab goes only by the session VS Code recorded for it (editorRecord.ts), never by
- * its name, but also while it is in front and in use: a person asked for it.
+ * its name, but also while it is in front and in use: a person asked for it. What would be lost with the session only remote-tab
+ * can tell, so it is asked first, also for a tab of this window.
  */
 import * as vscode from "vscode";
 import type { Dismissals } from "../dismissals";
@@ -36,8 +37,8 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
     return deps.tabSessions.settled ? own.map((t) => t.tab) : []; // asked after claudeTabs(), which reads the record
   }
 
-  async function closeTab(sid: string): Promise<boolean> {
-    const tabs = tabsOf(sid);
+  async function closeTab(sid: string, meant: (tab: vscode.Tab) => boolean = () => true): Promise<boolean> {
+    const tabs = tabsOf(sid).filter(meant);
     try {
       return tabs.length > 0 && (await vscode.window.tabGroups.close(tabs, true));
     } catch (e) {
@@ -49,19 +50,17 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
   /** A CLI of a window here is at work with the session again. One under a holder is that of the session's new tab on another Mac: it says nothing about the old one. */
   const worksHere = (sid: string): boolean => readLiveSessions().some((s) => s.sessionId === sid && s.status === "busy") && readHolds().get(sid) !== "served";
 
-  /** Only the window with the tab acts; while its record is not settled it looks again at the next refresh. */
-  async function serve({ sid, force }: CloseRequest): Promise<void> {
-    if (!tabsOf(sid).length) return;
+  /** Only the window with the tab acts, and only on one that was open when it was asked; while it is not sure whose the tab is it looks again at the next refresh. */
+  async function serve({ sid, force, ms }: CloseRequest): Promise<void> {
+    const meant = (tab: vscode.Tab): boolean => deps.tabSessions.sureSince(tab, ms);
+    if (!tabsOf(sid).some(meant)) return;
     await dropCloseRequest(sid); // before the tab goes: one that is opened again right after is not meant
     const again = !force && worksHere(sid);
-    const closed = !again && (await closeTab(sid));
+    const closed = !again && (await closeTab(sid, meant));
     log(`close asked by remote-tab ${sid.slice(0, 8)}: ${closed ? "closed" : again ? "kept, it works again" : "the tab stayed open"}`);
   }
 
   async function end(v: SessionView, mac: string, force: boolean): Promise<Failure | undefined> {
-    // While its relay runs here the tab is all there is to close: with it the relay ends the session over there. A tab that waits to be shown has none.
-    const relayed = readLiveSessions().some((s) => s.sessionId === v.sessionId && s.remote);
-    if (relayed && (await closeTab(v.sessionId))) return undefined;
     if (onItsWay(v.sessionId)) return { why: "it is on its way to this window", refused: false };
     const progress = { location: vscode.ProgressLocation.Window, title: `Closing ${nameOf(v)} on ${mac}…` };
     const failed = await vscode.window.withProgress(progress, () => closeOnMac(v.sessionId, v.machineId, force));
@@ -74,18 +73,14 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
     closing.add(v.key);
     let failed: Failure | undefined;
     try {
-      if (!force && v.bucket === "working") {
-        if ((await vscode.window.showWarningMessage(`${nameOf(v)} is working on ${mac}. Close anyway?`, { modal: true }, ANYWAY)) !== ANYWAY) return;
-        force = true;
-      }
       failed = await end(v, mac, force);
       log(`close on ${mac} ${v.sessionId.slice(0, 8)}: ${failed?.why ?? "closed"}`);
       if (!failed) await deps.dismissals.dismiss([v.key], Date.now()).catch((e: unknown) => log(`the closed session's row stays: ${String(e)}`));
     } finally {
       closing.delete(v.key);
     }
-    if (!failed) return void deps.refresh();
-    const choices = failed.refused && !force ? [ANYWAY] : []; // a Mac that gave no answer has not said what would be lost
+    if (!failed) return void deps.refresh(); // it serves remote-tab's request for a tab of this window
+    const choices = failed.refused && !force ? [ANYWAY] : [];
     if ((await vscode.window.showWarningMessage(`${nameOf(v)} was not closed on ${mac}: ${failed.why}.`, ...choices)) === ANYWAY) await closeAway(v, true);
   }
 
@@ -100,7 +95,7 @@ export function sessionCloser(kernel: Kernel, deps: SessionCloserDeps): SessionC
         serving = false;
       }
     },
-    closeTab,
+    closeTab: (sid) => closeTab(sid),
     closeAway: (v) => closeAway(v),
   };
 }

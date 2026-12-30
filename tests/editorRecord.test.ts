@@ -103,6 +103,32 @@ describe("TabSessions", () => {
     write(250, [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "New name", sid: "next" }]);
     expect(sessions.of([t.a, t.b, renamed])).toEqual(["sa", "sb", "next"]);
   });
+  it("is sure of a tab only by a record written since the tab got its label, and only for a time when it was open", () => {
+    const { t, record, sessions, at, write } = build();
+    const now = [t.a, t.b, t.c];
+    const sure = (ms: number): boolean[] => (sessions.of([...now]), now.map(({ tab }) => sessions.sureSince(tab, ms)));
+    expect(sure(100)).toEqual([false, false, false]); // the first look: a record of unknown age
+    write(150, [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "Only", sid: "sc" }]);
+    expect(sure(100)).toEqual([true, true, true]);
+    expect(sure(99)).toEqual([false, false, false]);
+    at(200);
+    now[2] = { ...t.c, label: "New name" };
+    expect(sure(100)).toEqual([true, true, false]);
+    record.mtimeMs = 250; // another entry of the file
+    expect(sure(100)).toEqual([true, true, false]);
+    now[2] = t.c; // back again: which of the two times the record is from cannot be told
+    expect(sure(100)).toEqual([true, true, false]);
+    now[2] = { ...t.c, label: "New name" };
+    sessions.note([...now]); // the tab event
+    write(300, [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "New name", sid: "next" }]);
+    expect(sure(100)).toEqual([true, true, true]);
+    at(400);
+    now[0] = { tab: { id: "a again" }, label: "Same" };
+    sessions.note([...now]);
+    write(450, [{ label: "Same", sid: "sa" }, { label: "Same", sid: "sb" }, { label: "New name", sid: "next" }]);
+    expect([sure(399), sure(400)]).toEqual([[false, true, true], [true, true, true]]);
+    expect(sessions.sureSince(t.a.tab, 1000)).toBe(false); // it is gone
+  });
 });
 
 describe("TabClaims", () => {

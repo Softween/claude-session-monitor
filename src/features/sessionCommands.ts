@@ -96,7 +96,7 @@ export function sessionCommands(deps: SessionCommandDeps): Commands {
         return;
       }
       const pick = await vscode.window.showWarningMessage(
-        `Send SIGTERM to "${truncate(v.title, 40)}" (pid ${v.pid})?`,
+        `Send SIGTERM to "${truncate(v.title, 40)}" (pid ${v.pid})${v.provider === "claude" ? " and close its tab" : ""}?`,
         { modal: true },
         "Kill",
       );

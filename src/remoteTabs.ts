@@ -15,7 +15,7 @@ import { execFile, spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { HOME, PROJECTS_DIR, pidAlive, type RecentTranscript } from "./core";
-import { plainText } from "./view";
+import { plainText, truncate } from "./view";
 import type { LiveSession } from "./wakeTabs";
 
 export const REMOTE_TAB_DIR = path.join(HOME, ".claude", "state", "remote-tab");
@@ -26,7 +26,7 @@ export const REMOTE_TAB_LOG = path.join(REMOTE_TAB_DIR, "log.jsonl");
 export const REMOTE_TAB = path.join(HOME, ".claude", "bin", "remote-tab");
 /** <session>.json: remote-tab asks this Mac's windows to close that session's tab, because it was closed or taken over from the Mac the user sits at. */
 export const CLOSE_DIR = path.join(REMOTE_TAB_DIR, "close");
-const CLOSE_FRESH_SEC = 60; // later the session can have been opened again
+const CLOSE_FRESH_SEC = 120; // VS Code can take a minute to record which session a tab holds
 const CLOCK_SLACK_SEC = 5;
 const LOOK_AGAIN_MS = 10_000;
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -201,6 +201,7 @@ export class ServedTabs {
 export interface CloseRequest {
   sid: string;
   force: boolean; // also when the session is at work in a window here by now
+  ms: number; // when it was written, by this Mac's clock
 }
 
 export const dropCloseRequest = (sid: string, dir = CLOSE_DIR): Promise<void> => fs.promises.rm(path.join(dir, `${sid}.json`), { force: true });
@@ -214,7 +215,7 @@ export async function readCloseRequests(nowSec: number, dir = CLOSE_DIR): Promis
     try {
       const { sid: named, ts, force } = JSON.parse(text) as { sid?: unknown; ts?: unknown; force?: unknown };
       const fresh = typeof ts === "number" && nowSec - ts <= CLOSE_FRESH_SEC && ts - nowSec <= CLOCK_SLACK_SEC;
-      if (named === sid && SESSION_ID.test(sid) && fresh) return [{ sid, force: force === true }];
+      if (named === sid && SESSION_ID.test(sid) && fresh) return [{ sid, force: force === true, ms: ts * 1000 }];
     } catch {
       /* remote-tab writes it in one step: this is not from it */
     }
@@ -233,10 +234,10 @@ export function onItsWay(sid: string): boolean {
 /** Why remote-tab did not do it. */
 export interface Failure {
   why: string; // "" without a reason to show
-  refused: boolean; // the other Mac said no; false: it was not asked, or gave no answer
+  refused: boolean; // for what would be lost, all of it in `why`: --force does it anyway. false: force changes nothing, or nobody answered
 }
 
-const NO_ANSWER = 75; // remote-tab's exit code then
+const REFUSED = 1; // remote-tab's exit code then
 
 /** Runs remote-tab for session `sid` of another Mac. It is never stopped halfway, neither for its time nor for its output: that Mac may have let go of the session already. */
 function remoteTab(tool: string, word: "open" | "close", sid: string, machineId: string | undefined, ...more: string[]): Promise<Failure | undefined> {
@@ -245,7 +246,7 @@ function remoteTab(tool: string, word: "open" | "close", sid: string, machineId:
     execFile(tool, [word, sid, machineId, ...more], { encoding: "utf8", maxBuffer: Infinity }, (error, _out, stderr) => {
       if (!error) return resolve(undefined);
       const said = stderr.trim().split("\n").at(-1) ?? "";
-      resolve({ why: plainText(said.replace(/^remote-tab: /, "").slice(0, 200)) || "remote-tab failed", refused: error.code !== NO_ANSWER });
+      resolve({ why: plainText(truncate(said.replace(/^remote-tab: /, ""), 600)) || "remote-tab failed", refused: error.code === REFUSED });
     });
   });
 }

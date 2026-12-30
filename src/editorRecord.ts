@@ -136,6 +136,8 @@ export class TabSessions<T extends object> {
   private sids = new Map<T, string | undefined>();
   private last: readonly { tab: T; label: string }[] | undefined;
   private changedMs = 0; // when the tabs last changed: opened, closed, moved or renamed
+  private firstMs = new Map<T, number>(); // when each open tab was first seen
+  private sure = new Set<T>(); // the tabs a record named that was written after they got their label
   private seen: readonly RecordedTab[] | undefined;
 
   constructor(
@@ -152,6 +154,9 @@ export class TabSessions<T extends object> {
   note(tabs: readonly { tab: T; label: string }[]): void {
     const last = this.last;
     this.last = tabs;
+    const labels = new Map(last?.map((t) => [t.tab, t.label]));
+    this.firstMs = new Map(tabs.map(({ tab }) => [tab, this.firstMs.get(tab) ?? this.now()]));
+    this.sure = new Set(tabs.filter((t) => this.sure.has(t.tab) && labels.get(t.tab) === t.label).map((t) => t.tab));
     if (last && (last.length !== tabs.length || tabs.some((t, i) => t.tab !== last[i].tab || t.label !== last[i].label))) {
       this.changedMs = this.now();
       this.seen = this.record.tabs(); // from before the change: only another text can tell of it, the file is written for other reasons too
@@ -165,15 +170,26 @@ export class TabSessions<T extends object> {
     if (recorded !== this.seen) {
       const watched = this.seen !== undefined;
       this.seen = recorded;
-      if (!recorded) this.sids.clear();
-      else if (this.record.mtimeMs >= this.changedMs) {
+      if (!recorded) {
+        this.sids.clear();
+        this.sure.clear();
+      } else if (this.record.mtimeMs >= this.changedMs) {
         const entries = pairTabs(tabs.map((t) => t.label), recorded);
         const known = this.confirmed ? this.sids : new Map<T, string | undefined>();
         this.sids = new Map(tabs.map((t, i) => [t.tab, entries[i] ? entries[i]?.sid : known.get(t.tab)]));
         this.confirmed ||= watched;
+        if (watched) tabs.forEach((t, i) => entries[i] && this.sure.add(t.tab));
       }
     }
     return tabs.map((t) => this.sids.get(t.tab));
+  }
+
+  /**
+   * Whether `tab` was open at `ms` and what of() last said of it is from after its last new label. After `/clear` a tab goes on
+   * with a new session under a new label, and the record names the old one for up to a minute more.
+   */
+  sureSince(tab: T, ms: number): boolean {
+    return this.sure.has(tab) && (this.firstMs.get(tab) ?? Infinity) <= ms;
   }
 }
 

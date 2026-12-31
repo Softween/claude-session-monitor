@@ -77,6 +77,19 @@ describe("loadedClaudeTabs", () => {
     expect(loaded()).toBe(2);
   });
 
+  it("keeps the count when the next build takes over in the same window", () => {
+    const [a, b, c] = [tab("a", true), tab("b"), tab("c")];
+    env.groups = [{ tabs: [a, b, c] }];
+    const [kept, subs]: [any, any[]] = [{}, []];
+    loadedClaudeTabs(subs, kept);
+    show(b);
+    subs.forEach((s) => s.dispose());
+    const loaded = loadedClaudeTabs([], kept);
+    expect(loaded()).toBe(2);
+    show(c);
+    expect(loaded()).toBe(3);
+  });
+
   it("stops listening with the extension", () => {
     const subs: any[] = [];
     loadedClaudeTabs(subs);

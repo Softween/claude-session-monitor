@@ -106,17 +106,17 @@ export function focusTabGroup(group: vscode.TabGroup): Promise<void> {
  * Counts this window's Claude Code tabs whose page is loaded. VS Code does not tell,
  * but a page loads when its tab is first shown and stays until the tab closes: the
  * tabs seen in front since the window started. (A running session says less: it can
- * end, or be stopped, while the page keeps its memory.)
+ * end, or be stopped, while the page keeps its memory.) `kept` outlives this build, so the next one goes on from it.
  */
-export function loadedClaudeTabs(subscriptions: { dispose(): unknown }[]): () => number {
+export function loadedClaudeTabs(subscriptions: { dispose(): unknown }[], kept: { loadedTabs?: Set<vscode.Tab> } = {}): () => number {
   const groups = vscode.window.tabGroups;
-  let seen = new Set<vscode.Tab>();
+  let seen = kept.loadedTabs ?? new Set<vscode.Tab>();
   const update = (closed: readonly vscode.Tab[]): void => {
     const open = new Set(groups.all.flatMap((g) => g.tabs.filter(isClaudePanelTab)));
     // VS Code makes new tab objects when a group is added or moved: each lost one is known again by its label, once.
     const lost = [...seen].filter((t) => !open.has(t) && !closed.includes(t)).map((t) => t.label);
     const known = (t: vscode.Tab): boolean => lost.includes(t.label) && lost.splice(lost.indexOf(t.label), 1).length > 0;
-    seen = new Set([...open].filter((t) => seen.has(t) || known(t) || t.isActive));
+    kept.loadedTabs = seen = new Set([...open].filter((t) => seen.has(t) || known(t) || t.isActive));
   };
   update([]);
   subscriptions.push(groups.onDidChangeTabs((e) => update(e.closed)), groups.onDidChangeTabGroups(() => update([])));

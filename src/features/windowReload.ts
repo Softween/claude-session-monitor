@@ -34,7 +34,7 @@ export function windowReloads(kernel: Kernel, deps: WindowReloadDeps): WindowRel
   };
   // Reload the window at a calm moment once it has been open dailyReloadAfterHours or the Claude Code tabs hold dailyReloadMemoryGB.
   const startDailyReload = () => {
-    const loaded = loadedClaudeTabs(kernel.ctx.subscriptions);
+    const loaded = loadedClaudeTabs(kernel.ctx.subscriptions, deps.kept);
     uncoverLater(kernel.ctx, kernel.log); // this window may be the reloaded one
     daily = activateDailyReload(kernel.ctx, {
       kept: deps.kept,

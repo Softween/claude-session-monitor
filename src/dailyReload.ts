@@ -198,6 +198,7 @@ export interface ReloadKept {
   asked: boolean; // the notice's button was pressed and the window has not reloaded yet; the notice may be from the build before
   overSince?: number; // when this window, first in turn, was first seen over the memory limit
   waitingSince?: number; // when a window with more tabs first held this one back
+  loadedTabs?: Set<vscode.Tab>; // the Claude Code tabs whose page is loaded (loadedClaudeTabs)
 }
 
 /** The minute check, the 20 s countdown and the reload. */

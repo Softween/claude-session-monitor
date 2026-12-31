@@ -23,7 +23,7 @@ import { runTool } from "./remote";
 export const MEMORY_GAP_MS = 4 * 3_600_000;
 // Near the crash size it waits less: on 2026-12-31 the tabs held 6.0 GB 47 min after a reload and died 3.4 h after it.
 export const NEAR_GAP_MS = 3_600_000;
-export const NEAR_GB = 6.5; // 78 % of 8.3 GB, the smallest size at which the process died
+export const NEAR_GB = 6.5; // 87 % of 7.5 GB, the smallest size at which the process died
 /** That wait for the memory `gb`. */
 export const memoryGapMs = (gb: number | undefined): number => (gb !== undefined && gb >= NEAR_GB ? NEAR_GAP_MS : MEMORY_GAP_MS);
 export const STALE_MS = 3 * 60_000; // three missed notes

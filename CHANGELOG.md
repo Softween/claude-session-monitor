@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
+- The memory notice names 7.5 GB as the size at which the tabs can turn grey (was 8.3): the smallest seen, twice on 2026-12-31.
 - **The count of loaded Claude Code tabs survives an update of the extension in a running window.** It started again at one, so with several windows the calm reload for memory could pick the one with fewer loaded tabs first.
 - **The warning before the Claude Code tabs turn grey also comes in the first four hours.** The memory limit of `dailyReload` did not count for four hours after a reload, whatever the size, and neither did the notice from 6.5 GB. A busy window reached the crash size after 3.4 hours without a word. The notice now comes from the fifth minute on, and from 6.5 GB the calm reload waits one hour after the last one instead of four.
 - **The row of a closed tab leaves the list at once.** It stood there until the process had ended, and for a session on another Mac until word of that had come over, up to minutes on a bad line. It now goes in the moment its tab closes, also while the session works, and the other Macs hear of it sooner. One that is still active two minutes later is listed again. A tab moved to another group is not a closed one.

@@ -40,17 +40,17 @@ export const PATIENCE_MS = 2 * HOUR_MS; // over the limit this long without a ca
 const TURN_MS = 30 * 60_000; // how long a window with more tabs goes first: it may never be calm (one was due for 5 h before the crash of 2026-12-25)
 const MEMORY_READ_MS = 15_000; // longest wait for the memory: the hours rule goes on without it, and a later answer counts at the next check
 const COVER_WAIT_MS = 60_000; // longest wait for the text tab: each step took up to 16 s in a hidden remote window
-// 5 GB is 60 % of the smallest size at which the process that draws the tabs died: 8.3 GB on 2026-12-28 (9.6 GB on 2026-12-25).
+// 5 GB is 67 % of the smallest size at which the process that draws the tabs died: 7.5 GB, twice on 2026-12-31 (8.3 on 2026-12-28, 9.6 on 2026-12-25).
 const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 5, turkish: false };
 
 /** The notice near the crash size and its button. */
 const TEXTS = {
   en: {
-    notice: (gb: string): string => `The Claude Code tabs hold ${gb} GB of memory. Around 8.3 GB they can all turn grey. Reloading the window frees the memory but cuts off sessions that work; they continue when you return to their tabs.`,
+    notice: (gb: string): string => `The Claude Code tabs hold ${gb} GB of memory. Around 7.5 GB they can all turn grey. Reloading the window frees the memory but cuts off sessions that work; they continue when you return to their tabs.`,
     button: "Reload window",
   },
   tr: {
-    notice: (gb: string): string => `Claude sekmeleri ${gb.replace(".", ",")} GB bellek tutuyor. 8,3 GB civarında hepsi griye dönebilir. Pencereyi yenilersen bellek boşalır; çalışan oturumlar yarıda kesilir, sekmelerine dönünce sürer.`,
+    notice: (gb: string): string => `Claude sekmeleri ${gb.replace(".", ",")} GB bellek tutuyor. 7,5 GB civarında hepsi griye dönebilir. Pencereyi yenilersen bellek boşalır; çalışan oturumlar yarıda kesilir, sekmelerine dönünce sürer.`,
     button: "Pencereyi yenile",
   },
 } as const;

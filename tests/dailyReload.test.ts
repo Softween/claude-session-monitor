@@ -374,7 +374,7 @@ describe("DailyReloader", () => {
       await vi.advanceTimersByTimeAsync(5 * MIN - TICK_MS);
       expect(h.warnings).toEqual([]);
       await vi.advanceTimersByTimeAsync(TICK_MS);
-      expect(h.warnings).toEqual([expect.stringContaining("hold 6.5 GB of memory. Around 8.3 GB")]);
+      expect(h.warnings).toEqual([expect.stringContaining("hold 6.5 GB of memory. Around 7.5 GB")]);
       await vi.advanceTimersByTimeAsync(H - 5 * MIN - TICK_MS);
       expect([h.warnings.length, h.reloads()]).toEqual([1, 0]);
       await vi.advanceTimersByTimeAsync(4 * TICK_MS); // due at 1 h, 2 quiet minutes, 20 s
@@ -390,7 +390,7 @@ describe("DailyReloader", () => {
       expect(h.warnings).toEqual([]);
       h.st.readMemory = async () => ({ ...OVER, gb: 6.6 });
       await vi.advanceTimersByTimeAsync(3.4 * H - 47 * MIN);
-      expect([h.warnings, h.reloads()]).toEqual([[expect.stringContaining("hold 6.6 GB of memory. Around 8.3 GB")], 0]);
+      expect([h.warnings, h.reloads()]).toEqual([[expect.stringContaining("hold 6.6 GB of memory. Around 7.5 GB")], 0]);
       h.reloader.dispose();
     });
 
@@ -582,7 +582,7 @@ describe("DailyReloader", () => {
     });
 
     describe("close to the crash size", () => {
-      const NOTICE = "The Claude Code tabs hold 6.5 GB of memory. Around 8.3 GB they can all turn grey. Reloading the window frees the memory but cuts off sessions that work; they continue when you return to their tabs. [Reload window]";
+      const NOTICE = "The Claude Code tabs hold 6.5 GB of memory. Around 7.5 GB they can all turn grey. Reloading the window frees the memory but cuts off sessions that work; they continue when you return to their tabs. [Reload window]";
       /** 5 h up, two sessions working: never calm. */
       const near = (memory: Partial<TabMemory> = {}) => {
         const h = over();
@@ -695,7 +695,7 @@ describe("DailyReloader", () => {
         Object.assign(h.st, { turkish: true, choice: "Pencereyi yenile" });
         await vi.advanceTimersByTimeAsync(TICK_MS);
         expect(h.warnings).toEqual([
-          "Claude sekmeleri 6,5 GB bellek tutuyor. 8,3 GB civarında hepsi griye dönebilir. Pencereyi yenilersen bellek boşalır; çalışan oturumlar yarıda kesilir, sekmelerine dönünce sürer. [Pencereyi yenile]",
+          "Claude sekmeleri 6,5 GB bellek tutuyor. 7,5 GB civarında hepsi griye dönebilir. Pencereyi yenilersen bellek boşalır; çalışan oturumlar yarıda kesilir, sekmelerine dönünce sürer. [Pencereyi yenile]",
         ]);
         h.reloader.dispose();
       });

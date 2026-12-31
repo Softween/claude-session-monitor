@@ -942,9 +942,15 @@ function resolve(
   // 3) derive from the newest conversational line.
   if (bucket === "unknown") {
     switch (tx?.convKind) {
+      case "user_text":
+        if (tx.openTurn !== false) applyWorking();
+        else {
+          bucket = "attention"; // stopped with Esc: no hook runs, so the record still says "working"
+          sub = "your turn";
+        }
+        break;
       case "tool_use":
       case "tool_result":
-      case "user_text":
       case "assistant_other":
         applyWorking();
         break;

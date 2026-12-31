@@ -1284,6 +1284,14 @@ describe("resolve / collectSessions branch coverage", () => {
       expect(row(hook, lines)).toMatchObject({ bucket: "attention", sub: "your turn" });
     });
 
+    it.each<[string, Partial<HookStatus>, object[]]>([
+      ["while the model answered", { state: "working", event: "PostToolUse", ts: NOW - 302 }, [use(-303), result(-302), said(-300, "[Request interrupted by user]")]],
+      ["while a tool ran", { state: "working", event: "PreToolUse", ts: NOW - 310 }, [use(-310), said(-300, "[Request interrupted by user for tool use]")]],
+    ])("is your turn after Esc %s: no hook tells of it, the process runs on", (_name, hook, lines) => {
+      expect(row({ pid: process.pid, ...hook }, lines)).toMatchObject({ bucket: "attention", sub: "your turn" });
+      expect(row({ pid: process.pid, ...hook }, [...lines, said(-290, "go on")])).toMatchObject({ bucket: "working" });
+    });
+
     it("keeps the closing line of a finished turn when a notification is only recorded after it", () => {
       const v = row(reopened, [done(-70), said(-20, "<task-notification>x</task-notification>", { queueTranscriptOnly: true })]);
       expect(v).toMatchObject({ bucket: "attention", sub: "your turn", closing: { kind: "done" } });

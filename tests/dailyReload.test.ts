@@ -39,7 +39,7 @@ import {
   readReloadSettings,
   type DecisionInput,
 } from "../src/dailyReload";
-import { MEMORY_GAP_MS, type TabMemory } from "../src/tabMemory";
+import { MEMORY_GAP_MS, NEAR_GAP_MS, type TabMemory } from "../src/tabMemory";
 import { readLiveSessions, runningSessions } from "../src/wakeTabs";
 import { WindowIdle, type WindowUse } from "../src/windowIdle";
 import * as fs from "node:fs";
@@ -131,10 +131,14 @@ describe("decide by memory", () => {
     expect(decide({ ...HELD, memory: input })).toEqual({ action: "young", memory, detail });
   });
 
-  it("needs 4 h since the last reload, which the hours rule does not", () => {
-    expect(MEMORY_GAP_MS).toBe(4 * H);
-    expect(decide({ ...HELD, uptimeMs: 4 * H - 1 })).toMatchObject({ action: "young", memory: "early" });
-    expect(decide({ ...HELD, uptimeMs: 4 * H }).action).toBe("reload");
+  it.each([
+    [4, 6.4, MEMORY_GAP_MS],
+    [1, 6.5, NEAR_GAP_MS],
+  ])("needs %d h since the last reload at %d GB, which the hours rule does not", (h, gb, gapMs) => {
+    const memory = { ...FULL, gb, limitGb: 5 };
+    expect(gapMs).toBe(h * H);
+    expect(decide({ ...HELD, memory, uptimeMs: h * H - 1 })).toMatchObject({ action: "young", memory: "early", detail: expect.stringContaining(`which counts from ${h} h up`) });
+    expect(decide({ ...HELD, memory, uptimeMs: h * H }).action).toBe("reload");
     expect(decide({ ...HELD, uptimeMs: H, afterMs: H }).detail).toBe("up 1.0 h, idle 7 min, 0 working");
   });
 
@@ -364,6 +368,32 @@ describe("DailyReloader", () => {
       second.reloader.dispose();
     });
 
+    it("near the crash size right after a reload: told after 5 min, reloaded at a calm moment from 1 h", async () => {
+      const h = over();
+      h.st.readMemory = async () => ({ ...OVER, gb: 6.5 });
+      await vi.advanceTimersByTimeAsync(5 * MIN - TICK_MS);
+      expect(h.warnings).toEqual([]);
+      await vi.advanceTimersByTimeAsync(TICK_MS);
+      expect(h.warnings).toEqual([expect.stringContaining("hold 6.5 GB of memory. Around 8.3 GB")]);
+      await vi.advanceTimersByTimeAsync(H - 5 * MIN - TICK_MS);
+      expect([h.warnings.length, h.reloads()]).toEqual([1, 0]);
+      await vi.advanceTimersByTimeAsync(4 * TICK_MS); // due at 1 h, 2 quiet minutes, 20 s
+      expect(h.reloads()).toBe(1);
+      h.reloader.dispose();
+    });
+
+    it("2026-12-31, 6.0 GB 47 min after the reload and the crash at 3.4 h, never calm: the user is told in time", async () => {
+      const h = over();
+      h.st.working = 19;
+      h.st.readMemory = async () => ({ ...OVER, gb: 6.0 });
+      await vi.advanceTimersByTimeAsync(47 * MIN);
+      expect(h.warnings).toEqual([]);
+      h.st.readMemory = async () => ({ ...OVER, gb: 6.6 });
+      await vi.advanceTimersByTimeAsync(3.4 * H - 47 * MIN);
+      expect([h.warnings, h.reloads()]).toEqual([[expect.stringContaining("hold 6.6 GB of memory. Around 8.3 GB")], 0]);
+      h.reloader.dispose();
+    });
+
     it("waits 30 min for a window with more tabs, which may never be calm, then goes itself", async () => {
       const h = over();
       h.st.upAtStart = 5 * H;
@@ -578,7 +608,6 @@ describe("DailyReloader", () => {
         ["unreadable", { gb: undefined }, {}],
         ["another window goes first, also after its 30 min", { first: false }, {}],
         ["no tab is loaded here", { loaded: 0 }, {}],
-        ["under 4 h up", {}, { upAtStart: H }],
         ["dailyReload is off", {}, { enabled: false }],
         ["the limit is 0", {}, { memoryGb: 0 }],
         ["the own limit is higher", { gb: 7.9 }, { memoryGb: 8 }],

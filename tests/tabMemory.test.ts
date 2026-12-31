@@ -32,7 +32,7 @@ vi.mock("vscode", () => {
   };
 });
 
-import { MEMORY_GAP_MS, STALE_MS, type WindowNote, goesFirst, parseNote, parseTabGb, readTabGb, tabMemoryProbe } from "../src/tabMemory";
+import { MEMORY_GAP_MS, NEAR_GAP_MS, NEAR_GB, STALE_MS, type WindowNote, goesFirst, parseNote, parseTabGb, readTabGb, tabMemoryProbe } from "../src/tabMemory";
 
 const H = 3_600_000;
 
@@ -123,17 +123,23 @@ describe("goesFirst", () => {
   const note = (win: string, loaded: number, upMs = 9 * H): WindowNote => ({ win, loaded, upMs, ts: 0 });
 
   it("the window with more loaded tabs", () => {
-    expect(goesFirst(note("local", 22), [note("remote", 59)])).toBe(false);
-    expect(goesFirst(note("remote", 59), [note("local", 22)])).toBe(true);
-    expect(goesFirst(note("only", 1), [])).toBe(true);
+    expect(goesFirst(note("local", 22), [note("remote", 59)], 6)).toBe(false);
+    expect(goesFirst(note("remote", 59), [note("local", 22)], 6)).toBe(true);
+    expect(goesFirst(note("only", 1), [], 6)).toBe(true);
   });
 
   it("the lower key when both hold as many", () => {
-    expect([goesFirst(note("a", 5), [note("b", 5)]), goesFirst(note("b", 5), [note("a", 5)])]).toEqual([true, false]);
+    expect([goesFirst(note("a", 5), [note("b", 5)], 6), goesFirst(note("b", 5), [note("a", 5)], 6)]).toEqual([true, false]);
   });
 
   it("the other one once the first has reloaded, however many tabs are back in it", () => {
-    expect(goesFirst(note("local", 22), [note("remote", 59, MEMORY_GAP_MS - 1)])).toBe(true);
+    expect(goesFirst(note("local", 22), [note("remote", 59, MEMORY_GAP_MS - 1)], NEAR_GB - 0.1)).toBe(true);
+    expect(goesFirst(note("local", 22), [note("remote", 59, NEAR_GAP_MS - 1)], NEAR_GB)).toBe(true);
+  });
+
+  it("near the crash size a window counts again 1 h after its reload, so that not both go", () => {
+    const [a, b] = [note("local", 22, 2 * H), note("remote", 59, 2 * H)];
+    expect([goesFirst(a, [b], NEAR_GB), goesFirst(b, [a], NEAR_GB)]).toEqual([false, true]);
   });
 });
 

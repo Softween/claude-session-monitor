@@ -19,8 +19,13 @@ import * as vscode from "vscode";
 import { type LocalFs, shownFolders } from "./crashReload";
 import { runTool } from "./remote";
 
-// The last three crashes came 8.9 to 15 h after a reload, and 2 h after one all of VS Code was back at 12 GB: 4 h stays ahead of a crash without a reload at every calm moment.
+// How long after a reload the limit waits, so that one which gives too little back is not repeated at every calm moment.
 export const MEMORY_GAP_MS = 4 * 3_600_000;
+// Near the crash size it waits less: on 2026-12-31 the tabs held 6.0 GB 47 min after a reload and died 3.4 h after it.
+export const NEAR_GAP_MS = 3_600_000;
+export const NEAR_GB = 6.5; // 78 % of 8.3 GB, the smallest size at which the process died
+/** That wait for the memory `gb`. */
+export const memoryGapMs = (gb: number | undefined): number => (gb !== undefined && gb >= NEAR_GB ? NEAR_GAP_MS : MEMORY_GAP_MS);
 export const STALE_MS = 3 * 60_000; // three missed notes
 const FORGET_MS = 24 * 3_600_000; // the note of a window long closed is removed
 const READ_MS = 12_000; // top took over 5 s at a load of 170 (0.6 s else); below the 15 s the reload waits for the memory
@@ -72,9 +77,9 @@ export function parseNote(win: string, text: string, nowMs: number): WindowNote 
   }
 }
 
-/** Whether no other window that may reload for memory holds more loaded tabs than `own`; with as many, the lower key goes first. */
-export function goesFirst(own: WindowNote, others: readonly WindowNote[]): boolean {
-  return !others.some((w) => w.upMs >= MEMORY_GAP_MS && (w.loaded > own.loaded || (w.loaded === own.loaded && w.win < own.win)));
+/** Whether no other window that may reload for the memory `gb` holds more loaded tabs than `own`; with as many, the lower key goes first. */
+export function goesFirst(own: WindowNote, others: readonly WindowNote[], gb: number | undefined): boolean {
+  return !others.some((w) => w.upMs >= memoryGapMs(gb) && (w.loaded > own.loaded || (w.loaded === own.loaded && w.win < own.win)));
 }
 
 /** Reads and writes the notes on the computer that shows this window; one call per check. */
@@ -118,6 +123,7 @@ export function tabMemoryProbe(
     const own: WindowNote = { win, ts: Date.now(), upMs: process.uptime() * 1000, loaded: loaded ?? 0, gb: measured };
     if (dir) await disk.writeFile(at(`${dir}/${win}.json`), new TextEncoder().encode(JSON.stringify(own))).then(undefined, () => undefined);
     const newest = others.filter((n) => n.gb !== undefined).sort((a, b) => b.ts - a.ts)[0];
-    return { gb: remote ? newest?.gb : measured, loaded, first: goesFirst(own, others) };
+    const gb = remote ? newest?.gb : measured;
+    return { gb, loaded, first: goesFirst(own, others, gb) };
   };
 }

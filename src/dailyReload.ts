@@ -14,19 +14,19 @@
  * been idle dailyReloadIdleMinutes. An unreadable idle time never reloads.
  * It is also due, before those hours, once the process that draws the Claude
  * Code tabs of all windows holds dailyReloadMemoryGB (tabMemory.ts): at least 4 h
- * after this window's last reload, and the window with more loaded tabs first,
- * for 30 minutes.
+ * after this window's last reload, 1 h from 6.5 GB, and the window with more loaded
+ * tabs first, for 30 minutes.
  * Checked every minute; when due, a notification gives 20 s and a "Not now"
  * button (an hour's snooze), and the window reloads only if the moment is still
  * calm after them.
  * A window may never be calm (one waited 12 h until its tabs crashed, 2026-12-28).
  * So the window that goes first may reload with one session at work once it has
- * been over the limit for 2 hours, and from 6.5 GB it says so once per start, with
- * a button that reloads at once.
+ * been over the limit for 2 hours, and from 6.5 GB it says so once per start, however
+ * long the last reload is ago, with a button that reloads at once.
  */
 import * as vscode from "vscode";
 import { withTimeout } from "./remote";
-import { MEMORY_GAP_MS, STALE_MS, type TabMemory } from "./tabMemory";
+import { NEAR_GB, STALE_MS, type TabMemory, memoryGapMs } from "./tabMemory";
 
 export const TICK_MS = 60_000;
 export const QUIET_MS = 2 * 60_000; // no working session for this long
@@ -35,14 +35,13 @@ export const SNOOZE_MS = 60 * 60_000; // "Not now", and a reload that did not ha
 export const NOT_NOW = "Not now";
 export const RELOAD_COMMAND = "workbench.action.reloadWindow";
 const HOUR_MS = 3_600_000;
-const FIRST_VALUE_MS = 5 * 60_000; // up this long, the memory a reload left behind is logged once
+const FIRST_VALUE_MS = 5 * 60_000; // up this long, the memory a reload left behind is logged once; before it, the process of the old window may still be there
 export const PATIENCE_MS = 2 * HOUR_MS; // over the limit this long without a calm moment, one working session may be cut off: a crash cuts off all of them
 const TURN_MS = 30 * 60_000; // how long a window with more tabs goes first: it may never be calm (one was due for 5 h before the crash of 2026-12-25)
 const MEMORY_READ_MS = 15_000; // longest wait for the memory: the hours rule goes on without it, and a later answer counts at the next check
 const COVER_WAIT_MS = 60_000; // longest wait for the text tab: each step took up to 16 s in a hidden remote window
 // 5 GB is 60 % of the smallest size at which the process that draws the tabs died: 8.3 GB on 2026-12-28 (9.6 GB on 2026-12-25).
 const DEFAULTS: Readonly<ReloadSettings> = { enabled: false, afterHours: 20, idleMinutes: 5, memoryGb: 5, turkish: false };
-const NOTICE_GB = 6.5; // 78 % of it: the user is told, in case no calm moment comes
 
 /** The notice near the crash size and its button. */
 const TEXTS = {
@@ -95,7 +94,8 @@ function memoryGate({ memory: m, uptimeMs }: Pick<TimeInput, "memory" | "uptimeM
   if (m.gb === undefined) return { state: "unreadable", text: "memory of the Claude Code tabs unreadable" };
   const text = `Claude Code tabs at ${m.gb.toFixed(1)} GB, limit ${m.limitGb} GB`;
   if (m.gb < m.limitGb) return { state: "below", text };
-  if (uptimeMs < MEMORY_GAP_MS) return { state: "early", text: `${text}, which counts from ${MEMORY_GAP_MS / HOUR_MS} h up` };
+  const gapMs = memoryGapMs(m.gb);
+  if (uptimeMs < gapMs) return { state: "early", text: `${text}, which counts from ${gapMs / HOUR_MS} h up` };
   if (!m.loaded) return { state: "no-tabs", text: `${text}, ${m.loaded === 0 ? "none loaded in this window" : "this window's share unreadable"}` };
   if (!m.first) return { state: "not-first", text: `${text}, a window with more of them goes first` };
   return { state: "due", text };
@@ -263,11 +263,11 @@ export class DailyReloader {
       this.deps.log(`daily reload: Claude Code tabs at ${m.gb.toFixed(1)} GB ${minutes(up)} min after the start`);
     }
     // Without the 30 minutes' turn below: a window that only waited may not hold the memory itself.
-    const over = (gb: number): boolean => memoryGate({ memory: { ...m, limitGb: gb }, uptimeMs: up }).state === "due";
-    if (over(Math.max(NOTICE_GB, limitGb))) this.nearGb = m.gb;
+    const over = (gb: number, uptimeMs: number): boolean => memoryGate({ memory: { ...m, limitGb: gb }, uptimeMs }).state === "due";
+    if (up >= FIRST_VALUE_MS && over(Math.max(NEAR_GB, limitGb), Infinity)) this.nearGb = m.gb; // telling cuts nothing off: it does not wait for the gap
     if (m.gb !== undefined) { // an unreadable minute keeps the turn and the wait
-      this.kept.overSince = over(limitGb) ? this.kept.overSince ?? this.deps.now() : undefined;
-      const heldBack = !m.first && m.gb >= limitGb && up >= MEMORY_GAP_MS;
+      this.kept.overSince = over(limitGb, up) ? this.kept.overSince ?? this.deps.now() : undefined;
+      const heldBack = !m.first && m.gb >= limitGb && up >= memoryGapMs(m.gb);
       this.kept.waitingSince = heldBack ? this.kept.waitingSince ?? this.deps.now() : undefined;
     }
     const waited = this.kept.waitingSince !== undefined && this.deps.now() - this.kept.waitingSince >= TURN_MS;

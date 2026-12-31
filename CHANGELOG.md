@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
+- **A session at work on another Mac no longer sends you to the window there.** A click on one that waits for your answer opens it here and it asks again. One in the middle of a turn opens here by itself when the turn is over, or at once with "Open Now", which ends the turn there and goes on here. Needs the remote-tab that knows `--later` and `--force`.
 - **A session stopped with Esc is your turn at once.** No hook runs on Esc, so its row went on saying "working", later "working (stalled?)", until its process started again or the next message came.
 - The memory notice names 7.5 GB as the size at which the tabs can turn grey (was 8.3): the smallest seen, twice on 2026-12-31.
 - **The count of loaded Claude Code tabs survives an update of the extension in a running window.** It started again at one, so with several windows the calm reload for memory could pick the one with fewer loaded tabs first.

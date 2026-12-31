@@ -17,7 +17,7 @@ import { moveHere, startedIn, whereabouts, type Whereabouts } from "../openHere"
 import { focusIfCockpit } from "../providers/cockpit";
 import { defaultCapabilities, providerLabel, sessionKey, type AgentProvider, type SessionView } from "../providers/types";
 import { runTool } from "../remote";
-import { livesOn, onItsWay, openFromMac, readHolds, type Hold } from "../remoteTabs";
+import { livesOn, onItsWay, openFromMac, readHolds, type Failure, type Hold } from "../remoteTabs";
 import { labelsMatch, labelsMatchStrict, plainText, truncate } from "../view";
 import { OPEN_COMMAND, findTranscript, ownSessions, readLiveSessions, readParentPids, type LiveSession } from "../wakeTabs";
 
@@ -74,6 +74,8 @@ export interface SessionOpener {
 
 export const nameOf = (v: SessionView): string => `"${truncate(plainText(v.title), 60)}"`; // in a message
 const SWITCH_WINDOW = "Switch Window";
+const OPEN_NOW = "Open Now";
+const TRY_AGAIN = "Try Again";
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Normalize a command argument to a SessionView (undefined when absent/foreign). */
@@ -331,24 +333,32 @@ export function sessionOpener(kernel: Kernel, deps: OpenerDeps): SessionOpener {
     if (failed) vscode.window.showWarningMessage(`${name} was not opened here: ${failed}.`);
   }
 
-  /** A click on a row of another Mac: its tab comes into this window (remoteTabs.ts); when it may not, it is in a window connected to that Mac. */
-  async function openAway(v: SessionView): Promise<void> {
+  /**
+   * A click on a row of another Mac: its tab comes into this window (remoteTabs.ts). One at work comes by itself when it is done, or at once
+   * when the user says so. Only without remote-tab, and for Codex, it has to be used in a window connected to that Mac.
+   */
+  async function openAway(v: SessionView, force = false): Promise<void> {
     if (opening.has(v.key) || (v.provider === "claude" && onItsWay(v.sessionId))) return noteUnderWay(v);
     const name = nameOf(v);
-    let failed: string | undefined = "";
+    let failed: Failure | undefined = { why: "", refused: false };
     if (v.provider === "claude") {
       opening.set(v.key, Date.now());
       try {
         const progress = { location: vscode.ProgressLocation.Window, title: `Opening ${name} from ${v.machine}…` };
-        failed = await vscode.window.withProgress(progress, () => openFromMac(v.sessionId, v.machineId));
+        failed = await vscode.window.withProgress(progress, () => openFromMac(v.sessionId, v.machineId, force));
       } finally {
         opening.delete(v.key);
       }
-      log(`open from ${v.machine} ${v.sessionId.slice(0, 8)}: ${failed ?? "opened"}`);
+      log(`open from ${v.machine} ${v.sessionId.slice(0, 8)}: ${failed?.why ?? "opened"}`);
     }
-    if (failed === undefined) return;
-    const why = failed && ` It was not opened here: ${failed}.`;
-    await runSessionChoice(v, await vscode.window.showInformationMessage(`${name} runs on ${v.machine}, in the VS Code window of that Mac.${why}`, SWITCH_WINDOW));
+    if (!failed) return;
+    if (!failed.why) {
+      return runSessionChoice(v, await vscode.window.showInformationMessage(`${name} runs on ${v.machine}, in the VS Code window of that Mac.`, SWITCH_WINDOW));
+    }
+    const [text, again] = failed.refused && !force
+      ? [`${name} is at work on ${v.machine} and opens here by itself when that is over (${failed.why}). Open Now ends what it does there, and an unsent message with it; it goes on here.`, OPEN_NOW]
+      : [`${name} was not opened here: ${failed.why}.`, TRY_AGAIN];
+    if ((await vscode.window.showInformationMessage(text, again)) === again) await openAway(v, force || again === OPEN_NOW);
   }
 
   /** What the buttons shared by the prompts do. */

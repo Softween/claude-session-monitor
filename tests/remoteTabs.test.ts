@@ -549,19 +549,27 @@ describe("a click on a row of another Mac", () => {
     const o = opener();
     expect(await o.locate(away())).toEqual({ kind: "away" });
     await Promise.all([o.jumpToSession(away()), o.jumpToSession(away()), o.jumpToSession(away())]);
-    expect(calls()).toEqual([`open ${SID} main`]);
+    expect(calls()).toEqual([`open ${SID} main --later`]);
     expect([editor.asked, editor.ran]).toEqual([[], []]);
   });
 
-  it("says why it may not come and offers the window it is in", async () => {
-    tool("echo 'remote-tab: it is working in the window there' >&2; exit 1");
-    editor.answer = "Switch Window";
+  it("comes when it is done while it is at work, or at once when the user says so", async () => {
+    const calls = tool("[ $4 = --force ] || { echo 'remote-tab: it is working in the window there' >&2; exit 1; }");
     const o = opener();
     await o.jumpToSession(away());
-    expect(editor.asked).toEqual([[`"${TITLE}" runs on desk, in the VS Code window of that Mac. It was not opened here: it is working in the window there.`, "Switch Window"]]);
-    expect(editor.ran).toEqual([["workbench.action.switchWindow"]]);
+    expect(editor.asked).toEqual([[expect.stringMatching(/is at work on desk and opens here by itself when that is over \(it is working in the window there\)/), "Open Now"]]);
+    expect(calls()).toEqual([`open ${SID} main --later`]);
+    editor.answer = "Open Now";
     await o.jumpToSession(away()); // a refused one can be tried again
-    expect(editor.asked).toHaveLength(2);
+    expect(calls().slice(1)).toEqual([`open ${SID} main --later`, `open ${SID} main --force`]);
+    expect([editor.asked.length, editor.ran]).toEqual([2, []]);
+  });
+
+  it("says why when nothing brings it now, and offers another try", async () => {
+    const calls = tool("echo 'remote-tab: desk gives no answer' >&2; exit 75");
+    await opener().jumpToSession(away());
+    expect(editor.asked).toEqual([[`"${TITLE}" was not opened here: desk gives no answer.`, "Try Again"]]);
+    expect(calls()).toHaveLength(1);
   });
 
   it.each([
@@ -626,7 +634,7 @@ describe("a click on a row of another Mac", () => {
 
   it("draws no link from what another Mac says", async () => {
     tool("printf 'remote-tab: [see](command:workbench.action.quit)\\n' >&2; exit 1");
-    expect(await openFromMac(SID, "main")).toBe("[see] (command:workbench.action.quit)");
+    expect((await openFromMac(SID, "main"))?.why).toBe("[see] (command:workbench.action.quit)");
     await opener().jumpToSession(away({ title: "[a](command:b)" }));
     expect(editor.asked[0][0]).not.toContain("](");
   });

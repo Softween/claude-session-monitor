@@ -262,10 +262,12 @@ function remoteTab(tool: string, word: "open" | "close", sid: string, machineId:
   });
 }
 
-/** Opens a session of another Mac in a tab of this one's window; its process stays there. Why not, undefined once it is open. */
-export async function openFromMac(sid: string, machineId: string | undefined, tool = REMOTE_TAB): Promise<string | undefined> {
-  return (await remoteTab(tool, "open", sid, machineId))?.why;
-}
+/**
+ * Opens a session of another Mac in a tab of this one's window; its process stays there. Why not, undefined once it is open.
+ * A `refused` one is at work: it comes by itself when that is over, or with `force` at once, which ends its turn.
+ */
+export const openFromMac = (sid: string, machineId: string | undefined, force = false, tool = REMOTE_TAB): Promise<Failure | undefined> =>
+  remoteTab(tool, "open", sid, machineId, force ? "--force" : "--later");
 
 /** Ends a session of another Mac and has its tab closed there and here; its files stay. `force`: whatever it does. Why not, undefined once it is over. */
 export const closeOnMac = (sid: string, machineId: string | undefined, force: boolean, tool = REMOTE_TAB): Promise<Failure | undefined> =>
